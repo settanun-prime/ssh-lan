@@ -146,6 +146,13 @@ try {
     Assert-Equal @(Invoke-SshLanNative (Join-Path $env:TEMP 'no-such-exe-sshlan.exe') @('x')).Count 0 'a missing exe is an empty answer, not a failure'
 } finally { $ErrorActionPreference = $old }
 
+# the exit code must be readable from inside a GetNewClosure block: key exchange checks it there, and $script: in a
+# closure answers with the value it had when the closure was made — a stale 0, which would call a failed login a success
+$natClosed = { [void](Invoke-SshLanNative $env:ComSpec @('/c', 'exit 3')); $global:SshLanNativeExit }.GetNewClosure()
+Assert-Equal (& $natClosed) 3 'inside a closure the exit code is the real one, not a stale 0'
+Assert-Equal @(Invoke-SshLanNative $env:ComSpec @('/c', 'echo kept & exit 0')).Count 1 'output still arrives alongside the exit code'
+Assert-Equal $global:SshLanNativeExit 0 'the last exit code is readable after the call'
+
 # --- a name that looks like this machine but whose pinned key says otherwise is reported, not moved ---
 $blockedPair = @{ '10.9.8.20' = (New-Pair 'box-a' '10.9.8.20' '' '') }
 $pinKey = { param($h, $p) 'SHA256:' + ('A' * 43) }

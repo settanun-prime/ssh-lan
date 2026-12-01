@@ -612,8 +612,8 @@ function Find-SshLanServerIp {
     $key = Join-Path $env:USERPROFILE ".ssh\$($cfg.identityFile)"
     if ((Test-Path -LiteralPath $ssh) -and (Test-Path -LiteralPath $key)) {
         foreach ($ip in $found) {
-            & $ssh -o BatchMode=yes -o ConnectTimeout=3 -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR -o IdentitiesOnly=yes -i $key "$($cfg.serverUser)@$ip" exit 2>$null
-            if ($LASTEXITCODE -eq 0) { return $ip }
+            [void](Invoke-SshLanNative $ssh @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'LogLevel=ERROR', '-o', 'IdentitiesOnly=yes', '-i', $key, "$($cfg.serverUser)@$ip", 'exit'))
+            if ($global:SshLanNativeExit -eq 0) { return $ip }
         }
     }
     return $found[0]
@@ -823,7 +823,8 @@ function Invoke-SshLanPair {
     $sys32 = Join-Path $env:SystemRoot 'System32\OpenSSH'
     $ssh = Join-Path $sys32 'ssh.exe'
     # the server's own banner tells Windows (OpenSSH_for_Windows) from Linux and macOS, which take the same commands
-    $banner = (& (Join-Path $sys32 'ssh-keyscan.exe') -T 3 $Target 2>&1 | Out-String)
+    # the version string is what says Windows (OpenSSH_for_Windows), and it can arrive on either stream
+    $banner = (@(Invoke-SshLanNative (Join-Path $sys32 'ssh-keyscan.exe') @('-T', '3', $Target) 12000 -WithError) -join "`n")
     $isWindows = $banner -match '(?i)for_windows'
     Write-Host ('เครื่องปลายทาง: ' + $(if ($isWindows) { 'Windows' } else { 'Linux / macOS' }))
 
@@ -845,8 +846,8 @@ if(`$adm){icacls `$f /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'|
 
     # prove it: the key alone must open the door now
     $common = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'IdentitiesOnly=yes', '-i', $key, "$User@$Target")
-    $name = @(& $ssh @common hostname 2>$null)
-    if ($LASTEXITCODE -ne 0) { throw 'ใส่กุญแจแล้ว แต่ยังเข้าด้วยกุญแจไม่ได้ — เครื่องปลายทางอาจไม่ยอมรับ public key' }
+    $name = @(Invoke-SshLanNative $ssh ($common + 'hostname') 12000)
+    if ($global:SshLanNativeExit -ne 0) { throw 'ใส่กุญแจแล้ว แต่ยังเข้าด้วยกุญแจไม่ได้ — เครื่องปลายทางอาจไม่ยอมรับ public key' }
     if (-not $Alias) { $Alias = (("$($name | Select-Object -First 1)").Trim().ToLower() -replace '[^a-z0-9-]', '-').Trim('-') }
     if (-not $Alias) { $Alias = $Target }
     # pin the machine's identity with the name, so a DHCP move can be detected and repaired without asking
@@ -868,7 +869,8 @@ Get-Content "`$k.pub" -TotalCount 1
     } else {
         $fetch = "mkdir -p ~/.ssh; test -f ~/.ssh/$leaf.pub || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/$leaf; head -n1 ~/.ssh/$leaf.pub"
     }
-    $theirs = ("$(& $ssh @common $fetch 2>$null | Select-Object -First 1)").Trim()
+    # the target may have to make its first key here, which takes a moment
+    $theirs = ("$(@(Invoke-SshLanNative $ssh ($common + $fetch) 20000) | Select-Object -First 1)").Trim()
     if (-not (Test-SshLanPublicKeyLine $theirs)) { throw 'ดึง public key ของเครื่องปลายทางไม่สำเร็จ' }
     if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
         Write-Host ' [!] เครื่องนี้ยังไม่ได้ติดตั้ง OpenSSH Server จึงยังให้เครื่องนั้นเข้ามาไม่ได้ (ติดตั้งแล้วกดจับคู่อีกครั้ง)'
@@ -1055,7 +1057,11 @@ function ConvertFrom-SshLanHostMeta([string]$Text) {
 # stdout lines of a native program, its stderr thrown away. Windows PowerShell 5.1 turns a native program's
 # stderr into a terminating NativeCommandError even with 2>$null, and ssh-keyscan writes its banner there on
 # every call: going through a process is what lets this app read a host key at all
-function Invoke-SshLanNative([string]$Exe, [string[]]$ArgList, [int]$TimeoutMs = 8000) {
+function Invoke-SshLanNative([string]$Exe, [string[]]$ArgList, [int]$TimeoutMs = 8000, [switch]$WithError) {
+    # the exit code of the call just made, for callers that care whether ssh opened the door (-1: never ran).
+    # global, not script: the key-exchange steps run inside GetNewClosure blocks, where $script: answers with the
+    # value it had when the closure was built — a stale 0 would report a refused login as a success
+    $global:SshLanNativeExit = -1
     if (-not $Exe -or -not (Test-Path -LiteralPath $Exe)) { return @() }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $Exe
@@ -1072,8 +1078,11 @@ function Invoke-SshLanNative([string]$Exe, [string[]]$ArgList, [int]$TimeoutMs =
         $outTask = $p.StandardOutput.ReadToEndAsync()
         $errTask = $p.StandardError.ReadToEndAsync()
         if (-not $p.WaitForExit($TimeoutMs)) { try { $p.Kill() } catch { } }
-        [void]$errTask.Result
+        $err = [string]$errTask.Result
         $text = [string]$outTask.Result
+        try { if ($p.HasExited) { $global:SshLanNativeExit = $p.ExitCode } } catch { }
+        # stderr is sometimes the answer itself (ssh explains why it refused), so a caller can ask for it
+        if ($WithError -and $err) { $text = ($text + "`n" + $err).Trim() }
         return @($text -split "`r?`n" | Where-Object { $_ })
     } catch { return @() } finally { try { $p.Dispose() } catch { } }
 }

@@ -155,7 +155,7 @@ function Get-SshLanPublicIp {
     $ts = Get-SshLanTailscaleExe
     if (-not $ts) { return $null }
     $ErrorActionPreference = 'Continue'
-    $out = (& $ts netcheck 2>$null | Out-String)
+    $out = ((@(Invoke-SshLanNative $ts @('netcheck') 30000)) -join "`n")
     if ($out -match 'IPv4:\s*yes,\s*(\d{1,3}(?:\.\d{1,3}){3}):\d+') { return $Matches[1] }
     return $null
 }
@@ -165,7 +165,7 @@ function Get-SshLanExitNodeCandidates {
     $ts = Get-SshLanTailscaleExe
     if (-not $ts) { return @() }
     $ErrorActionPreference = 'Continue'
-    try { $st = (& $ts status --json 2>$null | Out-String) | ConvertFrom-Json } catch { return @() }
+    try { $st = ((@(Invoke-SshLanNative $ts @('status', '--json') 15000)) -join "`n") | ConvertFrom-Json } catch { return @() }
     if (-not $st.Peer) { return @() }
     return @(foreach ($p in $st.Peer.PSObject.Properties.Value) {
         if ("$($p.OS)" -eq 'android' -and $p.ExitNodeOption -and $p.Online) { [string]($p.DNSName -split '\.')[0] }

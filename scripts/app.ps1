@@ -509,8 +509,8 @@ function Start-ElevatedApp {
             if ($lan -and (Test-Path $ssh) -and $keys) {
                 $okKey = $null
                 foreach ($k in $keys) {
-                    & $ssh -o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR -o IdentitiesOnly=yes -i $k "$env:USERNAME@$lan" exit 2>$null
-                    if ($LASTEXITCODE -eq 0) { $okKey = $k; break }
+                    [void](Invoke-SshLanNative $ssh @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'LogLevel=ERROR', '-o', 'IdentitiesOnly=yes', '-i', $k, "$env:USERNAME@$lan", 'exit'))
+                    if ($global:SshLanNativeExit -eq 0) { $okKey = $k; break }
                 }
                 if ($okKey) {
                     Add-Log " [✓] ล็อกอินจริงด้วยกุญแจได้: ssh $env:USERNAME@$lan (กุญแจ $(Split-Path -Leaf $okKey))"
@@ -529,8 +529,8 @@ function Start-ElevatedApp {
             if (-not (Test-Path $ssh)) { throw (Find 'StrNoSsh').Text }
             $alias = (Get-SshLanSettings).hostAlias
             Add-Log "กำลังทดสอบเชื่อมต่อไปยังเซิร์ฟเวอร์ SSH ($alias)..."
-            $out = & $ssh -o BatchMode=yes -o ConnectTimeout=6 $alias hostname 2>&1
-            if ($LASTEXITCODE -eq 0) {
+            $out = @(Invoke-SshLanNative $ssh @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', $alias, 'hostname') 12000 -WithError)
+            if ($global:SshLanNativeExit -eq 0) {
                 Add-Log " [✓] เชื่อมต่อสำเร็จ! เซิร์ฟเวอร์ตอบกลับ: $(($out | Out-String).Trim())"
             } else {
                 Add-Log " [!] เชื่อมต่อไม่สำเร็จ: $(($out | Out-String).Trim())"

@@ -52,11 +52,11 @@ function New-SshLanKeyBundle([string]$KeyLine) {
 function Resolve-SshLanKeyTarget([string]$Target, [string]$Comment, [string]$HostHint = '') {
     $Target = "$Target".Trim()
     if (-not $Target) { return $null }
-    if ($Target -notmatch '^(?:([A-Za-z0-9._-]+)@)?([A-Za-z0-9][A-Za-z0-9.-]*)$') { throw 'ผู้ใช้@IP ไม่ถูกต้อง เช่น somchai@192.168.1.100' }
+    if ($Target -notmatch '^(?:([A-Za-z0-9._-]+)@)?([A-Za-z0-9][A-Za-z0-9.-]*)$') { throw 'ผู้ใช้@IP ไม่ถูกต้อง เช่น somchai@192.0.2.10' }
     $user = $Matches[1]
     $hostName = $Matches[2]
     if (-not $user -and $Comment -match '^([A-Za-z0-9._-]+)@') { $user = $Matches[1] }
-    if (-not $user) { throw 'ใส่ชื่อผู้ใช้ด้วย เช่น somchai@192.168.1.100' }
+    if (-not $user) { throw 'ใส่ชื่อผู้ใช้ด้วย เช่น somchai@192.0.2.10' }
     # name for "ssh <name>": the sender's computer name (from the bundle or the key comment), without our -ssh-lan tag
     $src = if ($HostHint) { $HostHint } elseif ($Comment -match '@([A-Za-z0-9._-]+)$') { $Matches[1] } else { '' }
     $alias = ($src.ToLower() -replace '-ssh-lan$', '' -replace '[^a-z0-9-]', '-').Trim('-')

@@ -27,7 +27,7 @@ function Get-SshLanTailscalePeers {
     $ts = Get-SshLanTailscaleExe
     if (-not $ts) { return @() }
     $ErrorActionPreference = 'Continue'
-    try { $st = (& $ts status --json 2>$null | Out-String) | ConvertFrom-Json } catch { return @() }
+    try { $st = ((@(Invoke-SshLanNative $ts @('status', '--json') 15000)) -join "`n") | ConvertFrom-Json } catch { return @() }
     if (-not $st) { return @() }
     $all = @(if ($st.Self) { , @($st.Self, $true) }) + @(if ($st.Peer) { foreach ($p in $st.Peer.PSObject.Properties.Value) { , @($p, $false) } })
     return @(foreach ($pair in $all) {

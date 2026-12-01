@@ -126,7 +126,7 @@ function Read-SshLanTrafficSample([string]$LanIp, [string]$TailscaleExe = (Get-S
     $selfIps = @(); try { $selfIps = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.IPAddress }) } catch { }
     $conns = @(); try { $conns = @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue) } catch { }
     $ts = @{}
-    if ($TailscaleExe) { try { $ts = ConvertFrom-SshLanTailscaleCounters ((& $TailscaleExe status --json 2>$null) | Out-String) } catch { } }
+    if ($TailscaleExe) { try { $ts = ConvertFrom-SshLanTailscaleCounters ((@(Invoke-SshLanNative $TailscaleExe @('status', '--json') 15000)) -join "`n") } catch { } }
     return @{
         Time = Get-Date; NicId = $(if ($nic) { $nic.Id } else { $null }); NicRx = $(if ($nic) { $nic.Rx } else { $null }); NicTx = $(if ($nic) { $nic.Tx } else { $null })
         SshLive = @(Get-SshLanLivePeers $conns ($ports | Select-Object -Unique) $selfIps); Ts = $ts; Net = (Get-SshLanInternetReach)

@@ -36,7 +36,7 @@
     <TextBlock Text="ผู้ใช้@IP ของเครื่องนั้น (ไม่บังคับ)" Style="{StaticResource StatLabel}" Margin="0,0,0,6"
                ToolTip="ใส่ถ้าอยากใช้ ssh ไปหาเครื่องนั้นจากเครื่องนี้ โปรแกรมจะตั้งชื่อเรียกให้ ssh ใช้กุญแจถูกตัว"/>
     <TextBox x:Name="TargetBox" Margin="0,0,0,12"
-             ToolTip="เช่น somchai@192.168.1.100 เว้นว่างได้ ถ้าแค่ให้เครื่องนั้นเข้ามาหาเครื่องนี้"/>
+             ToolTip="เช่น somchai@192.0.2.10 เว้นว่างได้ ถ้าแค่ให้เครื่องนั้นเข้ามาหาเครื่องนี้"/>
 
     <TextBlock x:Name="KeyStatus" TextWrapping="Wrap" FontSize="12" Foreground="#F5C451" Margin="0,0,0,10" MinHeight="18"/>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">

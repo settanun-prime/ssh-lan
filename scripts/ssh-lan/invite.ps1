@@ -256,8 +256,8 @@ function Complete-SshLanJoin {
             $ErrorActionPreference = 'Continue'
             # the joined machine started sshd seconds ago: give it a few tries
             for ($i = 0; $i -lt 3; $i++) {
-                $null = & $ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -i $key $Target exit 2>$null
-                if ($LASTEXITCODE -eq 0) { return $true }
+                [void](Invoke-SshLanNative $ssh @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'IdentitiesOnly=yes', '-i', $key, $Target, 'exit') 15000)
+                if ($global:SshLanNativeExit -eq 0) { return $true }
                 Start-Sleep -Seconds 2
             }
             return $false
@@ -278,8 +278,9 @@ function Complete-SshLanJoin {
             param($Alias, $Os, $User)
             $ErrorActionPreference = 'Continue'
             $cmd = Get-SshLanHardenCommand $Os
-            $null = & $ssh -o BatchMode=yes -o ConnectTimeout=8 $Alias $cmd 2>$null
-            if ($LASTEXITCODE -ne 0) { return $false }
+            # the hardening script restarts sshd and waits before it answers
+            [void](Invoke-SshLanNative $ssh @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', $Alias, $cmd) 90000)
+            if ($global:SshLanNativeExit -ne 0) { return $false }
             Start-Sleep -Seconds 5
             return $true
         }.GetNewClosure()
@@ -316,8 +317,8 @@ function Get-SshLanRemoteHello([string]$Target, [string]$Ip, [string]$Os, [scrip
             param($T, $Cmd)
             $ErrorActionPreference = 'Continue'
             $key = Join-Path $env:USERPROFILE ".ssh\$($script:SshLanCfg.identityFile)"
-            $out = & (Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe') -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -i $key $T $Cmd 2>$null
-            if ($LASTEXITCODE -eq 0) { return ($out -join "`n") }
+            $out = @(Invoke-SshLanNative (Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe') @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'IdentitiesOnly=yes', '-i', $key, $T, $Cmd) 20000)
+            if ($global:SshLanNativeExit -eq 0) { return ($out -join "`n") }
         }
     }
     $cmd = if ($Os -eq 'Windows') { 'powershell -NoProfile -Command "Get-Content -Raw (Join-Path $env:LOCALAPPDATA ''Ssh-Lan-Prime-Studio\hello.json'')"' } else { 'cat ~/.config/ssh-lan/hello.json' }
