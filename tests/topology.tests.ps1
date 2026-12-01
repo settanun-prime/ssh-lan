@@ -326,3 +326,14 @@ try {
     Remove-Item -LiteralPath $env:SSH_LAN_DATA_DIR -Recurse -Force -ErrorAction SilentlyContinue
     $env:SSH_LAN_DATA_DIR = $old
 }
+
+# map signature: only what is drawn counts. "Evidence" (ping vs ARP) differs from scan to scan and is ignored.
+$n1 = [pscustomobject]@{ Nodes = @([pscustomobject]@{ Ip = '10.9.8.2'; Online = $true; Evidence = 'seen: ARP'; Label = 'box' }) }
+$n2 = [pscustomobject]@{ Nodes = @([pscustomobject]@{ Ip = '10.9.8.2'; Online = $true; Evidence = 'seen: ping + ARP "x"'; Label = 'box' }) }
+$n3 = [pscustomobject]@{ Nodes = @([pscustomobject]@{ Ip = '10.9.8.2'; Online = $false; Evidence = 'seen: ARP'; Label = 'box' }) }
+$n4 = [pscustomobject]@{ Nodes = @([pscustomobject]@{ Ip = '10.9.8.2'; Online = $true; Evidence = 'seen: ARP'; Label = 'other' }) }
+Assert-True ((Get-SshLanMapSignature $n1)) 'signature is made'
+Assert-Equal (Get-SshLanMapSignature $n1) (Get-SshLanMapSignature $n2) 'only the evidence differs: same picture, same signature'
+Assert-True ((Get-SshLanMapSignature $n1) -ne (Get-SshLanMapSignature $n3)) 'a device going offline changes the signature'
+Assert-True ((Get-SshLanMapSignature $n1) -ne (Get-SshLanMapSignature $n4)) 'a renamed device changes the signature'
+Assert-True ((Get-SshLanMapSignature $n1) -notmatch 'Evidence') 'evidence is not part of it'

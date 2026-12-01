@@ -666,7 +666,6 @@ $window.Add_Loaded({
     $area = [System.Windows.SystemParameters]::WorkArea
     if ($window.Width -gt $area.Width - 20) { $window.Width = $area.Width - 20; $window.Left = $area.Left + 10 }
     if ($window.Height -gt $area.Height - 20) { $window.Height = $area.Height - 20; $window.Top = $area.Top + 10 }
-    try { Install-SshLanTaskbarShortcut } catch { }
     # native icons so the taskbar pill is not blank when hosted under powershell.exe
     try {
         $icoFile = Join-Path $root 'assets\ssh-lan.ico'
@@ -680,7 +679,6 @@ $window.Add_Loaded({
             [void][SshLanWindowIdentity]::SendMessage($hwnd, [SshLanWindowIdentity]::WM_SETICON, [IntPtr]0, $small.Handle)
         }
     } catch { }
-    try { Start-SshLanInventoryHub | Out-Null } catch { }
     Start-WindowIntro
     Update-SshLanUpdateButton
     $script:UpdateTimer = New-Object System.Windows.Threading.DispatcherTimer
@@ -693,5 +691,13 @@ $window.Add_Loaded({
         [System.Action]{ Start-VisibleChrome },
         [System.Windows.Threading.DispatcherPriority]::ApplicationIdle
     ) | Out-Null
+    # two jobs that took ~0.8 s together at startup (Start Menu shortcut, the inventory listener's first network
+    # query). They run one at a time once the window is up and idle, so a click is never stuck behind them.
+    foreach ($job in @({ Install-SshLanTaskbarShortcut }, { Start-SshLanInventoryHub | Out-Null })) {
+        $window.Dispatcher.BeginInvoke(
+            [System.Action]{ try { & $job } catch { } }.GetNewClosure(),
+            [System.Windows.Threading.DispatcherPriority]::ApplicationIdle
+        ) | Out-Null
+    }
 })
 $window.ShowDialog() | Out-Null

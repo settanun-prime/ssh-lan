@@ -1218,6 +1218,16 @@ function Stop-MapLoadMotion {
 }
 
 # --- data: scan + Tailscale + latest audit in the background, then draw ---
+# The first scan waits a moment for the window's own start-up work: run together, the scan takes the CPU and every
+# start-up call on the window's thread gets 2-3 times slower (measured). The empty map says what is about to happen.
+function Start-MapFirstScan {
+    (Find-Map 'MapEmptyText').Text = 'กำลังสแกนวง LAN ราว 10-20 วินาที...'
+    (Find-Map 'MapEmpty').Visibility = 'Visible'
+    $t = New-Object Windows.Threading.DispatcherTimer
+    $t.Interval = [TimeSpan]::FromMilliseconds(2500)
+    $t.Add_Tick({ param($s, $e) $s.Stop(); if ($script:MapWin -and -not $script:MapPs) { Start-MapRefresh $script:MapDevices } })
+    $t.Start()
+}
 function Start-MapRefresh([object[]]$Devices) {
     if ($script:MapPs) { return }
     (Find-Map 'BtnMapScan').IsEnabled = $false
@@ -1234,7 +1244,10 @@ function Start-MapRefresh([object[]]$Devices) {
         . (Join-Path $Root 'scripts\ssh-lan-common.ps1')
         . (Join-Path $Root 'scripts\ssh-lan\ssh-lan.ps1')
         if (-not @($Devices).Count) { $Devices = @(Find-SshLanLanDevices '') }
-        @{ Devices = $Devices; Peers = @(Get-SshLanTailscalePeers); Audit = (Get-SshLanLatestAudit); Local = (Get-SshLanLocalKindFacts); Ssh = (Get-SshLanSshTraffic) }
+        $peers = @(Get-SshLanTailscalePeers); $audit = Get-SshLanLatestAudit; $local = Get-SshLanLocalKindFacts; $ssh = Get-SshLanSshTraffic
+        # the model (and its signature) are built here, off the window's thread
+        $model = Get-SshLanTopologyModel $Devices $audit $peers (Get-SshLanDeviceKinds) $local $ssh (Get-SshLanTsLinks)
+        @{ Devices = $Devices; Peers = $peers; Audit = $audit; Local = $local; Ssh = $ssh; Model = $model; Sig = (Get-SshLanMapSignature $model) }
     }).AddArgument($root).AddArgument(@($Devices | Where-Object { $_ }))
     $script:MapHandle = $script:MapPs.BeginInvoke()
     $script:MapStarted = Get-Date
@@ -1249,7 +1262,7 @@ function Start-MapRefresh([object[]]$Devices) {
             $out = @($script:MapPs.EndInvoke($script:MapHandle))[0]
             $script:MapDevices = @($out.Devices)
             $script:MapData = $out
-            Update-MapModel
+            Update-MapModel $out.Model ([string]$out.Sig)
         } catch {
             $e = $_.Exception
             while ($e.InnerException) { $e = $e.InnerException }
@@ -1277,8 +1290,8 @@ function Save-MapSvgFile([string]$Path) {
     return $true
 }
 
-function Update-MapModel {
-    $script:MapModel = Get-SshLanTopologyModel $script:MapDevices $script:MapData.Audit @($script:MapData.Peers) (Get-SshLanDeviceKinds) $script:MapData.Local $script:MapData.Ssh (Get-SshLanTsLinks)
+function Update-MapModel([object]$Model = $null, [string]$Sig = '') {
+    $script:MapModel = if ($Model) { $Model } else { Get-SshLanTopologyModel $script:MapDevices $script:MapData.Audit @($script:MapData.Peers) (Get-SshLanDeviceKinds) $script:MapData.Local $script:MapData.Ssh (Get-SshLanTsLinks) }
     $nodes = @($script:MapModel.Nodes)
     $on = @($nodes | Where-Object { $_.Online }).Count
     $st = Find-Map 'MapStatus'
@@ -1296,6 +1309,10 @@ function Update-MapModel {
     }
     $st.Inlines.Add((New-Object Windows.Documents.Run $msg))
     if ($warn) { $r = New-Object Windows.Documents.Run "  ·  $warn"; $r.Foreground = New-MapBrush '#F5C451'; $st.Inlines.Add($r) }
+    # a scan that found nothing new draws the same picture: keep what is on screen instead of rebuilding every
+    # element (the rebuild is what froze the window for ~1 s after each of the 30-second rescans)
+    if ($Sig -and $Sig -eq $script:MapDrawnSig -and $script:MapEls -and $script:MapEls.Count) { return }
+    $script:MapDrawnSig = $Sig
     Show-MapLayout
     if ($script:MapSelected -and (Get-MapNode $script:MapSelected)) { Select-MapNode $script:MapSelected }
 }
@@ -1322,7 +1339,6 @@ function Show-MapLayout {
     # the active half of the view switch
     (Find-Map 'BtnMapLink').Tag = $(if ($link) { 'on' } else { '' })
     (Find-Map 'BtnMapGroup').Tag = $(if ($link) { '' } else { 'on' })
-    (Find-Map 'MapGroupBy').IsEnabled = -not $link
     $first = $script:MapSeen.Count -eq 0
     $stagger = if ($link) { 80 } else { 12 }
 
@@ -1443,7 +1459,9 @@ function Show-MapWindow([object[]]$Devices, $Into) {
     (Find-Map 'BtnMapGroup').Add_Click({ $script:MapView = 'group'; if ($script:MapModel) { Show-MapLayout } })
     (Find-Map 'MapGroupBy').Add_SelectionChanged({
         $script:MapGroupBy = [string](Find-Map 'MapGroupBy').SelectedItem.Tag
-        if ($script:MapModel) { Show-MapLayout }
+        # choosing how to group only means something in the group view: go there (the box used to be switched off in
+        # the line view while still looking usable, so picking did nothing)
+        if ($script:MapModel) { $script:MapView = 'group'; Show-MapLayout }
     })
     (Find-Map 'MapZoom').Add_ValueChanged({ $s = Find-Map 'MapScale'; $s.ScaleX = $s.ScaleY = (Find-Map 'MapZoom').Value })
     (Find-Map 'MapScroll').Add_PreviewMouseWheel({
@@ -1551,7 +1569,7 @@ function Show-MapWindow([object[]]$Devices, $Into) {
         $script:MapActPs = $null
         $script:MapWin = $null
     })
-    if ($script:MapShell.IsLoaded) { Start-MapRefresh $script:MapDevices; $script:MapAuto.Start(); Start-MapTempClock; Start-MapFlowTimer }
-    else { $script:MapShell.Add_Loaded({ Start-MapRefresh $script:MapDevices; $script:MapAuto.Start(); Start-MapTempClock; Start-MapFlowTimer }) }
+    if ($script:MapShell.IsLoaded) { Start-MapFirstScan; $script:MapAuto.Start(); Start-MapTempClock; Start-MapFlowTimer }
+    else { $script:MapShell.Add_Loaded({ Start-MapFirstScan; $script:MapAuto.Start(); Start-MapTempClock; Start-MapFlowTimer }) }
     if (-not $script:MapEmbedded) { $script:MapWin.Show() }
 }

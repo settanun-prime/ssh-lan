@@ -235,6 +235,13 @@ function Get-SshLanNodeTempList([string]$Mac, $Index) {
 # scan rows + latest audit + Tailscale -> nodes. Key = MAC, or IP when the MAC is unknown
 # $Local = this PC's own chassis / media / server, read on the spot, used until an audit reports them
 # $Ssh = Get-SshLanSshTraffic: @{ In = @{ ip = last login }; LiveIn = @(ip); LiveOut = @(ip) }
+# What is drawn, as one string: two scans of an unchanged network give the same one, so the map is not redrawn (about
+# 0.7 s of frozen window each time). "Evidence" is left out on purpose: whether this scan saw a device by ping or by ARP
+# changes from scan to scan but never changes the picture. Empty when it cannot be made (then the map always redraws).
+function Get-SshLanMapSignature($Model) {
+    try { return ([string]($Model | ConvertTo-Json -Depth 8 -Compress)) -replace '"Evidence":"(?:[^"\\]|\\.)*",?', '' } catch { return '' }
+}
+
 function Get-SshLanTopologyModel([object[]]$Devices, $Audit, [object[]]$Peers, [hashtable]$Kinds, $Local, $Ssh, [hashtable]$TsLinks) {
     if (-not $Kinds) { $Kinds = @{} }
     if (-not $TsLinks) { $TsLinks = @{} }
