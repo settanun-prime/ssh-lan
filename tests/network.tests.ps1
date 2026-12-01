@@ -1,4 +1,4 @@
-. "$PSScriptRoot\assert.ps1"
+﻿. "$PSScriptRoot\assert.ps1"
 . (Join-Path $TestRoot 'scripts\ssh-lan-common.ps1')
 . (Join-Path $TestRoot 'scripts\ssh-lan\ssh-lan.ps1')
 
@@ -47,6 +47,16 @@ $cands = @(
 Assert-Equal (Select-SshLanPrimaryIp $cands) '192.168.1.50' 'primary beats the temporary extra'
 Assert-Equal (Select-SshLanPrimaryIp @($cands[0], $cands[2])) '192.168.1.121' 'an extra still beats a virtual adapter when it is all the LAN card has'
 Assert-Equal (Select-SshLanPrimaryIp @()) $null 'nothing'
+
+# VirtualBox Host-Only keeps the generic name "Ethernet 5"; the Wi-Fi with the router's gateway is the real LAN card
+$vbox = @(
+    [pscustomobject]@{ IPAddress = '10.77.56.1'; InterfaceAlias = 'Ethernet 5'; Description = 'VirtualBox Host-Only Ethernet Adapter'; HasGateway = $false; SkipAsSource = $false },
+    [pscustomobject]@{ IPAddress = '10.9.8.43'; InterfaceAlias = 'Wi-Fi'; Description = 'Generic Wireless Adapter'; HasGateway = $true; SkipAsSource = $false })
+Assert-Equal (Select-SshLanPrimaryIp $vbox) '10.9.8.43' 'Wi-Fi with gateway beats VirtualBox named Ethernet 5'
+$noDesc = @(
+    [pscustomobject]@{ IPAddress = '10.77.56.1'; InterfaceAlias = 'Ethernet 5'; SkipAsSource = $false },
+    [pscustomobject]@{ IPAddress = '10.9.8.43'; InterfaceAlias = 'Wi-Fi'; HasGateway = $true; SkipAsSource = $false })
+Assert-Equal (Select-SshLanPrimaryIp $noDesc) '10.9.8.43' 'gateway decides when there is no description'
 Assert-True (@(Get-SshLanExtraIps).Count -ge 0) 'extras readable without admin'
 
 # set-lan-ip.ps1 takes the extras and adds them so they only answer

@@ -126,11 +126,14 @@ function Get-SshLanIpPlan([string]$New, [string[]]$Extra, [string]$Current, [int
 function Select-SshLanPrimaryIp([object[]]$Candidates) {
     $c = @($Candidates | Where-Object { $_ })
     if (-not $c) { return $null }
-    $virtual = 'vEthernet|WSL|Hyper-V|VirtualBox|VMware|Tailscale|Bluetooth'
-    $lanCard = { param($x) "$($x.InterfaceAlias)" -match 'Ethernet|Wi-Fi|WiFi|อีเทอร์|以太' -and "$($x.InterfaceAlias)" -notmatch $virtual }
+    # virtual cards often keep a generic name ("Ethernet 5" = VirtualBox Host-Only), so the description is checked too
+    $virtual = 'vEthernet|WSL|Hyper-V|VirtualBox|VMware|VMnet|Host-Only|Tailscale|Bluetooth|Npcap|TAP-|Wintun|OpenVPN|Virtual'
+    $lanCard = { param($x) "$($x.InterfaceAlias)" -match 'Ethernet|Wi-Fi|WiFi|อีเทอร์|以太' -and "$($x.InterfaceAlias) $($x.Description)" -notmatch $virtual }
     foreach ($pick in @(
+            # the card the router actually serves (has a default gateway) wins
+            { param($x) (& $lanCard $x) -and -not $x.SkipAsSource -and $x.HasGateway },
             { param($x) (& $lanCard $x) -and -not $x.SkipAsSource },
-            { param($x) -not $x.SkipAsSource -and "$($x.InterfaceAlias)" -notmatch $virtual },
+            { param($x) -not $x.SkipAsSource -and "$($x.InterfaceAlias) $($x.Description)" -notmatch $virtual },
             { param($x) & $lanCard $x },
             { param($x) $true })) {
         $hit = @($c | Where-Object { & $pick $_ })[0]

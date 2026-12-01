@@ -927,7 +927,7 @@ function Get-SshLanWindowsTempOpenScript([string]$Name, [int]$Port, [datetime]$E
     [void]$lines.Add('$action = New-ScheduledTaskAction -Execute ''powershell.exe'' -Argument "-NoProfile -Command `"$command`""')
     [void]$lines.Add(('$trigger = New-ScheduledTaskTrigger -Once -At ([datetime]::ParseExact(''{0}'', ''yyyy-MM-dd HH:mm:ss'', [Globalization.CultureInfo]::InvariantCulture))' -f $at))
     [void]$lines.Add('$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable')
-    [void]$lines.Add(('Register-ScheduledTask -TaskName ''SSH LAN expire {0}'' -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null' -f $Name))
+    [void]$lines.Add(('Register-ScheduledTask -TaskName ''SSH LAN expire {0}'' -Action $action -Trigger $trigger -Settings $settings -Principal (New-ScheduledTaskPrincipal -UserId SYSTEM -LogonType ServiceAccount -RunLevel Highest) -Force | Out-Null' -f $Name))
     return ($lines.ToArray() -join "`n")
 }
 

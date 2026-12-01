@@ -172,7 +172,8 @@ function Invoke-SshLanHarden {
     $info = Get-SshLanAdminKeyFile -User $LoginUser
     $dir = Split-Path -Parent $info.Path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    Set-Content -LiteralPath $info.Path -Value $pub -Encoding ascii
+    # add, never replace: pressing this again must not drop the keys other machines were given with "เพิ่มกุญแจเครื่องอื่น"
+    [void](Add-SshLanKeyLine -Path $info.Path -Key $pub)
     if ($info.IsAdminUser) { Set-SshLanKeyAcl -Path $info.Path }
     Get-NetFirewallRule -Name '*OpenSSH-Server*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue | Remove-NetFirewallRule
@@ -319,6 +320,8 @@ function Get-SshLanIpChoices {
     function Add-Choice([string]$Cidr, [string]$Note) {
         if (-not $Cidr) { return }
         $norm = $Cidr -replace '/255\.255\.255\.0$', '/24' -replace '/255\.255\.255\.255$', '/32' -replace '/255\.255\.0\.0$', '/16'
+        # the firewall hands a single host back without a mask: same entry as the "/32" one from ARP
+        if ($norm -match '^\d{1,3}(\.\d{1,3}){3}$') { $norm += '/32' }
         if ($norm -match '\.255(/32)?$') { return }
         if ($seen.ContainsKey($norm)) { return }
         $seen[$norm] = $true
@@ -328,8 +331,12 @@ function Get-SshLanIpChoices {
     $self = @($local | ForEach-Object { [string]$_.IPAddress })
     $gateways = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
         ForEach-Object { [string]$_.NextHop } | Where-Object { $_ -and $_ -ne '0.0.0.0' } | Select-Object -Unique)
-    foreach ($a in $local) {
-        Add-Choice (ConvertTo-SshLanCidr $a.IPAddress $a.PrefixLength) 'ทั้งวง LAN · แนะนำ'
+    # the real LAN card first (the one the dropdown picks); VirtualBox/VMware/WSL ranges are not the home network
+    $primary = Get-SshLanPrimaryLanIp
+    foreach ($a in @($local | Sort-Object { [string]$_.IPAddress -ne $primary })) {
+        if ([string]$a.IPAddress -match '^169\.254\.') { continue }
+        $note = if ([string]$a.IPAddress -eq $primary) { 'ทั้งวง LAN · แนะนำ' } else { "วงของการ์ด $($a.InterfaceAlias) · ไม่ใช่วงบ้าน" }
+        Add-Choice (ConvertTo-SshLanCidr $a.IPAddress $a.PrefixLength) $note
     }
     $rule = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
     if ($rule) {
@@ -485,11 +492,14 @@ function Get-SshLanPrimaryLanIp {
     foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
         if ($nic.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
         if ($nic.NetworkInterfaceType -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback) { continue }
-        foreach ($addr in $nic.GetIPProperties().UnicastAddresses) {
+        $props = $nic.GetIPProperties()
+        $hasGw = [bool]@($props.GatewayAddresses | Where-Object {
+                $_.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork -and $_.Address.ToString() -ne '0.0.0.0' }).Count
+        foreach ($addr in $props.UnicastAddresses) {
             if ($addr.Address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { continue }
             $ip = $addr.Address.ToString()
             if ((Test-SshLanPrivateIp $ip) -and $ip -notmatch '^169\.254\.') {
-                $cands.Add([pscustomobject]@{ IPAddress = $ip; InterfaceAlias = $nic.Name; SkipAsSource = $skip.Contains($ip) })
+                $cands.Add([pscustomobject]@{ IPAddress = $ip; InterfaceAlias = $nic.Name; Description = $nic.Description; HasGateway = $hasGw; SkipAsSource = $skip.Contains($ip) })
             }
         }
     }
@@ -809,7 +819,7 @@ if(`$adm){icacls `$f /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'|
     $leaf = Split-Path -Leaf $key
     if ($isWindows) {
         $fetch = 'powershell -NoProfile -EncodedCommand ' + (ConvertTo-SshLanEncodedCommand @"
-`$ProgressPreference='SilentlyContinue'; `$k=Join-Path `$env:USERPROFILE '.ssh$leaf'
+`$ProgressPreference='SilentlyContinue'; `$k=Join-Path `$env:USERPROFILE '.ssh\$leaf'
 if(-not(Test-Path "`$k.pub")){New-Item -Force -ItemType Directory (Split-Path `$k)|Out-Null; Start-Process ssh-keygen -ArgumentList "-q -t ed25519 -N `"`" -f `"`$k`"" -NoNewWindow -Wait}
 Get-Content "`$k.pub" -TotalCount 1
 "@)
@@ -854,12 +864,11 @@ function ConvertFrom-SshLanUInt32([uint32]$N) {
 # addresses to scan: a.b.c.d/nn, a.b.c.x-y or one address; empty = this PC's own network
 function Get-SshLanScanTargets([string]$Range) {
     if (-not $Range) {
-        # every private network this PC sits on (Ethernet and Wi-Fi); Wi-Fi clients of the same router share the subnet
-        $cidrs = @(Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred -ErrorAction SilentlyContinue |
-            Where-Object { (Test-SshLanPrivateIp $_.IPAddress) -and $_.IPAddress -notmatch '^169\.254\.' } |
-            ForEach-Object { ConvertTo-SshLanCidr $_.IPAddress $_.PrefixLength } | Select-Object -Unique)
-        if (-not $cidrs) { throw 'ไม่พบวง LAN ของเครื่องนี้' }
-        return @($cidrs | ForEach-Object { Get-SshLanScanTargets $_ } | Select-Object -Unique)
+        # the home network only (the card the router serves): VirtualBox/VMware/WSL ranges would add ~1000 fake hosts
+        # and show this PC several times. Another range can still be typed in the box.
+        $cidr = Get-SshLanLocalCidr
+        if (-not $cidr) { throw 'ไม่พบวง LAN ของเครื่องนี้' }
+        return @(Get-SshLanScanTargets $cidr)
     }
     $Range = $Range.Trim()
     if ($Range -match '^(\d{1,3}(?:\.\d{1,3}){3})/(\d{1,2})$') {

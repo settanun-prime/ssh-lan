@@ -473,24 +473,51 @@ function Start-ElevatedApp {
                 return
             }
             Add-Log " [✓] บริการ sshd: กำลังทำงานปกติ (Running)"
-            
+            $bad = 0
+
             $listen = Get-NetTCPConnection -LocalPort 22 -State Listen -ErrorAction SilentlyContinue
             if ($listen) {
                 Add-Log " [✓] พอร์ต 22: เปิดรับการเชื่อมต่อแล้ว (Listening)"
             } else {
-                Add-Log " [!] พอร์ต 22: ยังไม่พบการรับฟังการเชื่อมต่อ"
+                Add-Log " [!] พอร์ต 22: ยังไม่พบการรับฟังการเชื่อมต่อ"; $bad++
             }
-            
+
             $rule = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
             if ($rule -and $rule.Enabled -eq 'True') {
-                $addr = ($rule | Get-NetFirewallAddressFilter).RemoteAddress
-                $addrNorm = $addr -replace '/255\.255\.255\.0$', '/24' -replace '/255\.255\.255\.255$', '/32'
-                Add-Log " [✓] ไฟร์วอลล์ (sshd-lan): อนุญาตการเชื่อมต่อจาก $addrNorm"
+                $addrs = @(($rule | Get-NetFirewallAddressFilter).RemoteAddress | ForEach-Object {
+                        "$_" -replace '/255\.255\.255\.0$', '/24' -replace '/255\.255\.255\.255$', '/32' })
+                Add-Log " [✓] ไฟร์วอลล์ (sshd-lan): อนุญาตการเชื่อมต่อจาก $($addrs -join ', ')"
+                $single = @($addrs | Where-Object { $_ -match '/32$' -or $_ -notmatch '/' })
+                if ($single.Count -eq $addrs.Count) {
+                    Add-Log "     หมายเหตุ: อนุญาตเฉพาะเครื่อง $($addrs -join ', ') เท่านั้น เครื่องอื่นในบ้านจะต่อไม่ได้ (เลือก 'ทั้งวง LAN' แล้วกด 'เปิดรับ SSH' ถ้าต้องการให้ทุกเครื่องเข้าได้)"
+                }
             } else {
-                Add-Log " [!] ไฟร์วอลล์: ยังไม่ได้เปิดรับ (กดปุ่ม 'เปิดรับ SSH' เพื่อตั้งค่าไฟร์วอลล์)"
+                Add-Log " [!] ไฟร์วอลล์: ยังไม่ได้เปิดรับ (กดปุ่ม 'เปิดรับ SSH' เพื่อตั้งค่าไฟร์วอลล์)"; $bad++
             }
-            
-            Add-Log " สรุป: เซิร์ฟเวอร์พร้อมให้เครื่องอื่นในบ้านเชื่อมต่อเข้ามาได้แล้ว"
+
+            # prove it end to end: log in to this PC's LAN address with a key from this PC, the way another machine would
+            $lan = Get-SshLanPrimaryLanIp
+            $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+            $keys = @(Get-ChildItem -LiteralPath (Join-Path $env:USERPROFILE '.ssh') -Filter '*.pub' -ErrorAction SilentlyContinue |
+                    ForEach-Object { $_.FullName.Substring(0, $_.FullName.Length - 4) } | Where-Object { Test-Path -LiteralPath $_ })
+            if ($lan -and (Test-Path $ssh) -and $keys) {
+                $okKey = $null
+                foreach ($k in $keys) {
+                    & $ssh -o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR -o IdentitiesOnly=yes -i $k "$env:USERNAME@$lan" exit 2>$null
+                    if ($LASTEXITCODE -eq 0) { $okKey = $k; break }
+                }
+                if ($okKey) {
+                    Add-Log " [✓] ล็อกอินจริงด้วยกุญแจได้: ssh $env:USERNAME@$lan (กุญแจ $(Split-Path -Leaf $okKey))"
+                } else {
+                    Add-Log " [!] ล็อกอินเข้า $env:USERNAME@$lan ด้วยกุญแจในเครื่องนี้ไม่ได้ — กด 'เปิดรับ SSH' อีกครั้งเพื่อใส่กุญแจของเครื่องนี้"; $bad++
+                }
+            } elseif (-not $keys) {
+                Add-Log " [i] ข้ามการล็อกอินจริง: เครื่องนี้ยังไม่มีกุญแจใน .ssh"
+            }
+
+            Add-Log " ฝั่งเครื่องอื่น: ใช้ IP $lan (ไม่ใช่ IP ของการ์ด VirtualBox/VMware) และกุญแจของเครื่องนั้นต้องถูกเพิ่มด้วยปุ่ม 'เพิ่มกุญแจเครื่องอื่น'"
+            if ($bad) { Add-Log " สรุป: ยังมี $bad จุดต้องแก้ (ดูบรรทัด [!] ด้านบน)" }
+            else { Add-Log " สรุป: เซิร์ฟเวอร์พร้อมให้เครื่องอื่นในบ้านเชื่อมต่อเข้ามาได้แล้ว" }
         } else {
             $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
             if (-not (Test-Path $ssh)) { throw (Find 'StrNoSsh').Text }
