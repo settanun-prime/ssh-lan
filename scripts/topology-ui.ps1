@@ -1264,6 +1264,19 @@ function Start-MapRefresh([object[]]$Devices) {
     $script:MapTimer.Start()
 }
 
+# writes the map on screen to one file; the button is only a file dialog around this, so it can be tested alone
+function Save-MapSvgFile([string]$Path) {
+    if (-not $script:MapModel -or -not $Path) { return $false }
+    if (-not $script:MapLayout) { Show-MapLayout }
+    if (-not $script:MapLayout) { return $false }
+    $svg = ConvertTo-SshLanMapSvg $script:MapModel $script:MapLayout -Version (Get-SshLanVersion)
+    $text = [string]$svg
+    # the caller gets a .svg even if it typed something else
+    if ($Path -notmatch '\.svg$') { $Path = $Path + '.svg' }
+    [IO.File]::WriteAllText($Path, $text, (New-Object Text.UTF8Encoding $false))
+    return $true
+}
+
 function Update-MapModel {
     $script:MapModel = Get-SshLanTopologyModel $script:MapDevices $script:MapData.Audit @($script:MapData.Peers) (Get-SshLanDeviceKinds) $script:MapData.Local $script:MapData.Ssh (Get-SshLanTsLinks)
     $nodes = @($script:MapModel.Nodes)
@@ -1407,6 +1420,25 @@ function Show-MapWindow([object[]]$Devices, $Into) {
     $script:MapDevices = @($Devices | Where-Object { $_ })
 
     (Find-Map 'BtnMapScan').Add_Click({ Start-MapRefresh @() })
+    # the map as one shareable file: the layout on screen, addresses replaced so the file can leave this PC
+    (Find-Map 'BtnMapSvg').Add_Click({
+        if (-not $script:MapModel) { (Find-Map 'MapStatus').Text = '[!] ยังไม่มีแผนผัง กดสแกนใหม่ก่อน'; return }
+        if (-not $script:MapLayout) { Show-MapLayout }
+        $dlg = New-Object Microsoft.Win32.SaveFileDialog
+        $dlg.Title = 'บันทึกแผนผังเป็น SVG (IP/MAC ถูกแทนที่)'
+        $dlg.Filter = 'SVG image (*.svg)|*.svg'
+        $dlg.FileName = "ssh-lan-map-$(Get-Date -Format 'yyyyMMdd-HHmm').svg"
+        $ok = if ($script:MapShell -is [Windows.Window]) { $dlg.ShowDialog($script:MapShell) } else { $dlg.ShowDialog() }
+        if ($ok -ne $true) { return }
+        try {
+            if (-not (Save-MapSvgFile $dlg.FileName)) { throw 'ยังไม่มีแผนผังให้บันทึก' }
+            (Find-Map 'MapStatus').Text = "บันทึกแล้ว: $($dlg.FileName) · IP/MAC ถูกแทนที่ (ส่งต่อได้)"
+        } catch {
+            $e = $_.Exception
+            while ($e.InnerException) { $e = $e.InnerException }
+            (Find-Map 'MapStatus').Text = '[!] บันทึก SVG ไม่สำเร็จ: ' + $e.Message
+        }
+    })
     (Find-Map 'BtnMapLink').Add_Click({ $script:MapView = 'link'; if ($script:MapModel) { Show-MapLayout } })
     (Find-Map 'BtnMapGroup').Add_Click({ $script:MapView = 'group'; if ($script:MapModel) { Show-MapLayout } })
     (Find-Map 'MapGroupBy').Add_SelectionChanged({

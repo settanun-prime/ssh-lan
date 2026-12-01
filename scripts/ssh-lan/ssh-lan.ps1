@@ -1863,6 +1863,7 @@ function Start-SshLanTui {
 . (Join-Path $PSScriptRoot 'router.ps1')
 . (Join-Path $PSScriptRoot 'audit.ps1')
 . (Join-Path $PSScriptRoot 'topology.ps1')
+. (Join-Path $PSScriptRoot 'map-svg.ps1')
 . (Join-Path $PSScriptRoot 'traffic.ps1')
 . (Join-Path $PSScriptRoot 'control.ps1')
 

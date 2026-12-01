@@ -114,6 +114,12 @@
           <TextBlock Text="สแกนใหม่" VerticalAlignment="Center"/>
         </StackPanel>
       </Button>
+      <Button x:Name="BtnMapSvg" Style="{StaticResource MapTool}" Margin="0,0,10,6" ToolTip="บันทึกแผนผังเป็นไฟล์ SVG (IP/MAC จริงถูกแทนที่โดยค่าเริ่มต้น ส่งต่อได้)">
+        <StackPanel Orientation="Horizontal">
+          <TextBlock Text="&#xE74E;" FontFamily="Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" Margin="0,1,8,0"/>
+          <TextBlock Text="บันทึก SVG" VerticalAlignment="Center"/>
+        </StackPanel>
+      </Button>
       <Border Background="#121826" BorderBrush="#2A3348" BorderThickness="1" CornerRadius="8" Padding="3" Margin="0,0,10,6">
         <StackPanel Orientation="Horizontal">
           <Button x:Name="BtnMapLink" Style="{StaticResource MapSeg}" Content="ผังเส้นเชื่อม" ToolTip="เราเตอร์อยู่กลาง สายลงไปหาแต่ละเครื่อง"/>
