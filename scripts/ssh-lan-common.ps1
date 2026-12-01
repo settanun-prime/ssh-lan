@@ -20,6 +20,26 @@ function Initialize-SshLanDataDirectory {
     return $dir
 }
 
+# The app signs in with ONE key it made for this PC. A configured name that points at someone else's key
+# (the default Git/cloud key, a .pem, or a key whose owner is another computer) is never used: pairing hands this
+# key out and trusts keys it receives, so it must belong to this machine only.
+function Resolve-SshLanIdentityName([string]$Name, [string]$SshDir = (Join-Path $env:USERPROFILE '.ssh')) {
+    $own = "id_ed25519_lan_$("$env:COMPUTERNAME".ToLower())"
+    $isMine = {
+        param($n)
+        if ($n -notmatch '^[A-Za-z0-9._-]+$' -or $n -match '^id_(ed25519|rsa|ecdsa|dsa)$' -or $n -match '\.(pem|key|ppk)$') { return $false }
+        $pub = Join-Path $SshDir "$n.pub"
+        $priv = Join-Path $SshDir $n
+        # not made yet: it will be created for this PC
+        if (-not (Test-Path -LiteralPath $pub) -and -not (Test-Path -LiteralPath $priv)) { return $true }
+        if (-not (Test-Path -LiteralPath $pub)) { return $false }
+        $line = "$(Get-Content -LiteralPath $pub -TotalCount 1 -ErrorAction SilentlyContinue)"
+        return [bool]($line -match [regex]::Escape("$env:COMPUTERNAME"))
+    }
+    foreach ($n in @($Name, 'id_ed25519_lan', $own)) { if ($n -and (& $isMine $n)) { return $n } }
+    return $own
+}
+
 function Get-SshLanSettings {
     $defaults = [ordered]@{
         hostAlias      = 'ssh-lan'
@@ -41,6 +61,7 @@ function Get-SshLanSettings {
                 Add-Member -InputObject $saved -NotePropertyName $key -NotePropertyValue $defaults[$key] -Force
             }
         }
+        $saved.identityFile = Resolve-SshLanIdentityName ([string]$saved.identityFile)
         return $saved
     } catch {
         return [pscustomobject]$defaults

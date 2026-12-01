@@ -536,20 +536,24 @@ function Start-ElevatedApp {
 
 $btnAddClient = Find 'BtnAddClient'
 if ($btnAddClient) {
+    # the dialog shows this PC's own key to send (copy or a .pub file for Blip) and takes the other PC's key
     $btnAddClient.Add_Click({
-        if (-not (Test-SshLanUiAdmin)) { Add-Log (Find 'StrNeedAdmin').Text; return }
+        $pick = Show-KeyExchangeDialog
+        if (-not $pick) { return }
         Invoke-Logged {
-            $clip = [System.Windows.Clipboard]::GetText()
-            if ($clip -and $clip -match '^(ssh-(ed25519|rsa|ecdsa)|ecdsa-sha2-)\s+\S+') {
-                $key = $Matches[0].Trim()
-                $label = if ($clip -match '\s+(\S+@\S+|\S+)$') { $Matches[1] } else { '' }
-                Add-Log "ตรวจพบกุญแจใน Clipboard ($label)... กำลังเพิ่มสิทธิ์..."
-                Invoke-SshLanAddClient -Line $key
-                Add-Log " [✓] เพิ่มกุญแจเครื่องลูกข่ายสำเร็จ! เครื่องนั้นสามารถเชื่อมต่อเข้ามาได้ทันที"
-            } else {
-                Add-Log "วิธีเพิ่มกุญแจเครื่องลูกข่าย:"
-                Add-Log "1. ที่เครื่องลูกข่าย ให้คัดลอก Public Key (ข้อความที่ขึ้นต้นด้วย ssh-ed25519...)"
-                Add-Log "2. นำมากด Copy ไว้ในเครื่องนี้ แล้วกดปุ่ม 'เพิ่มกุญแจเครื่องอื่น' อีกครั้ง"
+            Add-Log "กำลังเพิ่มกุญแจของ $(if ($pick.Comment) { $pick.Comment } else { 'เครื่องอื่น' }) ..."
+            Invoke-SshLanAddClient -Line $pick.Line
+            Add-Log ' [✓] เพิ่มกุญแจแล้ว เครื่องนั้นเข้าเครื่องนี้ได้ด้วยกุญแจของเขาเอง'
+            $fw = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
+            if ($fw) {
+                $from = @(($fw | Get-NetFirewallAddressFilter).RemoteAddress | ForEach-Object { "$_" -replace '/255\.255\.255\.0$', '/24' -replace '/255\.255\.255\.255$', '/32' })
+                Add-Log "  ไฟร์วอลล์อนุญาตให้เข้าจาก: $($from -join ', ')  (ถ้าไม่มี IP ของเครื่องนั้น เลือกวงบ้านแล้วกด 'เปิดรับ SSH' อีกครั้ง)"
+            }
+            # the other way round: ssh from this PC to that one, with this PC's own key
+            $t = Resolve-SshLanKeyTarget $pick.Target $pick.Comment
+            if ($t) {
+                Add-SshLanHostEntry $t.Alias $t.HostName $t.User (Get-SshLanOwnKey)
+                Add-Log " [✓] ตั้งชื่อเรียกให้แล้ว: ที่เครื่องนี้พิมพ์  ssh $($t.Alias)  (ต้องให้เครื่องนั้นเพิ่มกุญแจของเครื่องนี้ก่อน)"
             }
         }
     })
@@ -639,6 +643,7 @@ if ($btnAddClient) {
 . (Join-Path $PSScriptRoot 'scan-ui.ps1')
 . (Join-Path $PSScriptRoot 'audit-ui.ps1')
 . (Join-Path $PSScriptRoot 'topology-ui.ps1')
+. (Join-Path $PSScriptRoot 'key-ui.ps1')
 (Find 'BtnLanScan').Add_Click({ Show-ScanWindow })
 (Find 'BtnMap').Add_Click({ Show-MainTab 'map' })
 (Find 'TabMap').Add_MouseLeftButtonUp({ Show-MainTab 'map' })

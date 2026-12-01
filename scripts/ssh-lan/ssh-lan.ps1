@@ -417,25 +417,21 @@ function Select-SshLanSubnet {
 function Get-SshLanAutoPublicKey {
     $dir = Join-Path $env:USERPROFILE '.ssh'
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    $prefer = @(
-        (Join-Path $dir 'id_ed25519.pub'),
-        (Join-Path $dir "$($script:SshLanCfg.identityFile).pub")
-    )
-    $found = $prefer | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-    if (-not $found) {
-        $found = @(Get-ChildItem -LiteralPath $dir -Filter '*.pub' -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
-    }
+    # this PC's own key only, made by this app. Never the Git/cloud key (id_ed25519) or whichever .pub comes first:
+    # that key belongs to other services, and handing it to other machines would tie them all to it
+    $found = Join-Path $dir "$($script:SshLanCfg.identityFile).pub"
+    if (-not (Test-Path -LiteralPath $found)) { $found = $null }
     $made = $false
     if (-not $found) {
-        $priv = Join-Path $dir 'id_ed25519'
+        $priv = Join-Path $dir $script:SshLanCfg.identityFile
         Show-SshLanMotion -Label 'กำลังสร้างกุญแจ' -Ms 600
-        $madeKey = New-SshLanKey $priv "$env:USERNAME@$env:COMPUTERNAME"
+        $madeKey = New-SshLanKey $priv "$env:USERNAME@$env:COMPUTERNAME-ssh-lan"
         if (-not $madeKey) { throw 'สร้างกุญแจไม่สำเร็จ' }
         $found = "$priv.pub"
         $made = $true
     }
     $line = (Resolve-SshLanPublicKey -Path $found)
-    Write-Host $(if ($made) { '  สร้างกุญแจให้แล้ว' } else { '  ใช้กุญแจที่มีอยู่แล้ว' }) -ForegroundColor Green
+    Write-Host $(if ($made) { '  สร้างกุญแจใหม่ให้เครื่องนี้แล้ว' } else { '  ใช้กุญแจของเครื่องนี้ที่โปรแกรมสร้างไว้' }) -ForegroundColor Green
     Write-Host "  $found" -ForegroundColor DarkGray
     Show-SshLanFingerprint -Pub $line
     return $line

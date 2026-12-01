@@ -1,0 +1,150 @@
+﻿# key exchange dialog: shows this PC's public key to send (copy, or a .pub file for a file-transfer app),
+# and takes the other PC's public key (paste or file). Dot-sourced by app.ps1 after the main window exists.
+
+# one public key line out of pasted text or a file; a private key is refused, never loaded
+function Find-SshLanKeyInText([string]$Text) {
+    if ("$Text" -match 'PRIVATE KEY') {
+        return [pscustomobject]@{ Line = $null; Comment = ''; Error = 'นี่คือกุญแจส่วนตัว (private) ห้ามส่งหรือเพิ่ม ให้ใช้ไฟล์ที่ลงท้าย .pub เท่านั้น' }
+    }
+    $m = [regex]::Match("$Text", '(?m)^\s*(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp\d{3})[ \t]+([A-Za-z0-9+/=]+)(?:[ \t]+(\S+))?[ \t]*\r?$')
+    if (-not $m.Success) {
+        return [pscustomobject]@{ Line = $null; Comment = ''; Error = 'ไม่พบกุญแจ ต้องเป็นบรรทัดที่ขึ้นต้นด้วย ssh-ed25519 หรือ ssh-rsa' }
+    }
+    $comment = if ($m.Groups[3].Success) { $m.Groups[3].Value -replace '[^A-Za-z0-9@._-]', '-' } else { '' }
+    $line = $m.Groups[1].Value + ' ' + $m.Groups[2].Value + $(if ($comment) { " $comment" } else { '' })
+    try { [void][Convert]::FromBase64String($m.Groups[2].Value) } catch {
+        return [pscustomobject]@{ Line = $null; Comment = ''; Error = 'กุญแจเสียหรือไม่ครบ (คัดลอกมาไม่ครบ) ขอให้ส่งมาใหม่' }
+    }
+    if (-not (Test-SshLanPublicKeyLine $line)) {
+        return [pscustomobject]@{ Line = $null; Comment = ''; Error = 'รูปแบบกุญแจไม่ถูกต้อง' }
+    }
+    return [pscustomobject]@{ Line = $line; Comment = $comment; Error = $null }
+}
+
+# "user@host" or "host" -> user (falls back to the comment's user) and host; $null when it is not safe to use
+function Resolve-SshLanKeyTarget([string]$Target, [string]$Comment) {
+    $Target = "$Target".Trim()
+    if (-not $Target) { return $null }
+    if ($Target -notmatch '^(?:([A-Za-z0-9._-]+)@)?([A-Za-z0-9][A-Za-z0-9.-]*)$') { throw 'ผู้ใช้@IP ไม่ถูกต้อง เช่น somchai@192.168.1.100' }
+    $user = $Matches[1]
+    $hostName = $Matches[2]
+    if (-not $user -and $Comment -match '^([A-Za-z0-9._-]+)@') { $user = $Matches[1] }
+    if (-not $user) { throw 'ใส่ชื่อผู้ใช้ด้วย เช่น somchai@192.168.1.100' }
+    $alias = if ($Comment -match '@([A-Za-z0-9._-]+)$') { ($Matches[1].ToLower() -replace '[^a-z0-9-]', '-').Trim('-') } else { '' }
+    if (-not $alias) { $alias = $hostName }
+    return [pscustomobject]@{ User = $user; HostName = $hostName; Alias = $alias }
+}
+
+function Set-KeyDialogStatus([string]$Text, [string]$Color = '#F5C451') {
+    $s = $script:KeyDlg.FindName('KeyStatus')
+    $s.Text = $Text
+    $s.Foreground = New-Brush $Color
+}
+
+function Update-KeyDialogInfo {
+    $d = $script:KeyDlg
+    $info = $d.FindName('KeyInfo')
+    $txt = $d.FindName('PasteBox').Text
+    if (-not $txt.Trim()) { $info.Text = ''; return }
+    $r = Find-SshLanKeyInText $txt
+    if ($r.Error) { $info.Foreground = New-Brush '#F87171'; $info.Text = $r.Error; return }
+    $info.Foreground = New-Brush '#4ADE80'
+    $who = if ($r.Comment) { $r.Comment } else { '(ไม่มีชื่อกำกับ)' }
+    $info.Text = "พบกุญแจของ $who  รหัสตรวจ $(Get-SshLanConfirmCode $r.Line)  (ให้เจ้าของเครื่องอ่านรหัสเทียบได้)"
+}
+
+# returns @{ Line; Comment; Target } when the user pressed "เพิ่มกุญแจนี้", otherwise $null
+function Show-KeyExchangeDialog {
+    $script:KeyDlgResult = $null
+    $res = [regex]::Match($markup, '(?s)<Window\.Resources>.*?</Window\.Resources>').Value
+    $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ssh-lan-key.xaml'), [Text.Encoding]::UTF8).Replace('<!--RESOURCES-->', $res)
+    $reader = [Xml.XmlReader]::Create([IO.StringReader]::new($text))
+    try { $script:KeyDlg = [Windows.Markup.XamlReader]::Load($reader) } finally { $reader.Dispose() }
+    $d = $script:KeyDlg
+    if ($window.IsLoaded) { $d.Owner = $window }
+    if ($window.Icon) { $d.Icon = $window.Icon }
+
+    # this PC's own public key (the pair is made on the first use)
+    $script:KeyDlgOwn = ''
+    try {
+        $own = Get-SshLanOwnKey
+        $script:KeyDlgOwn = (Get-Content -LiteralPath "$own.pub" -TotalCount 1).Trim()
+        $d.FindName('OwnKeyBox').Text = $script:KeyDlgOwn
+        $d.FindName('OwnCode').Text = 'รหัสตรวจ ' + (Get-SshLanConfirmCode $script:KeyDlgOwn)
+        $d.FindName('OwnPath').Text = "กุญแจเฉพาะของเครื่องนี้ที่โปรแกรมสร้างเอง ($own.pub) ไม่ใช่กุญแจ Git/Cloud และไม่เอากุญแจเครื่องอื่นมาใช้ร่วมกัน"
+    } catch {
+        $d.FindName('OwnKeyBox').Text = 'สร้างกุญแจของเครื่องนี้ไม่ได้: ' + $_.Exception.Message
+        $d.FindName('BtnCopyOwn').IsEnabled = $false
+        $d.FindName('BtnSaveOwn').IsEnabled = $false
+    }
+
+    $d.FindName('BtnCopyOwn').Add_Click({
+        try { [Windows.Clipboard]::SetText($script:KeyDlgOwn); Set-KeyDialogStatus 'คัดลอกกุญแจของเครื่องนี้แล้ว วางส่งใน Blip หรือแชทได้เลย' '#4ADE80' }
+        catch { Set-KeyDialogStatus 'คัดลอกไม่สำเร็จ ลองอีกครั้ง' }
+    })
+    $d.FindName('BtnSaveOwn').Add_Click({
+        $dlg = New-Object Microsoft.Win32.SaveFileDialog
+        $dlg.Title = 'บันทึกกุญแจของเครื่องนี้ (ส่งไฟล์นี้ผ่าน Blip)'
+        $dlg.Filter = 'Public key (*.pub)|*.pub'
+        $dlg.FileName = "$($env:COMPUTERNAME).pub"
+        if (-not $dlg.ShowDialog()) { return }
+        try {
+            [IO.File]::WriteAllText($dlg.FileName, $script:KeyDlgOwn + "`n", (New-Object Text.ASCIIEncoding))
+            Start-Process explorer.exe -ArgumentList "/select,`"$($dlg.FileName)`""
+            Set-KeyDialogStatus 'บันทึกแล้ว ส่งไฟล์นี้ผ่าน Blip ได้เลย (เป็นกุญแจสาธารณะ ปลอดภัยที่จะส่ง)' '#4ADE80'
+        } catch { Set-KeyDialogStatus ('บันทึกไม่สำเร็จ: ' + $_.Exception.Message) '#F87171' }
+    })
+    $d.FindName('BtnPasteClip').Add_Click({
+        try {
+            $clip = [Windows.Clipboard]::GetText()
+            if (-not $clip) { Set-KeyDialogStatus 'Clipboard ว่าง คัดลอกกุญแจที่ได้รับมาก่อน' ; return }
+            $script:KeyDlg.FindName('PasteBox').Text = $clip.Trim()
+        } catch { Set-KeyDialogStatus 'อ่าน Clipboard ไม่สำเร็จ' }
+    })
+    $d.FindName('BtnBrowse').Add_Click({
+        $dlg = New-Object Microsoft.Win32.OpenFileDialog
+        $dlg.Title = 'เลือกไฟล์กุญแจ .pub ที่ได้รับ'
+        $dlg.Filter = 'Public key (*.pub)|*.pub|ทุกไฟล์|*.*'
+        $dl = Join-Path $env:USERPROFILE 'Downloads'
+        if (Test-Path -LiteralPath $dl) { $dlg.InitialDirectory = $dl }
+        if (-not $dlg.ShowDialog()) { return }
+        try {
+            if ((Get-Item -LiteralPath $dlg.FileName).Length -gt 16384) { Set-KeyDialogStatus 'ไฟล์ใหญ่เกินไปสำหรับกุญแจ ตรวจว่าเลือกไฟล์ถูกต้อง' '#F87171'; return }
+            $raw = [IO.File]::ReadAllText($dlg.FileName)
+            # a private key never goes into the box
+            if ($raw -match 'PRIVATE KEY') { Set-KeyDialogStatus 'ไฟล์นี้เป็นกุญแจส่วนตัว (private) ห้ามใช้ ให้เลือกไฟล์ที่ลงท้าย .pub' '#F87171'; return }
+            $script:KeyDlg.FindName('PasteBox').Text = $raw.Trim()
+        } catch { Set-KeyDialogStatus ('อ่านไฟล์ไม่สำเร็จ: ' + $_.Exception.Message) '#F87171' }
+    })
+    $d.FindName('PasteBox').Add_TextChanged({ Update-KeyDialogInfo })
+    $d.FindName('BtnClose').Add_Click({ $script:KeyDlg.Close() })
+    $d.FindName('BtnAdd').Add_Click({
+        $dd = $script:KeyDlg
+        $r = Find-SshLanKeyInText $dd.FindName('PasteBox').Text
+        if ($r.Error) { Set-KeyDialogStatus $r.Error '#F87171'; return }
+        $ownBlob = ($script:KeyDlgOwn -split '\s+')[1]
+        if ($ownBlob -and ($r.Line -split '\s+')[1] -eq $ownBlob) { Set-KeyDialogStatus 'นี่คือกุญแจของเครื่องนี้เอง ต้องวางกุญแจของเครื่องอื่นที่ได้รับมา' '#F87171'; return }
+        if (-not (Test-SshLanUiAdmin)) { Set-KeyDialogStatus 'ต้องเปิดโปรแกรมแบบผู้ดูแลก่อน (ปุ่ม "เปิดใหม่แบบผู้ดูแล") จึงจะเพิ่มกุญแจได้' '#F87171'; return }
+        $t = $dd.FindName('TargetBox').Text.Trim()
+        try { [void](Resolve-SshLanKeyTarget $t $r.Comment) } catch { Set-KeyDialogStatus $_.Exception.Message '#F87171'; return }
+        $script:KeyDlgResult = [pscustomobject]@{ Line = $r.Line; Comment = $r.Comment; Target = $t }
+        $dd.Close()
+    })
+
+    # a key already on the clipboard (copied from the other machine) is ready in the box
+    try {
+        $clip = [Windows.Clipboard]::GetText()
+        if ($clip) {
+            $c = Find-SshLanKeyInText $clip
+            $ownBlob = ($script:KeyDlgOwn -split '\s+')[1]
+            if ($c.Line -and (-not $ownBlob -or ($c.Line -split '\s+')[1] -ne $ownBlob)) {
+                $d.FindName('PasteBox').Text = $clip.Trim()
+                Set-KeyDialogStatus 'พบกุญแจใน Clipboard ใส่ให้แล้ว ตรวจชื่อเจ้าของแล้วกด "เพิ่มกุญแจนี้"' '#4ADE80'
+            }
+        }
+    } catch { }
+    [void]$d.ShowDialog()
+    $out = $script:KeyDlgResult
+    $script:KeyDlg = $null
+    return $out
+}
