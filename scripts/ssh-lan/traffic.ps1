@@ -135,6 +135,11 @@ function Read-SshLanTrafficSample([string]$LanIp, [string]$TailscaleExe = (Get-S
 
 # what the dots of a state look like, coarse enough that a rate wobbling inside one level does not restart them
 function Get-SshLanFlowSig($State) {
+    # only a measured, non-fixed flow has dots to describe; every other state gives '0:0|0:0' (the same string as before,
+    # without the two spec calls that made this ~1.4 ms per edge on every sample)
+    if ([string]$State.State -ne 'flow' -or $State.Fixed) {
+        return "$($State.State)|$($State.Net)|$([bool]$State.Fixed)|0:0|0:0"
+    }
     $rx = ConvertTo-SshLanDotSpec ([double]$State.RxBps)
     $tx = ConvertTo-SshLanDotSpec ([double]$State.TxBps)
     return "$($State.State)|$($State.Net)|$([bool]$State.Fixed)|$($rx.Dots):$([int]($rx.Ms / 400))|$($tx.Dots):$([int]($tx.Ms / 400))"

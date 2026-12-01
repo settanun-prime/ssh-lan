@@ -1014,12 +1014,31 @@ function Update-MapFlowStates([datetime]$Now = (Get-Date)) {
         $script:MapFlowState[$c.FlowKey] = Get-SshLanFlowState $c $script:MapFlowPrev $script:MapFlowNow $Now
     }
     if (-not $script:MapLayout) { return }
+    # This runs on the window's thread after every traffic sample (every ~2.5 s) and used to cost 35-100 ms: a hitch.
+    # Get-SshLanFlowState reads only the key's prefix, Online and (ssh:) PeerIp, so edges of one class share one state
+    # and one signature, worked out once per pass. A cable the app cannot measure (lan:*) answers the same on every
+    # sample: once drawn it is read once and left alone until a redraw makes a new line. If a new key kind or edge
+    # property starts to matter in Get-SshLanFlowState, grow the class key ($ck) with it.
+    $memo = @{}
     foreach ($e in @($script:MapLayout.Edges)) {
         if (-not $e.FlowKey) { continue }
-        $st = Get-SshLanFlowState $e $script:MapFlowPrev $script:MapFlowNow $Now
-        $script:MapFlowState[[string]$e.FlowKey] = $st
-        $f = $script:MapFlow[[string]$e.FlowKey]
-        if ($f -and $f.Sig -ne (Get-SshLanFlowSig $st)) { Set-MapEdgeFlow ([string]$e.FlowKey) $st }
+        $k = [string]$e.FlowKey
+        $f = $script:MapFlow[$k]
+        if ($f -and $f.Still) { continue }
+        $i = $k.IndexOf(':')
+        $cls = if ($i -ge 0) { $k.Substring(0, $i + 1) } else { $k }
+        $ck = "$cls|$($e.Online)|$(if ($cls -eq 'ssh:') { [string]$e.PeerIp })"
+        $m = $memo[$ck]
+        if (-not $m) {
+            $s = Get-SshLanFlowState $e $script:MapFlowPrev $script:MapFlowNow $Now
+            $m = @{ St = $s; Sig = (Get-SshLanFlowSig $s) }
+            $memo[$ck] = $m
+        }
+        $script:MapFlowState[$k] = $m.St
+        if ($f) {
+            if ($cls -eq 'lan:') { $f.Still = $true }
+            if ($f.Sig -ne $m.Sig) { Set-MapEdgeFlow $k $m.St }
+        }
     }
 }
 
@@ -1034,15 +1053,35 @@ function Stop-MapFlowDots {
 }
 
 function Stop-MapFlowRead {
-    try { if ($script:MapFlowPs) { $script:MapFlowPs.Dispose() } } catch { }
+    # Dispose() on a pipeline that is still running WAITS for it to end, on the window's thread: when the read sat in a
+    # slow call the window froze for as long (2.3 s measured). Ask it to stop without waiting and let go of it; it is
+    # disposed on a later tick, once it has really finished (Clear-MapFlowOld).
+    if ($script:MapFlowPs) {
+        try { [void]$script:MapFlowPs.BeginStop($null, $null) } catch { }
+        if (-not $script:MapFlowOld) { $script:MapFlowOld = New-Object System.Collections.Generic.List[object] }
+        $script:MapFlowOld.Add($script:MapFlowPs)
+    }
     $script:MapFlowPs = $null
     try { if ($script:MapFlowRs) { $script:MapFlowRs.CloseAsync() } } catch { }
     $script:MapFlowRs = $null
     $script:MapFlowReady = $false
 }
 
+# reads that were told to stop: dispose the ones that have finished stopping (never waits for one that has not)
+function Clear-MapFlowOld {
+    if (-not $script:MapFlowOld -or -not $script:MapFlowOld.Count) { return }
+    # by index, not @($list): wrapping a list of PowerShell objects in @() throws "Argument types do not match"
+    for ($i = $script:MapFlowOld.Count - 1; $i -ge 0; $i--) {
+        $p = $script:MapFlowOld[$i]
+        $st = ''
+        try { $st = "$($p.InvocationStateInfo.State)" } catch { $st = 'Failed' }
+        if ($st -in 'Stopped', 'Completed', 'Failed') { try { $p.Dispose() } catch { }; $script:MapFlowOld.RemoveAt($i) }
+    }
+}
+
 function Update-MapFlow {
     if (-not $script:MapWin) { return }
+    try { Clear-MapFlowOld } catch { }
     $now = Get-Date
     # no new sample for over 10 s (tab hidden, reads failing): re-read the states so the dots stop instead of running on the last one
     if ($script:MapFlowNow -and ($now - [datetime]$script:MapFlowNow.Time).TotalSeconds -gt 10 -and ($now - $script:MapFlowSwept).TotalSeconds -gt 2) {
@@ -1238,8 +1277,9 @@ function Start-MapRefresh([object[]]$Devices) {
     }
     Start-MapLoadMotion 'กำลังสแกน...'
     $script:MapPs = [powershell]::Create()
+    $layView = $script:MapView; $layGroup = $script:MapGroupBy; $layWidth = Get-MapLayoutWidth
     $null = $script:MapPs.AddScript({
-        param($Root, $Devices)
+        param($Root, $Devices, $View, $GroupBy, $Width)
         $env:SSH_LAN_UI = '1'
         . (Join-Path $Root 'scripts\ssh-lan-common.ps1')
         . (Join-Path $Root 'scripts\ssh-lan\ssh-lan.ps1')
@@ -1247,8 +1287,10 @@ function Start-MapRefresh([object[]]$Devices) {
         $peers = @(Get-SshLanTailscalePeers); $audit = Get-SshLanLatestAudit; $local = Get-SshLanLocalKindFacts; $ssh = Get-SshLanSshTraffic
         # the model (and its signature) are built here, off the window's thread
         $model = Get-SshLanTopologyModel $Devices $audit $peers (Get-SshLanDeviceKinds) $local $ssh (Get-SshLanTsLinks)
-        @{ Devices = $Devices; Peers = $peers; Audit = $audit; Local = $local; Ssh = $ssh; Model = $model; Sig = (Get-SshLanMapSignature $model) }
-    }).AddArgument($root).AddArgument(@($Devices | Where-Object { $_ }))
+        $layout = $null
+        try { if (@($model.Nodes).Count -or @($model.Tailscale).Count) { $layout = Get-SshLanTopologyLayout $model $View $GroupBy $Width } } catch { $layout = $null }
+        @{ Devices = $Devices; Peers = $peers; Audit = $audit; Local = $local; Ssh = $ssh; Model = $model; Sig = (Get-SshLanMapSignature $model); Layout = $layout; LayoutKey = "$View|$GroupBy|$Width" }
+    }).AddArgument($root).AddArgument(@($Devices | Where-Object { $_ })).AddArgument($layView).AddArgument($layGroup).AddArgument($layWidth)
     $script:MapHandle = $script:MapPs.BeginInvoke()
     $script:MapStarted = Get-Date
     $script:MapTimer = New-Object Windows.Threading.DispatcherTimer
@@ -1262,7 +1304,7 @@ function Start-MapRefresh([object[]]$Devices) {
             $out = @($script:MapPs.EndInvoke($script:MapHandle))[0]
             $script:MapDevices = @($out.Devices)
             $script:MapData = $out
-            Update-MapModel $out.Model ([string]$out.Sig)
+            Update-MapModel $out.Model ([string]$out.Sig) $out.Layout ([string]$out.LayoutKey)
         } catch {
             $e = $_.Exception
             while ($e.InnerException) { $e = $e.InnerException }
@@ -1290,7 +1332,7 @@ function Save-MapSvgFile([string]$Path) {
     return $true
 }
 
-function Update-MapModel([object]$Model = $null, [string]$Sig = '') {
+function Update-MapModel([object]$Model = $null, [string]$Sig = '', [object]$Layout = $null, [string]$LayoutKey = '') {
     $script:MapModel = if ($Model) { $Model } else { Get-SshLanTopologyModel $script:MapDevices $script:MapData.Audit @($script:MapData.Peers) (Get-SshLanDeviceKinds) $script:MapData.Local $script:MapData.Ssh (Get-SshLanTsLinks) }
     $nodes = @($script:MapModel.Nodes)
     $on = @($nodes | Where-Object { $_.Online }).Count
@@ -1313,12 +1355,22 @@ function Update-MapModel([object]$Model = $null, [string]$Sig = '') {
     # element (the rebuild is what froze the window for ~1 s after each of the 30-second rescans)
     if ($Sig -and $Sig -eq $script:MapDrawnSig -and $script:MapEls -and $script:MapEls.Count) { return }
     $script:MapDrawnSig = $Sig
+    $script:MapPre = if ($Layout) { @{ Model = $script:MapModel; Layout = $Layout; Key = $LayoutKey } } else { $null }
     Show-MapLayout
     if ($script:MapSelected -and (Get-MapNode $script:MapSelected)) { Select-MapNode $script:MapSelected }
 }
 
+function Get-MapLayoutWidth {
+    $avail = (Find-Map 'MapScroll').ActualWidth
+    if (-not $avail) { $avail = 1000 }
+    return [Math]::Max(500, [int]($avail / (Find-Map 'MapScale').ScaleX) - 24)
+}
+
 function Show-MapLayout {
     $canvas = Find-Map 'MapCanvas'
+    # a build still running for the previous drawing must not land its elements on the canvas about to be cleared
+    if ($script:MapDrawTimer) { $script:MapDrawTimer.Stop() }
+    $script:MapDrawQ = $null
     Stop-MapHover
     Stop-MapFlowDots
     $canvas.Children.Clear()
@@ -1329,10 +1381,12 @@ function Show-MapLayout {
     (Find-Map 'MapEmptyText').Text = 'ยังไม่พบเครื่อง กดสแกนใหม่'
     (Find-Map 'MapEmpty').Visibility = $(if ($nodes.Count) { 'Collapsed' } else { 'Visible' })
     if (-not $nodes.Count -and -not @($script:MapModel.Tailscale).Count) { return }
-    $avail = (Find-Map 'MapScroll').ActualWidth
-    if (-not $avail) { $avail = 1000 }
-    $width = [Math]::Max(500, [int]($avail / (Find-Map 'MapScale').ScaleX) - 24)
-    $lay = Get-SshLanTopologyLayout $script:MapModel $script:MapView $script:MapGroupBy $width
+    $width = Get-MapLayoutWidth
+    # the scan already laid this model out (in its own runspace, ~0.1 s saved here) for the view, grouping and width that
+    # are still current: use that. Anything else (another view, a resize) is laid out now.
+    $pre = $script:MapPre; $script:MapPre = $null
+    $lay = if ($pre -and [object]::ReferenceEquals($pre.Model, $script:MapModel) -and $pre.Key -eq "$($script:MapView)|$($script:MapGroupBy)|$width") { $pre.Layout }
+           else { Get-SshLanTopologyLayout $script:MapModel $script:MapView $script:MapGroupBy $width }
     $script:MapLayout = $lay
     $canvas.Width = $lay.Width; $canvas.Height = [Math]::Max($lay.Height, 400)
     $link = $lay.View -eq 'link'
@@ -1379,21 +1433,54 @@ function Show-MapLayout {
             Add-MapChild $tb $a.tailscale.X $a.tailscale.Y 3
         }
     }
-    if ($link -and $lay.Anchors.trunk) { Add-MapTrunk $lay.Anchors.trunk $first }
     $i = 0
     $order = @{}
     foreach ($p in $lay.Places) { $order[$p.Key] = $i; $i++ }
+    # one lookup table instead of a pipeline over all nodes for every place (same first-match rule as Get-MapNode)
+    $byKey = @{}
+    foreach ($x in (@($script:MapModel.Nodes) + @($script:MapModel.Tailscale))) { if ($x -and -not $byKey.ContainsKey([string]$x.Key)) { $byKey[[string]$x.Key] = $x } }
+    # Edges first, then devices (the same order as before), but queued and built a few milliseconds at a time: all of it
+    # in one go froze the window for 0.6-0.9 s on the first draw and ~0.2 s whenever the network changed. The group
+    # boxes, anchors and trunk above are the cheap header and are still built at once.
+    $q = New-Object System.Collections.Generic.Queue[object]
+    if ($link -and $lay.Anchors.trunk) { $q.Enqueue(@{ Trunk = $lay.Anchors.trunk; First = $first }) }
     foreach ($e in @($lay.Edges)) {
         $intro = -not $script:MapSeen.ContainsKey([string]$e.To)
-        Add-MapEdge $e $(if ($order.ContainsKey([string]$e.To)) { $order[[string]$e.To] * $stagger } else { 0 }) $intro
+        $q.Enqueue(@{ Edge = $e; Begin = $(if ($order.ContainsKey([string]$e.To)) { $order[[string]$e.To] * $stagger } else { 0 }); Intro = $intro })
     }
     foreach ($p in $lay.Places) {
-        $n = Get-MapNode $p.Key
+        $n = $byKey[[string]$p.Key]
         if (-not $n) { continue }
         $intro = -not $script:MapSeen.ContainsKey($n.Key)
-        Add-MapNode $n $p ($order[$n.Key] * $stagger + $(if ($link) { 300 } else { 0 })) $intro
-        $script:MapSeen[$n.Key] = $true
+        $q.Enqueue(@{ Node = $n; Place = $p; Begin = ($order[$n.Key] * $stagger + $(if ($link) { 300 } else { 0 })); Intro = $intro })
     }
+    if (-not $script:MapDrawTimer) {
+        $script:MapDrawTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Background)
+        $script:MapDrawTimer.Interval = [TimeSpan]::FromMilliseconds(1)
+        $script:MapDrawTimer.Add_Tick({
+            try { Step-MapDraw } catch { $script:MapDrawQ = $null; $script:MapDrawTimer.Stop(); Add-Log ('[!] ' + $_.Exception.Message) }
+        })
+    }
+    $script:MapDrawQ = $q
+    $script:MapDrawClock = [Diagnostics.Stopwatch]::StartNew()
+    $script:MapDrawTimer.Start()
+}
+
+# Builds the queued edges and devices for ~15 ms, then lets input and rendering through (the timer runs at Background
+# priority). The entrance timeline of the one-turn build is kept: time already spent counts against each delay.
+function Step-MapDraw {
+    $q = $script:MapDrawQ
+    if (-not $q -or -not $script:MapWin) { $script:MapDrawQ = $null; $script:MapDrawTimer.Stop(); return }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($q.Count) {
+        $w = $q.Dequeue()
+        $begin = [Math]::Max(0, [int]$w.Begin - [int]$script:MapDrawClock.ElapsedMilliseconds)
+        if ($w.Trunk) { Add-MapTrunk $w.Trunk $w.First }
+        elseif ($w.Edge) { Add-MapEdge $w.Edge $begin $w.Intro }
+        else { Add-MapNode $w.Node $w.Place $begin $w.Intro; $script:MapSeen[$w.Node.Key] = $true }
+        if ($sw.ElapsedMilliseconds -ge 15) { break }
+    }
+    if (-not $q.Count) { $script:MapDrawTimer.Stop(); $script:MapDrawQ = $null }
 }
 
 # $Into = a ContentControl in the main window: the map lives there (the first thing the app shows);
@@ -1561,7 +1648,7 @@ function Show-MapWindow([object[]]$Devices, $Into) {
     # the map area changed size (window resized, side panel opened or closed): lay it out again for the new width
     (Find-Map 'MapScroll').Add_SizeChanged({ param($s, $e) if ($script:MapModel -and $e.WidthChanged) { Show-MapLayout } })
     $script:MapShell.Add_Closed({
-        foreach ($t in $script:MapTimer, $script:MapAuto, $script:MapHoverTimer, $script:MapTempTimer, $script:MapActTimer, $script:MapFlowTimer) { try { if ($t) { $t.Stop() } } catch {} }
+        foreach ($t in $script:MapTimer, $script:MapAuto, $script:MapHoverTimer, $script:MapTempTimer, $script:MapActTimer, $script:MapFlowTimer, $script:MapDrawTimer) { try { if ($t) { $t.Stop() } } catch {} }
         Stop-MapFlowRead
         try { if ($script:MapPs) { $script:MapPs.Stop(); $script:MapPs.Dispose() } } catch {}
         try { if ($script:MapActPs) { $script:MapActPs.Stop(); $script:MapActPs.Dispose() } } catch {}

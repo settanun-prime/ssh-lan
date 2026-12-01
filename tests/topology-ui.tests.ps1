@@ -74,7 +74,7 @@ Assert-Equal $rows[1].HintShown 'Collapsed' 'no hint without a match'
 Assert-True ($rows[0].Detail -match '100\.64\.0\.5') 'shows the tailnet address'
 Assert-True ($rows[2].Detail -match 'ล่าสุด') 'an offline peer says when it was last seen'
 Assert-True ($rows[2].Fade -lt 1) 'an offline peer is dimmed'
-Assert-Equal @(Get-MapTsPickRows $peers @() '').Where({ $_.Match }).Count 0 'no address, no recommendation'
+Assert-Equal (@(Get-MapTsPickRows $peers @() '').Where({ $_.Match }).Count) 0 'no address, no recommendation'
 $xaml = [IO.File]::ReadAllText((Join-Path $TestRoot 'scripts\ssh-lan-tspick.xaml'), [Text.Encoding]::UTF8)
 $pw = [Windows.Markup.XamlReader]::Parse($xaml)
 Assert-True ($pw.FindName('PickList') -and $pw.FindName('PickOk')) 'the picker window loads'
@@ -115,14 +115,14 @@ Add-MapEdge (New-TestEdge 'nic' 'wired' $true) 0 $false
 Set-MapEdgeFlow 'nic' (& $flow 2000000 0)
 $kept = @($script:MapFlow['nic'].Dots)
 Assert-Equal $kept.Count 3 'three dots to follow'
-Assert-Equal @($kept | Where-Object { $_.Begin -gt 0 }).Count 0 'dots start mid-trip: none rests at the corner waiting for its turn'
-Assert-Equal @($kept | Where-Object { -not $_.Fwd }).Count 0 'download only: every dot runs router to device'
+Assert-Equal (@($kept | Where-Object { $_.Begin -gt 0 }).Count) 0 'dots start mid-trip: none rests at the corner waiting for its turn'
+Assert-Equal (@($kept | Where-Object { -not $_.Fwd }).Count) 0 'download only: every dot runs router to device'
 Set-MapEdgeFlow 'nic' (& $flow 0 2000000)
-Assert-Equal @($script:MapFlow['nic'].Dots | Where-Object { $_.Fwd }).Count 0 'upload only: every dot runs back'
+Assert-Equal (@($script:MapFlow['nic'].Dots | Where-Object { $_.Fwd }).Count) 0 'upload only: every dot runs back'
 Set-MapEdgeFlow 'nic' (& $flow 2000000 0)
 $kept = @($script:MapFlow['nic'].Dots)
 Stop-MapFlowDots
-Assert-Equal @($kept | Where-Object { $_.Tt.HasAnimatedProperties }).Count 0 'before a redraw every dot clock is stopped (a forever clock left behind keeps ticking)'
+Assert-Equal (@($kept | Where-Object { $_.Tt.HasAnimatedProperties }).Count) 0 'before a redraw every dot clock is stopped (a forever clock left behind keeps ticking)'
 
 # this PC's card and the internet card have their state even when the view draws no lines (group view)
 $script:MapLayout = $null; $script:MapFlowPrev = $null; $script:MapFlowNow = $null; $script:MapFlowState = @{}
@@ -143,3 +143,40 @@ Assert-True ((Get-Dots).Count -ge 1) 'a fresh sample: dots run'
 Update-MapFlowStates ((Get-Date).AddSeconds(60))
 Assert-Equal (Get-Dots).Count 0 'a minute without a new sample: the dots stop'
 Assert-Equal $script:MapFlowState['nic'].State 'unknown' 'and the card says unknown, not the old rate'
+# a traffic read that is told to stop must never make the window wait for it: Dispose() on a pipeline that sits inside a
+# blocking call waits for that call to end (2 s measured on the real window thread)
+$busy = [powershell]::Create()
+[void]$busy.AddScript({ [Threading.Thread]::Sleep(1500) })
+$null = $busy.BeginInvoke()
+Start-Sleep -Milliseconds 250
+$script:MapFlowPs = $busy; $script:MapFlowRs = $null; $script:MapFlowOld = $null
+$sw = [Diagnostics.Stopwatch]::StartNew()
+Stop-MapFlowRead
+Assert-True ($sw.ElapsedMilliseconds -lt 400) "Stop-MapFlowRead returned at once, took $($sw.ElapsedMilliseconds) ms"
+Assert-True ($null -eq $script:MapFlowPs) 'the stopped read is let go of'
+Assert-Equal ($script:MapFlowOld.Count) 1 'it waits in the list to be disposed later'
+$script:MapWin = $true
+Clear-MapFlowOld
+Assert-Equal ($script:MapFlowOld.Count) 1 'a read still stopping is not disposed (that would wait for it)'
+$sw.Restart(); while ($script:MapFlowOld.Count -and $sw.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 100; Clear-MapFlowOld }
+Assert-Equal ($script:MapFlowOld.Count) 0 'once it has really stopped it is disposed'
+$script:MapWin = $null
+
+# edges of one class share one flow state per pass; a drawn lan:* cable (never measurable) is read once, not every sample
+$script:MapLayout = @{ Edges = @(
+    (New-TestEdge 'lan:a' 'unknown' $true), (New-TestEdge 'lan:b' 'unknown' $true), (New-TestEdge 'lan:c' 'unknown' $false)) }
+$script:MapFlow = @{}; $script:MapFlowState = @{}
+foreach ($k in 'lan:a', 'lan:b', 'lan:c') { $script:MapFlow[$k] = @{ Sig = 'stale'; Dots = @(); Line = $null } }
+$script:MapFlowPrev = $null; $script:MapFlowNow = $null
+$script:SetCalls = New-Object System.Collections.Generic.List[string]
+function Set-MapEdgeFlow([string]$FlowKey, $State) { $script:SetCalls.Add($FlowKey); $script:MapFlow[$FlowKey].Sig = Get-SshLanFlowSig $State }
+Update-MapFlowStates
+Assert-Equal ($script:SetCalls -join ',') 'lan:a,lan:b,lan:c' 'first pass: every drawn line gets its state'
+Assert-Equal $script:MapFlowState['lan:a'].State 'unknown' 'online unmeasurable cable: unknown'
+Assert-Equal $script:MapFlowState['lan:c'].State 'offline' 'a cable to a machine that is off: offline (its own class)'
+Assert-True ($script:MapFlow['lan:a'].Still -and $script:MapFlow['lan:c'].Still) 'lan lines are marked as read'
+$script:SetCalls.Clear()
+$script:MapFlowState = @{}
+Update-MapFlowStates
+Assert-Equal $script:SetCalls.Count 0 'second pass: nothing re-read, nothing redrawn'
+Assert-Equal (@($script:MapFlowState.Keys | Where-Object { $_ -like 'lan:*' }).Count) 0 'lan lines were skipped, not recomputed'

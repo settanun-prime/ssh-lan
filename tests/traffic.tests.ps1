@@ -123,3 +123,25 @@ Assert-True ((Get-SshLanNicCounters '127.0.0.1').Id) 'the adapter id comes with 
 Assert-True ($real.NicId) 'a real sample names its adapter'
 Assert-True ($real.Net -and $real.Net.Up -is [bool]) 'a real sample says whether the internet answered'
 Assert-Equal (Get-SshLanInternetReach @('192.0.2.1') 200).Up $false 'an address nobody answers is down'
+# Get-SshLanFlowSig skips the dot specs for states that have none; it must give exactly the string the full formula gives
+function Get-OldFlowSig($State) {
+    $rx = ConvertTo-SshLanDotSpec ([double]$State.RxBps)
+    $tx = ConvertTo-SshLanDotSpec ([double]$State.TxBps)
+    return "$($State.State)|$($State.Net)|$([bool]$State.Fixed)|$($rx.Dots):$([int]($rx.Ms / 400))|$($tx.Dots):$([int]($tx.Ms / 400))"
+}
+$sigCases = @(
+    @{ State = 'unknown'; RxBps = $null; TxBps = $null; Fixed = $false },
+    @{ State = 'unknown'; Net = 'up'; RxBps = $null; TxBps = $null; Fixed = $false },
+    @{ State = 'unknown'; Net = 'down'; RxBps = $null; TxBps = $null; Fixed = $false },
+    @{ State = 'offline'; RxBps = $null; TxBps = $null; Fixed = $false },
+    @{ State = 'idle'; RxBps = $null; TxBps = $null; Fixed = $false },
+    @{ State = 'idle'; RxBps = 0; TxBps = 100; Fixed = $false },
+    @{ State = 'idle'; RxBps = 400; TxBps = 511; Fixed = $false },
+    @{ State = 'flow'; RxBps = $null; TxBps = $null; Fixed = $true },
+    @{ State = 'flow'; RxBps = 5000; TxBps = 0; Fixed = $false },
+    @{ State = 'flow'; RxBps = 0; TxBps = 2000000; Fixed = $false },
+    @{ State = 'flow'; RxBps = 123456; TxBps = 987654; Fixed = $false }
+)
+foreach ($c in $sigCases) {
+    Assert-Equal (Get-SshLanFlowSig $c) (Get-OldFlowSig $c) "flow signature unchanged for $($c.State) rx=$($c.RxBps) tx=$($c.TxBps) fixed=$($c.Fixed)"
+}
