@@ -22,7 +22,7 @@ Assert-True ((Find-SshLanKeyInText '').Error) 'empty refused'
 
 # target = where to ssh from this PC afterwards
 $t = Resolve-SshLanKeyTarget 'amy@10.1.2.3' 'amy@OFFICE-PC-ssh-lan'
-Assert-Equal "$($t.User)|$($t.HostName)|$($t.Alias)" 'amy|10.1.2.3|office-pc-ssh-lan' 'user, host and alias from the key owner'
+Assert-Equal "$($t.User)|$($t.HostName)|$($t.Alias)" 'amy|10.1.2.3|office-pc' 'user, host and alias from the key owner'
 Assert-Equal (Resolve-SshLanKeyTarget '10.1.2.3' 'amy@box').User 'amy' 'user falls back to the key comment'
 Assert-Equal (Resolve-SshLanKeyTarget '' 'amy@box') $null 'empty target = nothing to set up'
 Assert-Throws { Resolve-SshLanKeyTarget '10.1.2.3' '' } 'no user anywhere'
@@ -49,3 +49,44 @@ try {
     New-FakePub 'id_ed25519_lan' $mine
     Assert-Equal (Resolve-SshLanIdentityName 'cloudkey' $dir) 'id_ed25519_lan' 'the app key from this PC is reused'
 } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+
+# the sender's bundle: key + "# sshlan user= host= ip=" so the receiver can let it in and ssh back
+$b = Find-SshLanKeyInText "$line`n# sshlan user=amy host=OFFICE-PC ip=10.9.8.7"
+Assert-Equal "$($b.Meta.User)|$($b.Meta.HostName)|$($b.Meta.Ip)" 'amy|OFFICE-PC|10.9.8.7' 'bundle meta read'
+Assert-Equal $b.Line $line 'the key line is unchanged by the meta line'
+Assert-Equal (Find-SshLanKeyInText "$line`n# sshlan ip=8.8.8.8").Meta.Ip '' 'a public IP is never accepted (it would open the firewall to the internet)'
+Assert-Equal (Find-SshLanKeyInText "$line`n# sshlan ip=10.9.8.999").Meta.Ip '' 'impossible IP dropped'
+Assert-Equal (Find-SshLanKeyInText "$line`n# sshlan user=a;b host=x_y").Meta.User '' 'unsafe user dropped'
+Assert-Equal (Find-SshLanKeyInText "$line`n# sshlan user=a;b host=x_y").Meta.HostName '' 'unsafe host dropped'
+Assert-Equal (Find-SshLanKeyInText $line).Meta.Ip '' 'no meta line = no IP'
+$mine = New-SshLanKeyBundle $line
+$rt = Find-SshLanKeyInText $mine
+Assert-Equal $rt.Line $line 'own bundle parses back to the same key'
+if ($env:USERNAME -match '^[A-Za-z0-9._-]{1,64}$') { Assert-Equal $rt.Meta.User $env:USERNAME 'own bundle carries this user' }
+Assert-Equal (Resolve-SshLanKeyTarget 'amy@10.9.8.7' 'amy@box-ssh-lan' 'BOX-A').Alias 'box-a' 'alias from the host hint'
+Assert-Equal (Resolve-SshLanKeyTarget 'amy@10.9.8.7' 'amy@BOX-A-ssh-lan').Alias 'box-a' 'our -ssh-lan tag is not part of the name'
+
+# firewall: let ONE address in, only when not already covered
+Assert-True (Test-SshLanIpInCidr '10.9.8.7' '10.9.8.0/24') 'inside /24'
+Assert-True (-not (Test-SshLanIpInCidr '10.9.9.7' '10.9.8.0/24')) 'outside /24'
+Assert-True (Test-SshLanIpInCidr '10.9.8.7' '10.9.8.7/32') 'exact /32'
+Assert-True (Test-SshLanIpInCidr '10.9.8.7' '10.9.8.7') 'bare address'
+Assert-True (Test-SshLanIpInCidr '10.9.8.7' '10.9.0.0/255.255.0.0') 'dotted mask'
+Assert-True (-not (Test-SshLanIpInCidr '10.9.8.7' 'LocalSubnet')) 'names are not guessed'
+Assert-True (Test-SshLanIpInCidr '10.200.1.1' '0.0.0.0/0') '/0 covers everything'
+Assert-Equal (Get-SshLanAllowAfterAdd @('10.9.8.0/24') '10.9.8.7') $null 'already covered = no change'
+Assert-Equal (@(Get-SshLanAllowAfterAdd @('10.9.8.9/32') '10.9.8.7') -join ',') '10.9.8.9/32,10.9.8.7/32' 'added next to the existing one, nothing widened'
+Assert-Equal (@(Get-SshLanAllowAfterAdd @() '10.9.8.7') -join ',') '10.9.8.7/32' 'empty list gets just that address'
+
+# this PC's address changed (router handed out a new one): the old one is reported once, so the person is told
+$st = Join-Path $env:TEMP "sshlan-ip-test-$(Get-Random).txt"
+try {
+    Assert-Equal (Get-SshLanIpChange '10.9.8.42' $st) $null 'first run: nothing to compare with'
+    Assert-Equal (Get-SshLanIpChange '10.9.8.42' $st) $null 'same address: no warning'
+    Assert-Equal (Get-SshLanIpChange '10.9.8.43' $st) '10.9.8.42' 'changed: the old address is returned'
+    Assert-Equal (Get-SshLanIpChange '10.9.8.43' $st) $null 'reported once only'
+    Assert-Equal (Get-SshLanIpChange '' $st) $null 'no address: ignored'
+    Assert-Equal (Get-Content -LiteralPath $st -TotalCount 1) '10.9.8.43' 'the newest address is what is remembered'
+    Set-Content -LiteralPath $st -Value 'garbage' -Encoding ascii
+    Assert-Equal (Get-SshLanIpChange '10.9.8.43' $st) $null 'a damaged state file is not an address change'
+} finally { Remove-Item -LiteralPath $st -Force -ErrorAction SilentlyContinue }

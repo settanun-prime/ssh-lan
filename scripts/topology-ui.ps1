@@ -1165,6 +1165,9 @@ function Select-MapNode([string]$Key) {
     } else { @(@{ K = 'พอร์ต'; V = 'ไม่พบพอร์ตที่เปิด' }) }
     Add-SideSection 'พอร์ตที่เปิด' $portRows
     Add-SideSection 'การเชื่อมต่อ' @(
+        @{ K = 'ที่อยู่'; V = $(if ($n.Alias) { "$($n.Alias) → $($n.Ip)" } else { $n.Ip }); Mono = $true }
+        $(if ($n.MovedFrom) { @{ K = 'ย้ายที่อยู่'; V = "จาก $($n.MovedFrom) · แก้ ssh config ให้แล้ว" + $(if ($n.MovedAt) { " (เมื่อ $(Format-MapAge $n.MovedAt))" } else { '' }); Dot = '#4ADE80' } })
+        $(if ($n.HostKey) { @{ K = 'กุญแจเครื่อง'; V = $n.HostKey; Mono = $true } })
         @{ K = 'SSH'; V = $(if ($n.Paired) { 'จับคู่กุญแจแล้ว' } else { 'ยังไม่จับคู่' }); Dot = $(if ($n.Paired) { '#4ADE80' } else { '#4B5568' }) }
         $(if ($n.Alias) { @{ K = 'ชื่อใน ssh'; V = $n.Alias; Copy = $n.Alias; Mono = $true } })
         $(if ($n.User) { @{ K = 'ผู้ใช้'; V = $n.User } }))
@@ -1451,28 +1454,53 @@ function Show-MapWindow([object[]]$Devices, $Into) {
     (Find-Map 'BtnSideSsh').Add_Click({
         $n = Get-MapNode $script:MapSelected
         if (-not $n) { return }
-        $target = if ($n.Alias) { $n.Alias } else { "$((Find-Map 'SideUser').Text.Trim())@$($n.Ip)" }
+        $user = (Find-Map 'SideUser').Text.Trim()
+        # the scan is a cache: ask Windows where the machine is right now before opening a session
+        $ip = [string]$n.Ip
+        if (-not $n.Alias) {
+            $t = Resolve-SshLanTarget '' $n.Mac $n.Label $n.Ip
+            if ($t.Ip) { $ip = $t.Ip }
+            if ($ip -ne $n.Ip) { Add-Log "ที่อยู่ของ $($n.Label) คือ $ip ($($t.How))" }
+            # a name was pinned to another machine's key: opening this address would be the wrong machine
+            if (-not $t.Ip -and $t.Why) { Add-Log "[!] $($t.Why)"; Show-MainTab 'log'; return }
+        }
+        $target = if ($n.Alias) { $n.Alias } else { "$user@$ip" }
         if ($target -notmatch '^([A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*$') { Add-Log '[!] ชื่อผู้ใช้ไม่ถูกต้อง'; return }
         # a paired alias may use another port (ssh config knows it); a bare address must answer on 22
-        if (-not $n.Alias) { $why = Get-SshLanNoSshReason $n.Ip; if ($why) { Add-Log "[!] $why"; return } }
+        if (-not $n.Alias) { $why = Get-SshLanNoSshReason $ip; if ($why) { Add-Log "[!] $why"; return } }
         $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
         Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList '-NoExit', '-NoProfile', '-EncodedCommand', (ConvertTo-SshLanEncodedCommand "& '$ssh' '$target'")
         Add-Log "เปิด SSH ไปที่ $target"
     })
     (Find-Map 'BtnSidePair').Add_Click({
         $n = Get-MapNode $script:MapSelected
+        if (-not $n) { return }
         $user = (Find-Map 'SideUser').Text.Trim()
-        if (-not $n -or $user -notmatch '^[A-Za-z0-9._-]+$') { Add-Log '[!] ใส่ชื่อผู้ใช้ของเครื่องนั้นก่อน'; return }
-        $why = Get-SshLanNoSshReason $n.Ip
-        if ($why) { Add-Log "[!] $why"; return }
-        Invoke-Logged { Add-Log "กำลังจับคู่กับ $user@$($n.Ip) ..."; Invoke-SshLanPair -Target "$user@$($n.Ip)" -Both }
+        # pair with the machine that is there now, not the address the last scan remembered
+        $t = Resolve-SshLanTarget '' $n.Mac $n.Label $n.Ip
+        $ip = if ($t.Ip) { $t.Ip } else { [string]$n.Ip }
+        if ($t.Ip -and $ip -ne $n.Ip) { Add-Log "ที่อยู่ของ $($n.Label) คือ $ip ($($t.How))" }
+        if (-not $t.Ip -and $t.Why) { Add-Log "[!] $($t.Why)"; Show-MainTab 'log'; return }
+        $why = Get-SshLanNoSshReason $ip
+        if ($why) {
+            # nothing to log in to, so pairing by password cannot even start. Say it where the person is looking
+            # (the log is another tab) and offer the way that works without SSH on that machine: swap keys
+            Add-Log "[!] $why"
+            $ask = [Windows.MessageBox]::Show("จับคู่จากแผนผังไม่ได้ตอนนี้`n`n$why`n`nแลกกุญแจกับเครื่องนั้นแทนไหม`n(ส่งกุญแจของเครื่องนี้ให้เขาผ่าน Blip/แชท แล้วเอากุญแจของเขามาวาง ใช้ได้ทั้งสองทาง)", 'SSH LAN', 'YesNo', 'Question')
+            if ($ask -eq 'Yes') { Start-KeyExchange } else { Show-MainTab 'log' }
+            return
+        }
+        if ($user -notmatch '^[A-Za-z0-9._-]+$') { Add-Log '[!] ใส่ชื่อผู้ใช้ของเครื่องนั้นก่อน (ช่อง "ผู้ใช้" ใต้ปุ่ม)'; Show-MainTab 'log'; return }
+        Invoke-Logged { Add-Log "กำลังจับคู่กับ $user@$ip ..."; Invoke-SshLanPair -Target "$user@$ip" -Both -Mac $n.Mac -Name $n.Label }
         Start-MapRefresh @()
     })
     (Find-Map 'BtnSideDiagnose').Add_Click({
         $n = Get-MapNode $script:MapSelected
         if (-not $n) { return }
         $user = (Find-Map 'SideUser').Text.Trim()
-        Invoke-Logged { Add-Log "ตรวจเส้นทางไปที่ $($n.Ip) ..."; Test-SshLanReach $n.Ip $user $n.Alias }
+        $t = Resolve-SshLanTarget '' $n.Mac $n.Label $n.Ip
+        $ip = if ($t.Ip) { $t.Ip } else { [string]$n.Ip }
+        Invoke-Logged { Add-Log "ตรวจเส้นทางไปที่ $ip ..."; Test-SshLanReach $ip $user $n.Alias }
     })
     (Find-Map 'BtnSideAudit').Add_Click({ Show-AuditWindow $script:MapDevices })
 

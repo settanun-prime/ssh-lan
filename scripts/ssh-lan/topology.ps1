@@ -285,6 +285,7 @@ function Get-SshLanTopologyModel([object[]]$Devices, $Audit, [object[]]$Peers, [
             Online = [bool]($d.Online -ne $false); InLan = $true; IsRouter = ($k.kind -eq 'router' -and "$($d.Note)" -eq 'เราเตอร์'); IsSelf = $self
             Ports = @($d.Ports | Where-Object { $_ }); Services = [string]$d.Services; Evidence = [string]$d.Evidence; Note = [string]$d.Note; Clash = [string]$d.Clash
             Alias = [string]$d.Alias; User = [string]$d.User; Paired = [bool]$d.Alias
+            HostKey = [string]$d.HostKey; MovedFrom = [string]$d.MovedFrom; MovedAt = [string]$d.MovedAt
             SshOut = (-not $self -and [bool]$d.Alias); SshIn = (-not $self -and ($sshIn.ContainsKey([string]$d.Ip) -or @($Ssh.LiveIn) -contains [string]$d.Ip))
             SshInAt = $sshIn[[string]$d.Ip]; SshLive = (-not $self -and $live -contains [string]$d.Ip)
             Link = $(if ($kf -and $kf.Media -in 'wired', 'wifi') { [string]$kf.Media } else { 'unknown' })
@@ -307,6 +308,7 @@ function Get-SshLanTopologyModel([object[]]$Devices, $Audit, [object[]]$Peers, [
             Names = @(@{ name = $p.name; from = 'Tailscale' }); Kind = $k.kind; KindEvidence = $k.evidence; Os = $p.os; OsFrom = 'Tailscale'
             Online = $p.online; InLan = $false; IsRouter = $false; IsSelf = $false; Ports = @(); Services = ''; Evidence = 'อยู่ใน tailnet ไม่ได้อยู่ในวง LAN นี้'
             Note = ''; Alias = ''; User = ''; Paired = $false; Link = 'tailscale'; Chassis = $null; Color = 'gray'; Audited = $false
+            HostKey = ''; MovedFrom = ''; MovedAt = ''
             Red = 0; Amber = 0; AuditError = ''; Findings = @(); TsIps = @($p.ips); TsOnline = $p.online; TsSeen = $p.lastSeen
             TsPeer = ''; Facts = $null; TempOpen = (Get-SshLanNodeTempList '' $null)
             SshPeersOut = @(); SshPeersIn = @(); SshPeersLive = @()

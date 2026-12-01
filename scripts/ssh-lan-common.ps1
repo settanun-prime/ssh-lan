@@ -108,6 +108,22 @@ function ConvertTo-SshLanCidr([string]$Ip, [int]$Prefix) {
     return "$(([Net.IPAddress]::new($net)).IPAddressToString)/$Prefix"
 }
 
+# This PC's LAN address as last seen. Other machines save it (ssh config, known hosts, firewall lists), so when
+# the router hands out a new one they can no longer reach this PC. Returns the OLD address when it changed, else $null.
+function Get-SshLanIpChange([string]$Current, [string]$StatePath = '') {
+    if ($Current -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { return $null }
+    if (-not $StatePath) { $StatePath = Join-Path (Get-SshLanDataDirectory) 'lan-ip.txt' }
+    $old = ''
+    try { if (Test-Path -LiteralPath $StatePath) { $old = "$(Get-Content -LiteralPath $StatePath -TotalCount 1)".Trim() } } catch { }
+    try {
+        $dir = Split-Path -Parent $StatePath
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+        if ($old -ne $Current) { Set-Content -LiteralPath $StatePath -Value $Current -Encoding ascii }
+    } catch { }
+    if ($old -match '^\d{1,3}(\.\d{1,3}){3}$' -and $old -ne $Current) { return $old }
+    return $null
+}
+
 function Get-SshLanLocalCidr {
     $ip = Get-SshLanPrimaryLanIp
     if (-not $ip) { return $null }

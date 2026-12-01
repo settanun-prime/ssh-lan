@@ -24,6 +24,20 @@ function Get-ScanTarget($Row) {
     if ($user) { return "$user@$($Row.Ip)" }
 }
 
+# the table is a cache: ask where the machine is right now (ARP by MAC, DNS/mDNS by name, then its last address)
+# and, for a name pinned to a host key, refuse an address whose key is no longer that machine. '' = do not connect.
+function Resolve-ScanIp($Row) {
+    if (-not $Row) { return '' }
+    $t = Resolve-SshLanTarget '' ([string]$Row.Mac) ([string]$Row.Name) ([string]$Row.Ip) 22 ([string]$Row.HostKey)
+    if (-not $t.Ip) {
+        if ($t.Why) { Add-Log "[!] $($t.Why)" }
+        return ''
+    }
+    if ($t.Ip -ne $Row.Ip) { Add-Log "ที่อยู่ของ $(if ($Row.Name) { $Row.Name } else { $Row.Ip }) ตอนนี้คือ $($t.Ip) ($($t.How))" }
+    if ($t.Why) { Add-Log "  $($t.Why)" }
+    return [string]$t.Ip
+}
+
 function Start-LanScan {
     if ($script:ScanPs) { return }
     (Find-Scan 'BtnScan').IsEnabled = $false
@@ -68,8 +82,15 @@ function Start-LanScan {
 function Open-ScanSsh {
     $row = Get-ScanSelected
     if (-not $row) { return }
-    $target = Get-ScanTarget $row
-    if (-not $target) { return }
+    # a paired row is a name ssh resolves itself (the app keeps it pointed at its machine); only a bare
+    # address is taken from the table, so it is resolved fresh first
+    $target = if ($row.Alias) { $row.Alias } else {
+        $ip = Resolve-ScanIp $row
+        if (-not $ip) { return }
+        $user = Get-ScanUser $row
+        if (-not $user) { return }
+        "$user@$ip"
+    }
     $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
     $enc = ConvertTo-SshLanEncodedCommand "& '$ssh' '$target'"
     Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList '-NoExit', '-NoProfile', '-EncodedCommand', $enc
@@ -135,8 +156,11 @@ function Show-ScanWindow {
         $user = if ($row.Alias) { $row.User } else { Get-ScanUser $row }
         if (-not $row.Alias -and -not $user) { return }
         Invoke-Logged {
-            Add-Log "ตรวจเส้นทางไปที่ $($row.Ip) ..."
-            Test-SshLanReach $row.Ip $user $row.Alias
+            # resolving first says where the machine is now (and refuses an address that is another machine)
+            $ip = Resolve-ScanIp $row
+            if (-not $ip) { $ip = [string]$row.Ip }
+            Add-Log "ตรวจเส้นทางไปที่ $ip ..."
+            Test-SshLanReach $ip $user $row.Alias
         }
     })
 
@@ -147,11 +171,13 @@ function Show-ScanWindow {
         if (-not $user) { return }
         $both = [bool](Find-Scan 'BothBox').IsChecked
         Invoke-Logged {
-            Add-Log "กำลังจับคู่กับ $user@$($row.Ip) ..."
+            $ip = Resolve-ScanIp $row
+            if (-not $ip) { return }
+            Add-Log "กำลังจับคู่กับ $user@$ip ..."
             # joined from a USB package: our key already opens it and it left a hello, so no password is needed
-            $hello = Get-SshLanRemoteHello "$user@$($row.Ip)" $row.Ip $row.Os
+            $hello = Get-SshLanRemoteHello "$user@$ip" $ip $row.Os
             if ($hello) { [void](Complete-SshLanJoin $hello -KeyOnly:([bool](Find-Scan 'InviteKeyOnly').IsChecked)) }
-            else { Invoke-SshLanPair -Target "$user@$($row.Ip)" -Both:$both }
+            else { Invoke-SshLanPair -Target "$user@$ip" -Both:$both -Mac $row.Mac -Name $row.Name }
         }
         Start-LanScan
     })

@@ -73,6 +73,15 @@ Tick **ให้เครื่องนั้นเข้ามาหาเค�
 - The first contact needs a login: the other machine must still allow password login. Harden turns it off, so **pair first, harden after**, or use a key the machine already trusts.
 - A target that already has the key is left as it is (no duplicate line).
 
+### A name follows the machine, not its address
+
+A `Host` entry is a name for a machine; `HostName` is only where it was last seen. The app writes the machine's MAC and SSH host-key fingerprint into the block as a `# ssh-lan mac=… hostkey=… name=…` note (ssh ignores it) and keeps both in `devices.json`, so the binding survives DHCP and this app's data folder.
+
+- **Proof before an address is believed.** The ARP table for the MAC first, then the host key the machine presents, then its name over DNS/mDNS (`box-a.local`); the old address in `~/.ssh/config` is the last resort. The same check runs when you press open SSH or pair from the map or the scanner, so a row left over from an earlier scan cannot open the wrong machine.
+- **A moved machine is repaired, once.** The next scan finds it by MAC or host key and rewrites that one `Host` block: `prime: 192.0.2.20 → 192.0.2.25 (fixed, key matches)`. The proof is shown in the scanner's evidence column and in the map's side panel.
+- **A mismatch is not a move.** If the pinned key matches at no address, the name is left alone and the app says why — that address is probably another machine now. An entry you wrote yourself is adopted the same way once its machine is proven, so hand-made names heal too.
+- Nothing here needs a fixed address. A DHCP reservation or Tailscale is still the calmer answer; the app simply no longer depends on either.
+
 ## LAN scanner and control
 
 **สแกน / ควบคุมเครื่องใน LAN** opens a scanner window, similar to an IP scanner: every device on the router's network, wired or Wi-Fi, with name, IP, MAC, a guess at the OS, open services (SSH, HTTP, HTTPS, SMB, RDP, VNC, 8080, plus FTP, Telnet, printers, cameras, MQTT, Chromecast, NAS and the industrial ports Modbus, S7, EtherNet/IP, OPC UA and BACnet) and whether it is already paired.
@@ -191,13 +200,14 @@ Nothing about your machines is hard-coded. A client finds the server by itself: 
 
 ## Version
 
-Current version: **0.6.46** (adds the network map; 0.5.0 added the security audit, 0.4.0 inviting machines, 0.3.0 added the LAN scanner and device control, 0.2.0 pairing and macOS, 0.1.0 was the first release). The **รีเฟรช** button in the window header reopens the app on the code in its folder; when `VERSION` there is newer than the running window it turns yellow and reads **อัปเดตเป็น vX** (checked every 10 seconds, an admin window comes back as admin). The version lives in [`VERSION`](VERSION) and is shown in the window title, the Linux menu and the built exe's file properties. Change that file (and the version in `scripts/app.manifest`) to release a new one.
+Current version: **0.6.47** (a name now follows the machine instead of its address; 0.6.46 added the network map, 0.5.0 the security audit, 0.4.0 inviting machines, 0.3.0 the LAN scanner and device control, 0.2.0 pairing and macOS, 0.1.0 was the first release). The **รีเฟรช** button in the window header reopens the app on the code in its folder; when `VERSION` there is newer than the running window it turns yellow and reads **อัปเดตเป็น vX** (checked every 10 seconds, an admin window comes back as admin). The version lives in [`VERSION`](VERSION) and is shown in the window title, the Linux menu and the built exe's file properties. Change that file (and the version in `scripts/app.manifest`) to release a new one.
 
 ## Security notes
 
 - Nothing secret is stored in this repo. Keys live in your own `~/.ssh`, settings in `%LocalAppData%`.
 - Hardening writes `PasswordAuthentication no`, `AuthenticationMethods publickey`, `MaxAuthTries 3` and `AllowUsers <you>` to `sshd_config`, after saving a timestamped backup next to it.
 - Clients connect with `StrictHostKeyChecking accept-new`: the first connection to a host is trusted, later key changes are refused.
+- An ssh name is only re-pointed at a new address after the machine's MAC or its pinned host key says it is the same machine; a pinned key that matches nowhere stops the move instead of guessing.
 - Every machine makes its own key pair; pairing sends only public keys, and a private key is never copied from another machine.
 - The launcher starts PowerShell with an execution-policy bypass for this one script only.
 

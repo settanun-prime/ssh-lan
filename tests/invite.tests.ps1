@@ -123,7 +123,8 @@ $env:SSHLAN_DRYRUN = '1'
 # started from PowerShell 7 (Windows Terminal), the 5.1 child inherits 7's module path and loses Get-FileHash
 $modulePath = $env:PSModulePath
 if (Get-Command pwsh -ErrorAction SilentlyContinue) {
-    $env:PSModulePath = (Join-Path (& pwsh -NoProfile -Command '$PSHOME') 'Modules') + ";$env:PSModulePath"
+    # a broken/blocked pwsh alias must not fail the suite: this only widens the module path for the child
+    try { $env:PSModulePath = (Join-Path (& pwsh -NoProfile -Command '$PSHOME') 'Modules') + ";$env:PSModulePath" } catch { }
 }
 # 5.1 turns a native command's stderr into terminating errors under Stop
 $ErrorActionPreference = 'Continue'

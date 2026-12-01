@@ -26,26 +26,26 @@ Assert-True ($said -match 'ปฏิเสธ') "refusal named: $said"
 Assert-True ($said.Contains((Get-SshLanPrimaryLanIp))) 'names this PC current IP'
 
 # --- fixed IP with a temporary extra address (machines that still dial the old one keep working) ---
-$cur = '192.168.1.120'; $pre = 24; $gw = '192.168.1.1'
-Assert-Equal (Resolve-SshLanLanIp '50' $cur $pre $gw) '192.168.1.50' 'last number only'
-Assert-Equal (Resolve-SshLanLanIp '192.168.1.121' $cur $pre $gw) '192.168.1.121' 'full address'
+$cur = '10.9.8.40'; $pre = 24; $gw = '10.9.8.1'
+Assert-Equal (Resolve-SshLanLanIp '50' $cur $pre $gw) '10.9.8.50' 'last number only'
+Assert-Equal (Resolve-SshLanLanIp '10.9.8.121' $cur $pre $gw) '10.9.8.121' 'full address'
 Assert-Throws { Resolve-SshLanLanIp '1' $cur $pre $gw } 'router address refused'
 Assert-Throws { Resolve-SshLanLanIp '0' $cur $pre $gw } 'network address refused'
 Assert-Throws { Resolve-SshLanLanIp '255' $cur $pre $gw } 'broadcast refused'
 Assert-Throws { Resolve-SshLanLanIp '10.0.0.5' $cur $pre $gw } 'other subnet refused'
 Assert-Throws { Resolve-SshLanLanIp '300' $cur $pre $gw } 'not an address'
-$plan = Get-SshLanIpPlan '50' @('121', '', '50', '192.168.1.121') $cur $pre $gw
-Assert-Equal $plan.Primary '192.168.1.50' 'primary'
-Assert-Equal (@($plan.Extras) -join ',') '192.168.1.121' 'extras: deduped, blanks and the primary dropped'
+$plan = Get-SshLanIpPlan '50' @('121', '', '50', '10.9.8.121') $cur $pre $gw
+Assert-Equal $plan.Primary '10.9.8.50' 'primary'
+Assert-Equal (@($plan.Extras) -join ',') '10.9.8.121' 'extras: deduped, blanks and the primary dropped'
 Assert-Equal @((Get-SshLanIpPlan '50' @() $cur $pre $gw).Extras).Count 0 'no extras'
 
 # with two addresses on one card, "this PC" is the primary, never the temporary one
 $cands = @(
-    [pscustomobject]@{ IPAddress = '192.168.1.121'; InterfaceAlias = 'Ethernet'; SkipAsSource = $true },
-    [pscustomobject]@{ IPAddress = '192.168.1.50'; InterfaceAlias = 'Ethernet'; SkipAsSource = $false },
+    [pscustomobject]@{ IPAddress = '10.9.8.121'; InterfaceAlias = 'Ethernet'; SkipAsSource = $true },
+    [pscustomobject]@{ IPAddress = '10.9.8.50'; InterfaceAlias = 'Ethernet'; SkipAsSource = $false },
     [pscustomobject]@{ IPAddress = '172.20.16.1'; InterfaceAlias = 'vEthernet (WSL)'; SkipAsSource = $false })
-Assert-Equal (Select-SshLanPrimaryIp $cands) '192.168.1.50' 'primary beats the temporary extra'
-Assert-Equal (Select-SshLanPrimaryIp @($cands[0], $cands[2])) '192.168.1.121' 'an extra still beats a virtual adapter when it is all the LAN card has'
+Assert-Equal (Select-SshLanPrimaryIp $cands) '10.9.8.50' 'primary beats the temporary extra'
+Assert-Equal (Select-SshLanPrimaryIp @($cands[0], $cands[2])) '10.9.8.121' 'an extra still beats a virtual adapter when it is all the LAN card has'
 Assert-Equal (Select-SshLanPrimaryIp @()) $null 'nothing'
 
 # VirtualBox Host-Only keeps the generic name "Ethernet 5"; the Wi-Fi with the router's gateway is the real LAN card
@@ -69,13 +69,13 @@ Assert-True ($ast.Extent.Text -match 'SkipAsSource \$true') 'extras added with S
 
 # --- "allow from" list: machines that really logged in, not this PC probing itself ---
 $log = @(
-    'sshd: Connection reset by 192.168.1.120 port 61204',
+    'sshd: Connection reset by 10.9.8.40 port 61204',
     'sshd: Invalid user nobody from 127.0.0.1 port 49556',
-    'sshd: Accepted publickey for user from 192.168.1.60 port 21165 ssh2: ED25519 SHA256:x',
-    'sshd: Failed password for user from 192.168.1.61 port 5000 ssh2',
-    'sshd: Accepted publickey for user from 192.168.1.120 port 1 ssh2',
-    'sshd: Accepted publickey for user from 192.168.1.60 port 18137 ssh2')
-Assert-Equal ((Get-SshLanLoginSources $log @('192.168.1.120', '192.168.1.121')) -join ',') '192.168.1.60,192.168.1.61' 'logins and failed logins, self and loopback dropped'
+    'sshd: Accepted publickey for user from 10.9.8.60 port 21165 ssh2: ED25519 SHA256:x',
+    'sshd: Failed password for user from 10.9.8.61 port 5000 ssh2',
+    'sshd: Accepted publickey for user from 10.9.8.40 port 1 ssh2',
+    'sshd: Accepted publickey for user from 10.9.8.60 port 18137 ssh2')
+Assert-Equal ((Get-SshLanLoginSources $log @('10.9.8.40', '10.9.8.121')) -join ',') '10.9.8.60,10.9.8.61' 'logins and failed logins, self and loopback dropped'
 Assert-Equal @(Get-SshLanLoginSources @() @()).Count 0 'empty log'
 
 # --- an ssh-config name belongs to a machine, not an address (DHCP hands addresses to other devices) ---

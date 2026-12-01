@@ -10,10 +10,22 @@ $script:SshLanAuditPorts = @{
 $script:SshLanIndustrialPorts = @(502, 102, 44818, 4840, 47808)
 $script:SshLanAuditRank = @{ red = 4; amber = 3; gray = 2; green = 1 }
 
+# is IPv4 $Ip inside "a.b.c.d/n" (prefix or dotted mask, as the Windows firewall reports it) or equal to a bare address;
+# anything else (names such as LocalSubnet, ranges) is not guessed at and counts as "not inside"
 function Test-SshLanIpInCidr([string]$Ip, [string]$Cidr) {
-    $net, $prefix = $Cidr.Split('/')
-    $mask = [uint32](([uint64]4294967295 -shl (32 - [int]$prefix)) -band [uint64]4294967295)
-    return ((ConvertTo-SshLanUInt32 $Ip) -band $mask) -eq ((ConvertTo-SshLanUInt32 $net) -band $mask)
+    if ("$Cidr".Trim() -notmatch '^(\d{1,3}(?:\.\d{1,3}){3})(?:/(\d{1,2}|\d{1,3}(?:\.\d{1,3}){3}))?$') { return $false }
+    $net = $Matches[1]; $p = $Matches[2]
+    $addr = $null; $netAddr = $null
+    if (-not [Net.IPAddress]::TryParse($Ip, [ref]$addr) -or -not [Net.IPAddress]::TryParse($net, [ref]$netAddr)) { return $false }
+    if (-not $p) { $prefix = 32 }
+    elseif ($p -match '\.') {
+        $m = ConvertTo-SshLanUInt32 $p
+        $prefix = 0
+        while ($prefix -lt 32 -and ($m -band ([uint64]1 -shl (31 - $prefix)))) { $prefix++ }
+    } else { $prefix = [int]$p }
+    if ($prefix -gt 32) { return $false }
+    $mask = [uint32](([uint64]4294967295 -shl (32 - $prefix)) -band [uint64]4294967295)
+    return (((ConvertTo-SshLanUInt32 $Ip) -band $mask) -eq ((ConvertTo-SshLanUInt32 $net) -band $mask))
 }
 
 function New-SshLanFinding($Facts, [int]$Port, [string]$Color, [string]$Reason, [string]$Evidence, [string]$Fix, [string]$Process = '', [string]$OpenTo = '', [string]$Rule = '', [string]$Via = '') {

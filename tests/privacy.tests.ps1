@@ -9,7 +9,7 @@ Assert-True ($text.Count -gt 20) 'tracked files read'
 
 function Find-InRepo([string]$Pattern, [scriptblock]$Allowed) {
     foreach ($f in $text.Keys) {
-        foreach ($m in [regex]::Matches($text[$f], $Pattern)) { if (-not (& $Allowed $m.Value)) { "$f ($($m.Value.Length) chars)" } }
+        foreach ($m in [regex]::Matches($text[$f], $Pattern)) { if (-not (& $Allowed $m.Value $f)) { "$f ($($m.Value.Length) chars)" } }
     }
 }
 
@@ -25,7 +25,11 @@ $bad = @(Find-InRepo '(?i)\b[0-9a-f]{2}([-:][0-9a-f]{2}){5}\b' {
     ($first -band 2) -or $v -match '(?i)^(00[-:]){5}00$|^(ff[-:]){5}ff$|^01[-:]00[-:]5e'
 })
 Assert-True (-not $bad) "hardware MAC address in: $($bad -join '; ')"
-$bad = @(Find-InRepo 'BEGIN (OPENSSH|RSA|EC|DSA) PRIVATE KEY' { $false })
+$bad = @(Find-InRepo 'BEGIN (OPENSSH|RSA|EC|DSA) PRIVATE KEY' {
+    param($v, $f)
+    # the refusal test must contain the header to prove it is refused; anywhere else it is a leak
+    $f -eq 'tests/keys.tests.ps1' -and $v -eq ('BEGIN ' + 'OPENSSH PRIVATE KEY')
+})
 Assert-True (-not $bad) "private key in: $($bad -join '; ')"
 
 # this machine's real identifiers (skipped where a value does not exist, e.g. on a build server)
@@ -45,8 +49,12 @@ foreach ($f in Get-ChildItem "$env:USERPROFILE\.ssh\*.pub" -ErrorAction Silently
 if ($env:USERNAME -and $env:USERNAME.Length -ge 4) { $real.Add($env:USERNAME) }
 $email = git config user.email
 if ($email) { $real.Add($email) }
+# the product's own name is public and is in this repo on purpose, so a machine called by one of its words
+# cannot be told apart from the brand: those words are not reported. Addresses, MACs, keys and logins still are.
+$brand = 'SSH LAN Prime Studio'
 $hits = foreach ($v in $real | Select-Object -Unique) {
     $rx = '(?<![\w.-])' + [regex]::Escape($v) + '(?![\w-]|\.\d)'
+    if ([regex]::IsMatch($brand, $rx, 'IgnoreCase')) { continue }
     foreach ($f in $text.Keys) { if ([regex]::IsMatch($text[$f], $rx, 'IgnoreCase')) { "$f (a value $($v.Length) chars long from this machine)" } }
 }
 Assert-True (-not @($hits)) "this machine's real data in: $(@($hits) -join '; ')"

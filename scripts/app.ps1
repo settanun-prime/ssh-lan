@@ -240,6 +240,12 @@ function Update-Chrome {
     $server = Test-SshLanIsServer
     $lan = Get-SshLanPrimaryLanIp
     if (-not $lan) { $lan = '-' }
+    $was = if ($lan -ne '-') { Get-SshLanIpChange $lan } else { $null }
+    if ($was) {
+        $last = ($was -split '\.')[-1]
+        Add-Log "[!] เลข IP ของเครื่องนี้เปลี่ยนจาก $was เป็น $lan เครื่องอื่นที่จำ $was ไว้ (ssh config, ไฟร์วอลล์) จะต่อเข้ามาไม่ได้"
+        Add-Log "    แก้ง่ายสุด: ใส่ $last ในช่อง 'เลข IP คงที่ใหม่' แล้วกด 'ตั้งเลข IP คงที่' เพื่อใช้เลขเดิมต่อ (เครื่องนั้นไม่ต้องแก้อะไร) หรือแลกกุญแจใหม่ผ่าน 'เพิ่มกุญแจเครื่องอื่น' เพื่อให้เขาได้เลขใหม่"
+    }
     if ($server) {
         (Find 'RoleLine').Text = (Find 'StrRoleServer').Text
         (Find 'BtnPrimary').Content = (Find 'StrHarden').Text
@@ -538,24 +544,7 @@ $btnAddClient = Find 'BtnAddClient'
 if ($btnAddClient) {
     # the dialog shows this PC's own key to send (copy or a .pub file for Blip) and takes the other PC's key
     $btnAddClient.Add_Click({
-        $pick = Show-KeyExchangeDialog
-        if (-not $pick) { return }
-        Invoke-Logged {
-            Add-Log "กำลังเพิ่มกุญแจของ $(if ($pick.Comment) { $pick.Comment } else { 'เครื่องอื่น' }) ..."
-            Invoke-SshLanAddClient -Line $pick.Line
-            Add-Log ' [✓] เพิ่มกุญแจแล้ว เครื่องนั้นเข้าเครื่องนี้ได้ด้วยกุญแจของเขาเอง'
-            $fw = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
-            if ($fw) {
-                $from = @(($fw | Get-NetFirewallAddressFilter).RemoteAddress | ForEach-Object { "$_" -replace '/255\.255\.255\.0$', '/24' -replace '/255\.255\.255\.255$', '/32' })
-                Add-Log "  ไฟร์วอลล์อนุญาตให้เข้าจาก: $($from -join ', ')  (ถ้าไม่มี IP ของเครื่องนั้น เลือกวงบ้านแล้วกด 'เปิดรับ SSH' อีกครั้ง)"
-            }
-            # the other way round: ssh from this PC to that one, with this PC's own key
-            $t = Resolve-SshLanKeyTarget $pick.Target $pick.Comment
-            if ($t) {
-                Add-SshLanHostEntry $t.Alias $t.HostName $t.User (Get-SshLanOwnKey)
-                Add-Log " [✓] ตั้งชื่อเรียกให้แล้ว: ที่เครื่องนี้พิมพ์  ssh $($t.Alias)  (ต้องให้เครื่องนั้นเพิ่มกุญแจของเครื่องนี้ก่อน)"
-            }
-        }
+        Start-KeyExchange
     })
 }
 
