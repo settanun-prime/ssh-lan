@@ -368,8 +368,18 @@ function Stop-SshLanBusyMotion {
     if ($bar) { $bar.Visibility = 'Collapsed' }
 }
 
+# A question or warning always opens on top of the window the person is in. Without an owner it can open behind the
+# app (the map lives inside the main window), and the person is left waiting for a window they cannot see.
+function Show-AppMessage([string]$Text, [string]$Buttons = 'OK', [string]$Icon = 'None') {
+    $owner = $null
+    if ($script:ScanWin -and $script:ScanWin.IsActive) { $owner = $script:ScanWin }
+    elseif ($window -and $window.IsLoaded) { $owner = $window }
+    if ($owner) { return [Windows.MessageBox]::Show($owner, $Text, 'SSH LAN', $Buttons, $Icon) }
+    return [Windows.MessageBox]::Show($Text, 'SSH LAN', $Buttons, $Icon)
+}
+
 function Invoke-Logged([scriptblock]$Work) {
-    if ($script:Busy) { return }
+    if ($script:Busy) { Add-Log '[!] รอให้งานที่ทำอยู่เสร็จก่อน แล้วกดอีกครั้ง'; Show-MainTab 'log'; return }
     $script:Busy = $true
     Show-MainTab 'log'
     try {
@@ -562,7 +572,7 @@ if ($btnAddClient) {
     $want = if ($ip -match '^\d{1,3}$' -and $cur) { (($cur -split '\.')[0..2] -join '.') + ".$ip" } else { $ip }
     if ($cur -and $want -and $want -ne $cur -and -not $extra) {
         $last = ($cur -split '\.')[-1]
-        $ask = [Windows.MessageBox]::Show("เครื่องที่บันทึก $cur ไว้ (SSH, แชร์ไฟล์, Remote Desktop) จะต่อเข้าเครื่องนี้ไม่ได้ จนกว่าจะเปลี่ยนไปใช้ $want`n`nถ้าอยากให้ยังต่อได้ระหว่างนี้ ให้กด ไม่ แล้วใส่ $last ในช่อง 'IP เดิมที่ยังให้ต่อเข้ามาได้'`n`nเปลี่ยนเป็น $want เลยไหม", 'SSH LAN', 'YesNo', 'Warning')
+        $ask = Show-AppMessage ("เครื่องที่บันทึก $cur ไว้ (SSH, แชร์ไฟล์, Remote Desktop) จะต่อเข้าเครื่องนี้ไม่ได้ จนกว่าจะเปลี่ยนไปใช้ $want`n`nถ้าอยากให้ยังต่อได้ระหว่างนี้ ให้กด ไม่ แล้วใส่ $last ในช่อง 'IP เดิมที่ยังให้ต่อเข้ามาได้'`n`nเปลี่ยนเป็น $want เลยไหม") 'YesNo' 'Warning'
         if ($ask -ne 'Yes') { (Find 'ExtraIpBox').Text = $last; (Find 'ExtraIpBox').Focus() | Out-Null; return }
     }
     Invoke-Logged {
@@ -643,7 +653,7 @@ Show-MapWindow @() (Find 'MapHost')
 (Find 'BtnRemove').Add_Click({
     if (-not (Test-SshLanIsServer)) { return }
     if (-not (Test-SshLanUiAdmin)) { Add-Log (Find 'StrNeedAdmin').Text; return }
-    $ask = [Windows.MessageBox]::Show((Find 'StrAskRemove').Text, 'SSH LAN', 'YesNo', 'Warning')
+    $ask = Show-AppMessage ((Find 'StrAskRemove').Text) 'YesNo' 'Warning'
     if ($ask -ne 'Yes') { return }
     Invoke-Logged {
         Add-Log "กำลังปิดการรับ SSH บนเครื่องนี้..."

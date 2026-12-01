@@ -17,7 +17,7 @@ $sv = New-TestNode @{ Key = 'M2'; Ip = '10.9.8.21'; Mac = '02-00-00-00-00-0C'; N
 $mk = New-TestNode @{ Key = 'M3'; Ip = '10.9.8.22'; Mac = '02-00-00-00-00-0D'; Name = 'A<B>&C'; Label = 'A<B>&C'; Kind = 'printer'; Os = 'Linux'; Color = 'amber'; Amber = 1 }
 # an offline box draws the faded cable path, which is where a quoting mistake hides
 $off = New-TestNode @{ Key = 'M4'; Ip = '10.9.8.23'; Mac = '02-00-00-00-00-0E'; Name = 'BOX-C'; Label = 'BOX-C'; Kind = 'laptop'; Os = 'Windows'; Online = $false }
-$peer = New-TestNode @{ Key = 'ts:phone'; Ip = '100.93.108.68'; Name = 'phone'; Label = 'phone'; Kind = 'phone'; Os = 'android' }
+$peer = New-TestNode @{ Key = 'ts:phone'; Ip = '100.64.0.7'; Name = 'phone'; Label = 'phone'; Kind = 'phone'; Os = 'android' }
 $model = [pscustomobject]@{ Nodes = @($gw, $sv, $mk, $off); Tailscale = @($peer); Router = $gw; AuditTime = '2026-12-01 10:00'; HasTailscale = $true }
 $layout = Get-SshLanTopologyLayout $model 'link' 'subnet' 1100
 $stamp = [datetime]'2026-12-01T10:00:00'

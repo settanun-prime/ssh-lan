@@ -172,10 +172,28 @@ function Get-SshLanExitNodeCandidates {
     })
 }
 
+# the exit node this PC uses right now (short name), or '' when none
+function Get-SshLanCurrentExitNode {
+    $ts = Get-SshLanTailscaleExe
+    if (-not $ts) { return '' }
+    $ErrorActionPreference = 'Continue'
+    try { $st = ((@(Invoke-SshLanNative $ts @('status', '--json') 15000)) -join "`n") | ConvertFrom-Json } catch { return '' }
+    if (-not $st.Peer) { return '' }
+    foreach ($p in $st.Peer.PSObject.Properties.Value) {
+        if ($p.ExitNode) { $n = [string]($p.DNSName -split '\.')[0]; if ($n -match '^[A-Za-z0-9._-]+$') { return $n } }
+    }
+    return ''
+}
+
 # reach our own public IP from outside: route through a Tailscale exit node and knock each port.
-# The exit node setting is put back in finally, whatever happens
-function Invoke-SshLanExitNodeProbe([string]$ExitNode, [string]$PublicIp, [int[]]$Ports, [scriptblock]$Tailscale, [scriptblock]$Knock, [int]$SettleMs = 2000) {
+# The exit node that was in use before is put back in finally, whatever happens (not simply "none": someone who
+# already routes through an exit node would lose it after every test)
+function Invoke-SshLanExitNodeProbe([string]$ExitNode, [string]$PublicIp, [int[]]$Ports, [scriptblock]$Tailscale, [scriptblock]$Knock, [int]$SettleMs = 2000, [scriptblock]$Current) {
     if ($ExitNode -notmatch '^[A-Za-z0-9._-]+$') { throw "ชื่อ exit node ไม่ถูกต้อง: $ExitNode" }
+    # with a stand-in for tailscale (tests) there is nothing real to read
+    if (-not $Current) { $Current = if ($Tailscale) { { '' } } else { { Get-SshLanCurrentExitNode } } }
+    $previous = "$(& $Current)".Trim()
+    if ($previous -notmatch '^[A-Za-z0-9._-]+$') { $previous = '' }
     if (-not $Tailscale) {
         $exe = Get-SshLanTailscaleExe
         if (-not $exe) { throw 'ไม่พบ Tailscale บนเครื่องนี้' }
@@ -187,7 +205,7 @@ function Invoke-SshLanExitNodeProbe([string]$ExitNode, [string]$PublicIp, [int[]
         if ($SettleMs -gt 0) { Start-Sleep -Milliseconds $SettleMs }
         return @(foreach ($p in $Ports) { @{ port = $p; open = [bool](& $Knock $PublicIp $p) } })
     } finally {
-        & $Tailscale set '--exit-node='
+        & $Tailscale set "--exit-node=$previous"
     }
 }
 

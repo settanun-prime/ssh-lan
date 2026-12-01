@@ -227,7 +227,7 @@ function Show-ScanWindow {
             $target = Get-ScanTarget $row
             if (-not $target) { return }
             $what = if ($restart) { 'รีสตาร์ท' } else { 'ปิด' }
-            $ask = [Windows.MessageBox]::Show("$what เครื่อง $($row.Name) ($($row.Ip)) หรือไม่", 'SSH LAN', 'YesNo', 'Warning')
+            $ask = Show-AppMessage ("$what เครื่อง $($row.Name) ($($row.Ip)) หรือไม่") 'YesNo' 'Warning'
             if ($ask -ne 'Yes') { return }
             Invoke-Logged { Invoke-SshLanPower $target $row.Os -Restart:$restart }
         })
@@ -235,7 +235,7 @@ function Show-ScanWindow {
 
     (Find-Scan 'BtnDiscover').Add_Click({
         if (-not (Test-SshLanUiAdmin)) { Add-Log (Find 'StrNeedAdmin').Text; return }
-        $ask = [Windows.MessageBox]::Show('ตั้งเครือข่ายนี้เป็น Private และเปิด Network Discovery / แชร์ไฟล์ / ping ให้เครื่องในวง LAN เดียวกันหรือไม่', 'SSH LAN', 'YesNo', 'Question')
+        $ask = Show-AppMessage ('ตั้งเครือข่ายนี้เป็น Private และเปิด Network Discovery / แชร์ไฟล์ / ping ให้เครื่องในวง LAN เดียวกันหรือไม่') 'YesNo' 'Question'
         if ($ask -ne 'Yes') { return }
         Invoke-Logged { Invoke-SshLanDiscoverable }
     })

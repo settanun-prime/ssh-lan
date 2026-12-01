@@ -175,7 +175,7 @@ function Start-SshLanInviteServer {
     $ps = [powershell]::Create()
     [void]$ps.AddScript($script:SshLanInviteLoop).AddArgument($state).AddArgument((Join-Path $PSScriptRoot 'invite.ps1'))
     $handle = $ps.BeginInvoke()
-    $script:SshLanInviteActive = $true
+    $global:SshLanInviteActive = $true   # global: the stop block below is a closure, where $script: is not this file's scope
     $stop = {
         $state.Stop = $true
         $deadline = (Get-Date).AddSeconds(3)
@@ -184,7 +184,7 @@ function Start-SshLanInviteServer {
         try { $ps.Dispose() } catch { }
         if (-not $NoFirewall) { Get-NetFirewallRule -Name sshlan-invite -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
         Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
-        $script:SshLanInviteActive = $false
+        $global:SshLanInviteActive = $false
     }.GetNewClosure()
     return [pscustomobject]@{
         Url = $url; Token = $token; Expires = $state.Expires; ConfirmCode = $pkg.ConfirmCode; Dir = $dir
@@ -331,6 +331,6 @@ function Get-SshLanRemoteHello([string]$Target, [string]$Ip, [string]$Os, [scrip
 
 # an invite rule left behind by a crash would keep port 8765 open; nothing in this process is inviting, so drop it
 function Remove-SshLanStaleInviteRule {
-    if ($script:SshLanInviteActive) { return }
+    if ($global:SshLanInviteActive) { return }
     Get-NetFirewallRule -Name sshlan-invite -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 }

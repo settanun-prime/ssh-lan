@@ -1791,10 +1791,12 @@ function Invoke-SshLanDiscoverable {
         Get-NetFirewallRule -Group $g -ErrorAction SilentlyContinue | Where-Object { "$($_.Profile)" -match 'Private|Any' } | Enable-NetFirewallRule
     }
     Write-Host " [✓] เปิด Network Discovery, แชร์ไฟล์ และ ping (เฉพาะวง LAN)"
+    $failedServices = 0
     foreach ($s in 'FDResPub', 'fdPHost', 'SSDPSRV', 'upnphost') {
-        try { Set-Service $s -StartupType Automatic; Start-Service $s } catch { Write-Host " [!] เปิดบริการ $s ไม่ได้: $($_.Exception.Message)" }
+        try { Set-Service $s -StartupType Automatic -ErrorAction Stop; Start-Service $s -ErrorAction Stop } catch { $failedServices++; Write-Host " [!] เปิดบริการ $s ไม่ได้: $($_.Exception.Message)" }
     }
-    Write-Host " [✓] เครื่องอื่นในวง LAN มองเห็นเครื่องนี้แล้ว ($ip)"
+    if ($failedServices) { Write-Host " [!] ตั้งได้บางส่วน: บริการค้นหาเครื่องเปิดไม่ครบ ($failedServices ตัว) เครื่องอื่นอาจยังไม่เห็นเครื่องนี้ ($ip)" }
+    else { Write-Host " [✓] เครื่องอื่นในวง LAN มองเห็นเครื่องนี้แล้ว ($ip)" }
 }
 
 function Show-SshLanMenu {

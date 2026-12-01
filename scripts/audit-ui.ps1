@@ -470,7 +470,7 @@ function Show-AuditResult($Audit) {
 function Start-AuditProbe {
     $node = @($script:AuditExitNodes)[0]
     if (-not $node) { return }
-    $ask = [Windows.MessageBox]::Show("ใช้ $node เป็นทางออกอินเทอร์เน็ตของเครื่องนี้ชั่วคราว (ประมาณ 1 นาที) แล้วเคาะ IP สาธารณะของบ้านจากข้างนอก`nระหว่างนั้นเน็ตของเครื่องนี้จะออกทางมือถือ ตั้งค่าคืนให้เมื่อเสร็จ ทำต่อไหม", 'SSH LAN', 'YesNo', 'Question')
+    $ask = Show-AppMessage ("ใช้ $node เป็นทางออกอินเทอร์เน็ตของเครื่องนี้ชั่วคราว (ประมาณ 1 นาที) แล้วเคาะ IP สาธารณะของบ้านจากข้างนอก`nระหว่างนั้นเน็ตของเครื่องนี้จะออกทางมือถือ ตั้งค่าคืนให้เมื่อเสร็จ ทำต่อไหม") 'YesNo' 'Question'
     if ($ask -ne 'Yes') { return }
     Add-Log "ทดสอบจากข้างนอกผ่าน $node (ตั้งค่า exit node คืนเมื่อเสร็จ)"
     Start-AuditRun $script:AuditDevices $node

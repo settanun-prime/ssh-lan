@@ -198,6 +198,17 @@ $res = Invoke-SshLanExitNodeProbe 'phone' '203.0.113.7' @(22, 80) $ts { param($i
 Assert-Equal (@($res | Where-Object { $_.open }).Count) 1 'knock results'
 Assert-Equal $calls[-1] 'set --exit-node=' 'exit node restored after success'
 Assert-Throws { Invoke-SshLanExitNodeProbe 'x; rm' '203.0.113.7' @(22) $ts { $true } } 'exit node name checked'
+# someone already routing through an exit node gets exactly that one back, not "none"
+$calls.Clear()
+[void](Invoke-SshLanExitNodeProbe 'phone' '203.0.113.7' @(22) $ts { $true } -SettleMs 0 -Current { 'office-box' })
+Assert-Equal $calls[0] 'set --exit-node=phone' 'probe node set'
+Assert-Equal $calls[-1] 'set --exit-node=office-box' 'the exit node in use before the test is put back'
+$calls.Clear()
+Assert-Throws { Invoke-SshLanExitNodeProbe 'phone' '203.0.113.7' @(22) $ts { throw 'down' } -SettleMs 0 -Current { 'office-box' } } 'error still surfaces'
+Assert-Equal $calls[-1] 'set --exit-node=office-box' 'previous exit node restored after a crash too'
+$calls.Clear()
+[void](Invoke-SshLanExitNodeProbe 'phone' '203.0.113.7' @(22) $ts { $true } -SettleMs 0 -Current { 'bad name; rm' })
+Assert-Equal $calls[-1] 'set --exit-node=' 'an unsafe remembered name is never passed on: back to none'
 $t0 = Get-Date; [void](Find-SshLanIgd -TimeoutMs 300)
 Assert-True (((Get-Date) - $t0).TotalSeconds -lt 2) 'discovery returns within its timeout, router or not'
 $t0 = Get-Date; $rf = Get-SshLanRouterFacts

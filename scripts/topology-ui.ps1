@@ -1486,7 +1486,7 @@ function Show-MapWindow([object[]]$Devices, $Into) {
         if (-not $n -or -not $n.InLan -or $n.IsSelf) { return }
         $key = if ($n.Mac) { [string]$n.Mac } else { [string]$n.Key }
         if ($n.TsPeer) {
-            $ask = [Windows.MessageBox]::Show("เลิกจับคู่กับ Tailscale เครื่อง $($n.TsPeer)?", 'SSH LAN', 'YesNo', 'Question')
+            $ask = Show-AppMessage ("เลิกจับคู่กับ Tailscale เครื่อง $($n.TsPeer)?") 'YesNo' 'Question'
             if ($ask -ne 'Yes') { return }
             try { Set-SshLanTsPeer $key ''; Update-MapModel; Add-Log "เลิกจับคู่ Tailscale แล้ว" } catch { Add-Log ('[!] ' + $_.Exception.Message) }
             return
@@ -1536,7 +1536,7 @@ function Show-MapWindow([object[]]$Devices, $Into) {
             # nothing to log in to, so pairing by password cannot even start. Say it where the person is looking
             # (the log is another tab) and offer the way that works without SSH on that machine: swap keys
             Add-Log "[!] $why"
-            $ask = [Windows.MessageBox]::Show("จับคู่จากแผนผังไม่ได้ตอนนี้`n`n$why`n`nแลกกุญแจกับเครื่องนั้นแทนไหม`n(ส่งกุญแจของเครื่องนี้ให้เขาผ่าน Blip/แชท แล้วเอากุญแจของเขามาวาง ใช้ได้ทั้งสองทาง)", 'SSH LAN', 'YesNo', 'Question')
+            $ask = Show-AppMessage ("จับคู่จากแผนผังไม่ได้ตอนนี้`n`n$why`n`nแลกกุญแจกับเครื่องนั้นแทนไหม`n(ส่งกุญแจของเครื่องนี้ให้เขาผ่าน Blip/แชท แล้วเอากุญแจของเขามาวาง ใช้ได้ทั้งสองทาง)") 'YesNo' 'Question'
             if ($ask -eq 'Yes') { Start-KeyExchange } else { Show-MainTab 'log' }
             return
         }
