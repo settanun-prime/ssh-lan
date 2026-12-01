@@ -538,7 +538,9 @@ function Test-SshLanPort([string]$Ip, [int]$Port = 22, [int]$Ms = 500) {
 function Find-SshLanSshHosts {
     $jobs = New-Object System.Collections.Generic.List[object]
     $own = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { Test-SshLanPrivateIp $_.IPAddress }).IPAddress
-    foreach ($mine in $own) {
+    # only the home network: VirtualBox/VMware ranges would add ~750 connects and fake hits
+    $lanIp = Get-SshLanPrimaryLanIp
+    foreach ($mine in @($lanIp | Where-Object { $_ })) {
         $base = ($mine -split '\.')[0..2] -join '.'
         foreach ($n in 1..254) {
             $ip = "$base.$n"
@@ -763,7 +765,12 @@ function Add-SshLanHostEntry([string]$Alias, [string]$HostName, [string]$User, [
 function Show-SshLanFoundHosts {
     Write-Host 'กำลังสแกนหาเครื่องที่เปิดพอร์ต 22 ในวง LAN...'
     $found = @(Find-SshLanSshHosts)
-    if ($found.Count -eq 0) { Write-Host ' [!] ไม่พบเครื่องที่เปิดรับ SSH'; return }
+    $script:FoundSshHosts = $found
+    if ($found.Count -eq 0) {
+        Write-Host ' [!] ไม่พบเครื่องที่เปิดรับ SSH ในวงบ้าน'
+        Write-Host '     ถ้าเครื่องนั้นยังไม่ได้ตั้ง SSH ให้กด "เชื่อมเครื่องอื่น (ง่ายสุด)" แทน เครื่องนั้นเปิดลิงก์เดียวก็ตั้งให้เอง'
+        return
+    }
     foreach ($ip in $found) { Write-Host "  พบ $ip" }
     Write-Host 'พิมพ์ผู้ใช้@IP ของเครื่องที่ต้องการในช่อง แล้วกดจับคู่'
 }
@@ -802,7 +809,7 @@ if(`$adm){icacls `$f /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'|
 
     Write-Host 'ใส่รหัสผ่านของเครื่องปลายทางในหน้าต่างที่เปิดขึ้น (โปรแกรมนี้ไม่เห็นรหัสผ่าน)'
     $code = Invoke-SshLanSshWindow @('-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=10', "$User@$Target", $remote)
-    if ($code -ne 0) { throw "ใส่กุญแจที่เครื่องปลายทางไม่สำเร็จ (ssh ออกด้วยรหัส $code) — ตรวจชื่อผู้ใช้/รหัสผ่าน และดูว่าเครื่องนั้นยังเปิดให้ล็อกอินด้วยรหัสผ่านอยู่" }
+    if ($code -ne 0) { throw "ใส่กุญแจที่เครื่องปลายทางไม่สำเร็จ (ssh ออกด้วยรหัส $code) — ตรวจชื่อผู้ใช้/รหัสผ่าน และดูว่าเครื่องนั้นยังเปิดให้ล็อกอินด้วยรหัสผ่านอยู่ (ถ้าเครื่องนั้นปิดรหัสผ่านไว้ ให้ใช้ปุ่ม 'เชื่อมเครื่องอื่น (ง่ายสุด)' แทน)" }
 
     # prove it: the key alone must open the door now
     $common = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'IdentitiesOnly=yes', '-i', $key, "$User@$Target")

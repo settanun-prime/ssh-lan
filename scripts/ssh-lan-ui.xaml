@@ -770,6 +770,8 @@
                 <Button x:Name="BtnAddClient" Content="เพิ่มกุญแจเครื่องอื่น" Margin="0,0,0,6"/>
                 <Button x:Name="BtnRefresh" Content="อัปเดตสถานะ" Margin="0,0,0,6"/>
                 <TextBlock Text="เครื่องในวง LAN" Foreground="#F4F7FB" FontSize="13" FontWeight="SemiBold" Margin="2,16,0,8"/>
+                <Button x:Name="BtnConnect" Content="เชื่อมเครื่องอื่น (ง่ายสุด)" Margin="0,0,0,6"
+                        ToolTip="เปิดลิงก์เชิญ 15 นาที: เครื่องอื่นในวง LAN เปิดลิงก์แล้วติดตั้งและจับคู่เองทั้งสองทาง ไม่ต้องคัดลอกกุญแจ (ต้องเปิดแบบผู้ดูแล)"/>
                 <Button x:Name="BtnLanScan" Content="รายการเครื่องและสั่งงาน" Margin="0,0,0,6"
                         ToolTip="ตารางทุกเครื่องในวงเราเตอร์เดียวกัน (สายแลนและ Wi-Fi) สั่ง SSH, จับคู่, Remote Desktop, ปลุกเครื่อง, เชิญเครื่องใหม่"/>
                 <Button x:Name="BtnMap" Content="แผนผังเครือข่าย" Margin="0,0,0,6"

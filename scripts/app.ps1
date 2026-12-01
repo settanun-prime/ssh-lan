@@ -602,10 +602,37 @@ if ($btnAddClient) {
 (Find 'BtnPair').Add_Click({
     $target = (Find 'PairBox').Text.Trim()
     $both = [bool](Find 'PairBoth').IsChecked
+    $script:FoundSshHosts = @()
     Invoke-Logged {
         if (-not $target) { Show-SshLanFoundHosts; return }
         Add-Log "กำลังจับคู่กับ $target ..."
         Invoke-SshLanPair -Target $target -Both:$both
+    }
+    # scan found a machine: put it in the box so the next press pairs with it
+    $found = @($script:FoundSshHosts)
+    if (-not $target -and $found.Count -ge 1) {
+        $who = (Get-SshLanSettings).serverUser
+        if (-not $who) { $who = $env:USERNAME }
+        (Find 'PairBox').Text = "$who@$($found[0])"
+        (Find 'PairBoth').IsChecked = $true
+        Add-Log "ใส่ $who@$($found[0]) ในช่องให้แล้ว (แก้ชื่อผู้ใช้ได้) กด 'จับคู่เครื่อง' อีกครั้ง แล้วใส่รหัสผ่านของเครื่องนั้นในหน้าต่างที่เปิดขึ้น"
+    }
+})
+
+# one touch: open the invite link (15 min) and say what to do on the other machine
+(Find 'BtnConnect').Add_Click({
+    if (-not (Test-SshLanUiAdmin)) { Add-Log (Find 'StrNeedAdmin').Text; Show-MainTab 'log'; return }
+    Show-ScanWindow
+    if (-not $script:Invite) { Start-ScanInvite }
+    if ($script:Invite) {
+        $link = "$($script:Invite.Url)join.cmd"
+        try { [Windows.Clipboard]::SetText($link) } catch { }
+        Show-MainTab 'log'
+        Add-Log 'เชื่อมเครื่องอื่น: ทำตามนี้ที่เครื่องนั้น (คัดลอกลิงก์ให้แล้ว วางส่ง LINE/แชทได้เลย)'
+        Add-Log "  1. เปิดลิงก์  $link  ในเบราว์เซอร์ แล้วเปิดไฟล์ join.cmd ที่โหลดมา (กดอนุญาตผู้ดูแล)"
+        Add-Log "  2. ตรวจว่ารหัสยืนยันบนหน้าจอเครื่องนั้นตรงกับ $($script:Invite.ConfirmCode)"
+        Add-Log '  3. รอสักครู่ เครื่องนี้จะจับคู่กลับให้เอง เสร็จแล้วใช้ ssh ชื่อเครื่อง ได้ทั้งสองทาง'
+        Add-Log "  (เครื่อง Linux/macOS: curl -fsS $($script:Invite.Url)join.sh | sh)"
     }
 })
 
