@@ -99,8 +99,13 @@ function Set-SshLanSshdConfig {
 function Test-SshLanSshdConfig {
     $exe = @("$env:ProgramFiles\OpenSSH\sshd.exe", "$env:SystemRoot\System32\OpenSSH\sshd.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $exe) { return }
-    $out = & $exe -t 2>&1
-    if ($LASTEXITCODE -ne 0) { throw ($out | Out-String).Trim() }
+    # sshd explains a bad config on stderr; under Stop, PowerShell 5.1 turns that line into a terminating
+    # NativeCommandError before the exit code is ever read, so the 'open for SSH' button failed with the wrong error
+    $out = @(Invoke-SshLanNative $exe @('-t') 20000 -WithError)
+    if ($global:SshLanNativeExit -ne 0) {
+        $msg = ($out -join "`n").Trim()
+        throw $(if ($msg) { $msg } else { "sshd -t ล้มเหลว (รหัส $global:SshLanNativeExit)" })
+    }
 }
 
 function Restart-SshLanSshd { Test-SshLanSshdConfig; Restart-Service sshd }

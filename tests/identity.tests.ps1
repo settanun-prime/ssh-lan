@@ -152,6 +152,10 @@ $natClosed = { [void](Invoke-SshLanNative $env:ComSpec @('/c', 'exit 3')); $glob
 Assert-Equal (& $natClosed) 3 'inside a closure the exit code is the real one, not a stale 0'
 Assert-Equal @(Invoke-SshLanNative $env:ComSpec @('/c', 'echo kept & exit 0')).Count 1 'output still arrives alongside the exit code'
 Assert-Equal $global:SshLanNativeExit 0 'the last exit code is readable after the call'
+# sshd explains a bad config on stderr, so the message a caller throws must be stderr, not an empty string
+$errAns = (@(Invoke-SshLanNative $env:ComSpec @('/c', 'echo bad-config 1>&2 & exit 2') 8000 -WithError) -join "`n")
+Assert-True ($errAns -match 'bad-config') 'stderr is the answer when the caller asks for it'
+Assert-Equal $global:SshLanNativeExit 2 'a failing probe keeps its real exit code'
 
 # --- a name that looks like this machine but whose pinned key says otherwise is reported, not moved ---
 $blockedPair = @{ '10.9.8.20' = (New-Pair 'box-a' '10.9.8.20' '' '') }
