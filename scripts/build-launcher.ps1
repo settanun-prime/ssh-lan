@@ -1,10 +1,17 @@
+param([switch]$RegenerateIcon)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $root = Split-Path -Parent $PSScriptRoot
 $png = Join-Path $root 'assets\ssh-lan-logo.png'
-if (-not (Test-Path -LiteralPath $png)) { throw "Missing logo: $png" }
-$source = [Drawing.Image]::FromFile($png)
+$iconPath = Join-Path $root 'assets\ssh-lan.ico'
+# assets\ssh-lan.ico is a designed file: 16, 24 and 32 px use a simplified small-size cut of the mark, which shrinking the
+# 256 px PNG cannot give (the key's teeth turn to mush). So a build keeps it. Only a missing icon, or -RegenerateIcon
+# (a plain shrink of the PNG, for a quick placeholder), writes one.
+$makeIcon = $RegenerateIcon -or -not (Test-Path -LiteralPath $iconPath)
+if ($makeIcon -and -not (Test-Path -LiteralPath $png)) { throw "Missing logo: $png" }
+$source = if ($makeIcon) { [Drawing.Image]::FromFile($png) } else { $null }
 $images = @()
+if ($makeIcon) {
 try {
     foreach ($size in @(16, 24, 32, 48, 64, 128, 256)) {
         $bitmap = New-Object Drawing.Bitmap($source, $size, $size)
@@ -18,8 +25,9 @@ try {
         }
     }
 } finally { $source.Dispose() }
+}
 
-$iconPath = Join-Path $root 'assets\ssh-lan.ico'
+if ($makeIcon) {
 $stream = [IO.File]::Create($iconPath)
 $writer = New-Object IO.BinaryWriter($stream)
 try {
@@ -42,6 +50,7 @@ try {
 } finally {
     $writer.Dispose()
     $stream.Dispose()
+}
 }
 
 $compiler = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
