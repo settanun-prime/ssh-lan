@@ -20,18 +20,18 @@ function Find-SshLanKeyInText([string]$Text) {
     }
     # optional second line from the sender: "# sshlan user=.. host=.. ip=.." (who and where to reach them).
     # Each field is checked on its own; a bad one is dropped, never used.
-    $meta = [pscustomobject]@{ User = ''; HostName = ''; Ip = '' }
+    $meta = [pscustomobject]@{ User = ''; HostName = ''; Ip = ''; Ts = '' }
     $mm = [regex]::Match("$Text", '(?m)^#[ \t]*sshlan[ \t]+(.+?)[ \t]*\r?$')
     if ($mm.Success) {
         foreach ($p in ($mm.Groups[1].Value -split '\s+')) {
-            if ($p -notmatch '^(user|host|ip)=(\S+)$') { continue }
+            if ($p -notmatch '^(user|host|ip|ts)=(\S+)$') { continue }
             $k = $Matches[1]; $v = $Matches[2]
             if ($k -eq 'user' -and $v -match '^[A-Za-z0-9._-]{1,64}$') { $meta.User = $v }
             elseif ($k -eq 'host' -and $v -match '^[A-Za-z0-9-]{1,63}$') { $meta.HostName = $v }
-            elseif ($k -eq 'ip' -and $v -match '^\d{1,3}(\.\d{1,3}){3}$' -and (Test-SshLanPrivateIp $v)) {
+            elseif ($k -eq 'ip' -and $v -match '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' -and (Test-SshLanPrivateIp $v)) {
                 $parsed = $null
                 if ([Net.IPAddress]::TryParse($v, [ref]$parsed)) { $meta.Ip = $v }
-            }
+            } elseif ($k -eq 'ts' -and (Test-SshLanTailscaleAddress $v)) { $meta.Ts = $v }
         }
     }
     return [pscustomobject]@{ Line = $line; Comment = $comment; Meta = $meta; Error = $null }
@@ -44,6 +44,9 @@ function New-SshLanKeyBundle([string]$KeyLine) {
     if ($env:USERNAME -match '^[A-Za-z0-9._-]{1,64}$') { $bits += "user=$env:USERNAME" }
     if ($env:COMPUTERNAME -match '^[A-Za-z0-9-]{1,63}$') { $bits += "host=$env:COMPUTERNAME" }
     if ($ip) { $bits += "ip=$ip" }
+    # the Tailscale address too, when Tailscale is connected: the way round a network that keeps the machines apart
+    $ts = Get-SshLanOwnTailscaleIp
+    if ($ts) { $bits += "ts=$ts" }
     if (-not $bits) { return $KeyLine }
     return "$KeyLine`n# sshlan $($bits -join ' ')"
 }
@@ -83,6 +86,7 @@ function Update-KeyDialogInfo {
     $m = $r.Meta
     if ($m -and $m.Ip) {
         $msg += "`nเมื่อกดเพิ่ม: เครื่อง $(if ($m.HostName) { $m.HostName } else { $m.Ip }) ($($m.Ip)) จะเข้าเครื่องนี้ได้ และไฟร์วอลล์เปิดให้เฉพาะ IP นี้"
+        if ($m.Ts) { $msg += " และเปิดให้ที่อยู่ Tailscale $($m.Ts) ด้วย (ทางสำรองที่ไม่ผ่านเราเตอร์) ตรวจว่าตรงกับของเครื่องนั้นจริง" }
         # the sender's user@ip is what this PC will ssh to afterwards: fill it unless the person typed their own
         $box = $d.FindName('TargetBox')
         if ($m.User -and (-not $box.Text.Trim() -or $box.Text -eq $script:KeyDlgAutoTarget)) {
@@ -168,7 +172,7 @@ function Show-KeyExchangeDialog {
         if (-not (Test-SshLanUiAdmin)) { Set-KeyDialogStatus 'ต้องเปิดโปรแกรมแบบผู้ดูแลก่อน (ปุ่ม "เปิดใหม่แบบผู้ดูแล") จึงจะเพิ่มกุญแจได้' '#F87171'; return }
         $t = $dd.FindName('TargetBox').Text.Trim()
         try { [void](Resolve-SshLanKeyTarget $t $r.Comment) } catch { Set-KeyDialogStatus $_.Exception.Message '#F87171'; return }
-        $script:KeyDlgResult = [pscustomobject]@{ Line = $r.Line; Comment = $r.Comment; Target = $t; Ip = $r.Meta.Ip; HostName = $r.Meta.HostName }
+        $script:KeyDlgResult = [pscustomobject]@{ Line = $r.Line; Comment = $r.Comment; Target = $t; Ip = $r.Meta.Ip; Ts = $r.Meta.Ts; HostName = $r.Meta.HostName }
         $dd.Close()
     })
 
@@ -197,7 +201,7 @@ function Start-KeyExchange {
     Invoke-Logged {
         Add-Log "กำลังเพิ่มกุญแจของ $(if ($pick.Comment) { $pick.Comment } else { 'เครื่องอื่น' }) ..."
         # in: the other PC -> this PC (its key, and its IP let through the firewall when it sent one)
-        Invoke-SshLanAddPeer -Line $pick.Line -Ip $pick.Ip
+        Invoke-SshLanAddPeer -Line $pick.Line -Ip $pick.Ip -ExtraIp @($pick.Ts | Where-Object { $_ })
         Add-Log ' [✓] ขาเข้า (เครื่องนั้น → เครื่องนี้): พร้อม เครื่องนั้นเข้าเครื่องนี้ได้ด้วยกุญแจของเขาเอง'
         $fw = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
         if ($fw) {
@@ -216,6 +220,16 @@ function Start-KeyExchange {
             if ($hostKey) { Add-Log "     จำเครื่องนี้ด้วยกุญแจ $hostKey (ย้าย IP แล้วตามให้เอง)" }
             Add-Log "ตรวจขาออก (เครื่องนี้ → $($t.Alias)):"
             Test-SshLanReach $t.HostName $t.User $t.Alias
+            # a second way in, over Tailscale, when the other PC sent its Tailscale address
+            if ($pick.Ts) {
+                Add-SshLanHostEntry "$($t.Alias)-ts" $pick.Ts $t.User (Get-SshLanOwnKey)
+                Add-Log " [✓] ทางสำรองผ่าน Tailscale (ไม่ผ่านเราเตอร์): ssh $($t.Alias)-ts"
+                if (-not $global:SshLanReachOk) {
+                    # the route can only be tried when Tailscale here is connected
+                    if (Get-SshLanOwnTailscaleIp) { Add-Log "ตรวจทางสำรอง ($($t.Alias)-ts):"; Test-SshLanReach $pick.Ts $t.User "$($t.Alias)-ts" }
+                    else { Add-Log '  Tailscale บนเครื่องนี้ยังไม่เชื่อมต่อ จึงยังไม่ได้ทดสอบทางสำรอง (เปิด Tailscale แล้วใช้ ssh ชื่อ-ts ได้)' }
+                }
+            }
             Add-Log '  ถ้าขาออกยังไม่ผ่าน: ที่เครื่องนั้นกด "เพิ่มกุญแจเครื่องอื่น" แล้ววางกุญแจของเครื่องนี้ (ส่งผ่าน Blip) พอเพิ่มเสร็จ กดแลกกุญแจ/ตรวจใหม่ได้เลย'
         } else {
             Add-Log 'ขาออก (เครื่องนี้ → เครื่องนั้น): ยังไม่ได้ตั้ง ใส่ ผู้ใช้@IP ของเครื่องนั้นในหน้าต่างแลกกุญแจ หรือให้เครื่องนั้นส่งกุญแจที่มี IP แนบมาด้วย'

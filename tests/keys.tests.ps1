@@ -90,3 +90,22 @@ try {
     Set-Content -LiteralPath $st -Value 'garbage' -Encoding ascii
     Assert-Equal (Get-SshLanIpChange '10.9.8.43' $st) $null 'a damaged state file is not an address change'
 } finally { Remove-Item -LiteralPath $st -Force -ErrorAction SilentlyContinue }
+
+# the Tailscale address travels in the bundle, validated like the rest
+$bt = Find-SshLanKeyInText "$line`n# sshlan user=amy host=OFFICE-PC ip=10.9.8.7 ts=100.64.0.7"
+Assert-Equal $bt.Meta.Ts '100.64.0.7' 'a tailnet address is read'
+Assert-Equal (Find-SshLanKeyInText "$line`n# sshlan ts=10.9.8.7").Meta.Ts '' 'a LAN address is not accepted as a tailnet address'
+Assert-Equal (Find-SshLanKeyInText "$line`n# sshlan ts=8.8.8.8").Meta.Ts '' 'a public address is never accepted'
+Assert-Equal (Find-SshLanKeyInText "$line`n# sshlan ts=100.64.0.7;calc").Meta.Ts '' 'junk after it is refused'
+Assert-Equal (Find-SshLanKeyInText $line).Meta.Ts '' 'no meta line, no tailnet address'
+
+# a pasted line must never make the parser throw, whatever its digits
+foreach ($bad in @(('100.64.0.' + [string][char]0x0667), ('100.64.' + '08.7'), '100.64.0.007', '100.64.0.7;calc', 'ts')) {
+    $threw = $false
+    try { [void](Find-SshLanKeyInText "$line`n# sshlan ts=$bad ip=10.9.8.7") } catch { $threw = $true }
+    Assert-True (-not $threw) "a strange ts= value does not throw: $bad"
+    Assert-Equal (Find-SshLanKeyInText "$line`n# sshlan ts=$bad ip=10.9.8.7").Meta.Ts '' "and is dropped: $bad"
+}
+$threw = $false
+try { [void](Find-SshLanKeyInText "$line`n# sshlan ip=10.9.8.$([string][char]0x0667)") } catch { $threw = $true }
+Assert-True (-not $threw) 'a non-ASCII digit in ip= does not throw either'

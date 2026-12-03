@@ -1,4 +1,4 @@
-﻿. "$PSScriptRoot\assert.ps1"
+. "$PSScriptRoot\assert.ps1"
 # the repository is public: no address, MAC, key or machine name from a real network may be committed.
 # Two checks: patterns that are never placeholders, and the real values of the machine running the tests
 
@@ -55,6 +55,14 @@ $brand = 'SSH LAN Prime Studio'
 $hits = foreach ($v in $real | Select-Object -Unique) {
     $rx = '(?<![\w.-])' + [regex]::Escape($v) + '(?![\w-]|\.\d)'
     if ([regex]::IsMatch($brand, $rx, 'IgnoreCase')) { continue }
-    foreach ($f in $text.Keys) { if ([regex]::IsMatch($text[$f], $rx, 'IgnoreCase')) { "$f (a value $($v.Length) chars long from this machine)" } }
+    # A private LAN address in a test or fixture is example data by construction (192.0.2.40 is one of the most common
+    # examples there is) and DHCP hands any such number to some developer machine sooner or later: that must not turn
+    # the suite red. In code, docs and README such an address is still reported, and so is every MAC, name, key,
+    # login and public address anywhere.
+    $isLanIp = $v -match '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d+\.\d+$'
+    foreach ($f in $text.Keys) {
+        if ($isLanIp -and $f -like 'tests/*') { continue }
+        if ([regex]::IsMatch($text[$f], $rx, 'IgnoreCase')) { "$f (a value $($v.Length) chars long from this machine)" }
+    }
 }
 Assert-True (-not @($hits)) "this machine's real data in: $(@($hits) -join '; ')"

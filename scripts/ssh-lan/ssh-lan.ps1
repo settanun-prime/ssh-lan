@@ -171,23 +171,30 @@ function Get-SshLanAllowAfterAdd([string[]]$Existing, [string]$Ip) {
 # the other PC's key, plus its address through this PC's firewall (that one address, nothing wider);
 # the first time this also turns SSH on
 function Invoke-SshLanAddPeer {
-    param([string]$Line, [string]$Ip = '')
+    param([string]$Line, [string]$Ip = '', [string[]]$ExtraIp = @())
     Assert-SshLanAdmin
     if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { throw 'Install OpenSSH Server first (Windows Optional features).' }
+    # the other PC's addresses, its LAN address first; each is let in on its own, nothing wider
+    $all = @(@($Ip) + @($ExtraIp) | Where-Object { $_ } | Select-Object -Unique)
     $rule = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
     if ($Ip -and -not $rule) {
+        # first time: set SSH up for the LAN address. Only the LAN address does this: a peer that sent nothing but a
+        # Tailscale address gets its key added and nothing else is switched on or off (as before)
         Invoke-SshLanHarden -SubnetIn "$Ip/32" -Line $Line
-        return
+        $all = @($all | Where-Object { $_ -ne $Ip })
+    } else {
+        Invoke-SshLanAddClient -Line $Line
     }
-    Invoke-SshLanAddClient -Line $Line
-    if ($Ip -and $rule) {
+    foreach ($one in $all) {
+        $rule = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
+        if (-not $rule) { break }
         $cur = @(($rule | Get-NetFirewallAddressFilter).RemoteAddress | ForEach-Object { "$_" })
-        $new = Get-SshLanAllowAfterAdd $cur $Ip
+        $new = Get-SshLanAllowAfterAdd $cur $one
         if ($new) {
             Set-NetFirewallRule -Name sshd-lan -RemoteAddress $new
-            Write-Host "  ไฟร์วอลล์: เพิ่ม $Ip ให้เข้าได้แล้ว"
+            Write-Host "  ไฟร์วอลล์: เพิ่ม $one ให้เข้าได้แล้ว"
         } else {
-            Write-Host "  ไฟร์วอลล์: $Ip อยู่ในที่อนุญาตอยู่แล้ว"
+            Write-Host "  ไฟร์วอลล์: $one อยู่ในที่อนุญาตอยู่แล้ว"
         }
     }
 }
@@ -1722,6 +1729,8 @@ function Invoke-SshLanRemote([string]$Target, [string]$Command) {
 function Test-SshLanReach([string]$Ip, [string]$User, [string]$Alias, [int]$Port = 22) {
     if ($Ip -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]*$') { throw "ปลายทางไม่ถูกต้อง: $Ip" }
     if ($User -and $User -notmatch '^[A-Za-z0-9._-]+$') { throw "ชื่อผู้ใช้ไม่ถูกต้อง: $User" }
+    # the answer for callers that act on it (output would be logged as text); global because of GetNewClosure blocks
+    $global:SshLanReachOk = $false
     $ping = New-Object System.Net.NetworkInformation.Ping
     try { $ok = "$($ping.Send($Ip, 1000).Status)" -eq 'Success' } catch { $ok = $false } finally { $ping.Dispose() }
     if ($ok) { Write-Host " [✓] 1. ping: ตอบ" } else { Write-Host " [!] 1. ping: ไม่ตอบ (Windows บล็อก ping เป็นค่าเริ่มต้น ไม่ใช่ปัญหาถ้าข้อ 2 ผ่าน)" }
@@ -1738,6 +1747,14 @@ function Test-SshLanReach([string]$Ip, [string]$User, [string]$Alias, [int]$Port
         Write-Host " [!] 2. พอร์ต ${Port}: ไม่มีอะไรตอบ — เครื่องนั้นยังไม่รับ SSH หรือถูกกั้น"
         Write-Host "     แก้: Windows ติดตั้ง OpenSSH Server แล้วกด 'เปิดรับ SSH' ในโปรแกรมนี้ / Linux: sudo apt install openssh-server / macOS: เปิด Remote Login"
         Write-Host "     ถ้าเปิดแล้ว: ไฟร์วอลล์ของเครื่องนั้นทิ้งแพ็กเก็ตเงียบ ๆ หรือเราเตอร์แยกเครื่อง Wi-Fi (AP isolation)"
+        # silence on one port could be anything; silence on every port with controls says where to look
+        if (Test-SshLanTailscaleAddress $Ip) {
+            Write-Host '     ปลายทางนี้เป็นที่อยู่ Tailscale: ตรวจว่าเครื่องนี้และเครื่องนั้นออนไลน์ใน tailnet เดียวกัน (tailscale status) การตรวจวง LAN ใช้กับที่อยู่นี้ไม่ได้'
+        } elseif ($Ip -match '^[0-9]{1,3}(\.[0-9]{1,3}){3}$') {
+            # the path check is about this LAN (ARP, the router, the other devices here): only for an address on it
+            Write-Host '     ตรวจเส้นทางเพิ่ม (เทียบกับเราเตอร์และเครื่องอื่นในวง)...'
+            try { Write-SshLanPathVerdict $Ip } catch { Write-Host "     ตรวจเส้นทางไม่สำเร็จ: $($_.Exception.Message)" }
+        }
         return
     }
     Write-Host " [✓] 2. พอร์ต ${Port}: เปิด"
@@ -1754,7 +1771,7 @@ function Test-SshLanReach([string]$Ip, [string]$User, [string]$Alias, [int]$Port
     $keyArgs = if ($Alias) { @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6') } elseif (Test-Path -LiteralPath $key) { $probe + @('-o', 'IdentitiesOnly=yes', '-i', $key) } else { $null }
     if ($keyArgs) {
         $null = & $ssh @keyArgs $dest exit 2>&1
-        if ($LASTEXITCODE -eq 0) { Write-Host " [✓] 4. กุญแจของเครื่องนี้เข้า $dest ได้ — เชื่อถึงกันแล้ว"; return }
+        if ($LASTEXITCODE -eq 0) { Write-Host " [✓] 4. กุญแจของเครื่องนี้เข้า $dest ได้ — เชื่อถึงกันแล้ว"; $global:SshLanReachOk = $true; return }
     }
     # ask the server which login methods it offers without trying any
     $methods = (& $ssh @probe -o PreferredAuthentications=none "$User@$Ip" exit 2>&1 | Out-String)
@@ -1865,6 +1882,7 @@ function Start-SshLanTui {
 . (Join-Path $PSScriptRoot 'router.ps1')
 . (Join-Path $PSScriptRoot 'audit.ps1')
 . (Join-Path $PSScriptRoot 'topology.ps1')
+. (Join-Path $PSScriptRoot 'path.ps1')
 . (Join-Path $PSScriptRoot 'map-svg.ps1')
 . (Join-Path $PSScriptRoot 'traffic.ps1')
 . (Join-Path $PSScriptRoot 'control.ps1')
