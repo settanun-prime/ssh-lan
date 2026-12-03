@@ -91,6 +91,9 @@ function Open-ScanSsh {
         if (-not $user) { return }
         "$user@$ip"
     }
+    # do not open a window that can only sit and time out: say why in the log and show the path verdict
+    $why = if ($row.Alias) { Get-SshLanAliasNoSshReason $row.Alias } else { Get-SshLanNoSshReason ($target -replace '^.*@', '') }
+    if ($why) { Add-Log "[!] $why"; Add-Log 'กด "ตรวจว่าทำไมเข้าไม่ได้" เพื่อดูว่าติดตรงไหน'; return }
     $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
     $enc = ConvertTo-SshLanEncodedCommand "& '$ssh' '$target'"
     Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList '-NoExit', '-NoProfile', '-EncodedCommand', $enc

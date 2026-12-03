@@ -1604,7 +1604,8 @@ function Show-MapWindow([object[]]$Devices, $Into) {
         $target = if ($n.Alias) { $n.Alias } else { "$user@$ip" }
         if ($target -notmatch '^([A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*$') { Add-Log '[!] ชื่อผู้ใช้ไม่ถูกต้อง'; return }
         # a paired alias may use another port (ssh config knows it); a bare address must answer on 22
-        if (-not $n.Alias) { $why = Get-SshLanNoSshReason $ip; if ($why) { Add-Log "[!] $why"; return } }
+        $why = if ($n.Alias) { Get-SshLanAliasNoSshReason $n.Alias } else { Get-SshLanNoSshReason $ip }
+        if ($why) { Add-Log "[!] $why"; Show-MainTab 'log'; return }
         $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
         Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList '-NoExit', '-NoProfile', '-EncodedCommand', (ConvertTo-SshLanEncodedCommand "& '$ssh' '$target'")
         Add-Log "เปิด SSH ไปที่ $target"

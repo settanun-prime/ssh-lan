@@ -1411,6 +1411,17 @@ function Get-SshLanNoSshReason([string]$Ip, [int]$Port = 22) {
     }
 }
 
+# the same check for an ssh-config name: ask ssh where the name really goes (host and port), skip when a jump host is used
+function Get-SshLanAliasNoSshReason([string]$Alias) {
+    $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+    if (-not (Test-Path -LiteralPath $ssh)) { return '' }
+    $h = @{}
+    foreach ($l in @(& $ssh -G $Alias 2>$null)) { $p = ([string]$l) -split ' ', 2; if ($p.Count -eq 2 -and -not $h.ContainsKey($p[0])) { $h[$p[0]] = $p[1].Trim() } }
+    if (-not $h['hostname'] -or $h['proxyjump'] -or ($h['proxycommand'] -and $h['proxycommand'] -ne 'none')) { return '' }
+    $port = 22; if (-not [int]::TryParse([string]$h['port'], [ref]$port)) { $port = 22 }
+    return (Get-SshLanNoSshReason $h['hostname'] $port)
+}
+
 # devices.json LastSeen: a machine silent for a day is gone from the list (the record stays for Wake-on-LAN)
 function Test-SshLanRecentlySeen([string]$LastSeen, [datetime]$Now = (Get-Date), [int]$Hours = 24) {
     $t = [datetime]::MinValue
@@ -1481,13 +1492,24 @@ function Find-SshLanLanDevices([string]$Range) {
         if ($plan[$ip].pingDelayMs) { Start-Sleep -Milliseconds $plan[$ip].pingDelayMs }
         $pinger = New-Object System.Net.NetworkInformation.Ping
         $pings[$ip] = [pscustomobject]@{ Pinger = $pinger; Task = $pinger.SendPingAsync($ip, 1200) }
+    }
+    Start-Sleep -Milliseconds 1600
+    # the sweep made Windows ARP every address, so only the addresses that answered (ping, or a fresh ARP entry for
+    # machines that block ping) get the port probe. Probing all 254 x 24 ports took 40 s of socket set-up alone.
+    $nbSweep = @(Get-NetNeighbor -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+    $fresh = @{}
+    foreach ($n in $nbSweep) { if ("$($n.State)" -in 'Reachable', 'Delay', 'Probe', 'Permanent') { $fresh[$n.IPAddress] = $true } }
+    foreach ($ip in $ips) {
         if (-not $plan[$ip].probePorts) { continue }
+        $t0 = $pings[$ip].Task
+        $up = $fresh.ContainsKey($ip) -or ($t0.IsCompleted -and -not $t0.IsFaulted -and "$($t0.Result.Status)" -eq 'Success')
+        if (-not $up) { continue }
         foreach ($p in $ports) {
             $c = New-Object System.Net.Sockets.TcpClient
             $conns.Add([pscustomobject]@{ Ip = $ip; Port = $p; Client = $c; Task = $c.ConnectAsync($ip, $p) })
         }
     }
-    Start-Sleep -Milliseconds 1600
+    if ($conns.Count) { Start-Sleep -Milliseconds 1500 }
 
     $open = @{}
     foreach ($j in $conns) {
@@ -1509,7 +1531,7 @@ function Find-SshLanLanDevices([string]$Range) {
 
     # the sweep made Windows ARP every address: a fresh entry means the device is there even if it blocks ping and ports
     $macs = @{}
-    Get-NetNeighbor -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    $nbSweep |
         Where-Object { "$($_.State)" -in 'Reachable', 'Delay', 'Probe', 'Permanent', 'Stale' -and $_.LinkLayerAddress -match '^[0-9A-F]{2}(-[0-9A-F]{2}){5}$' -and $_.LinkLayerAddress -notmatch '^(00-00-00-00-00-00|FF-FF-FF-FF-FF-FF|01-00-5E)' } |
         ForEach-Object {
             $macs[$_.IPAddress] = $_.LinkLayerAddress
@@ -1517,11 +1539,12 @@ function Find-SshLanLanDevices([string]$Range) {
         }
 
     $own = @{}
+    $nicMac = @{}
+    foreach ($nic in @(Get-NetAdapter -ErrorAction SilentlyContinue)) { $nicMac[[int]$nic.InterfaceIndex] = $nic.MacAddress }
     foreach ($a in @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue)) {
         # a temporary extra address (SkipAsSource) is this PC too, but not the address it goes by: no row of its own
         if ($a.SkipAsSource) { $alive.Remove($a.IPAddress); continue }
-        $nic = Get-NetAdapter -InterfaceIndex $a.InterfaceIndex -ErrorAction SilentlyContinue
-        if ($nic) { $own[$a.IPAddress] = $nic.MacAddress }
+        if ($nicMac.ContainsKey([int]$a.InterfaceIndex)) { $own[$a.IPAddress] = $nicMac[[int]$a.InterfaceIndex] }
     }
     foreach ($ip in $ips) { if ($own.ContainsKey($ip)) { $alive[$ip] = $true; $macs[$ip] = $own[$ip] } }
     $gateways = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | ForEach-Object { $_.NextHop })
