@@ -1773,6 +1773,8 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
         $told.Next = $told.Clock.ElapsedMilliseconds + 5 * ($told.Clock.ElapsedMilliseconds - $began)
     }
     & $report
+    # the remembered machines are up: the first one that really answers is shown the moment it does
+    $told.Next = 0
     $marks['plan'] = $total.ElapsedMilliseconds
 
     $sweep = New-Object SshLanSweep (, [int[]](22, 80, 8080))
