@@ -598,6 +598,7 @@ $window.Add_Loaded({
 $window.Dispatcher.Add_UnhandledException({
     param($s, $e)
     $e.Handled = $true
+    try { Restart-UiTimers } catch { }
     try {
         $x = $e.Exception; while ($x.InnerException) { $x = $x.InnerException }
         $at = if ($x.ErrorRecord) { " ($(Split-Path -Leaf "$($x.ErrorRecord.InvocationInfo.ScriptName)"):$($x.ErrorRecord.InvocationInfo.ScriptLineNumber))" } else { '' }

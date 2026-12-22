@@ -292,6 +292,13 @@ $script:Drive.Add_Tick({
     Note $c.Screen $c.Button $c.Did $(if ($why) { 'FAILED' } else { 'ok' }) ($(if ($why) { "$why | log: $((LogText) -replace "`n", ' / ')" } else { $detail }) + $(if ($why -and $asked) { " | asked: $($asked -join ' || ')" }))
     $script:Cur = $null
 })
+# an error that got past everything in the app is a failure of its own, whatever step it came up in. It also stops the timer it came up in
+[Windows.Threading.Dispatcher]::CurrentDispatcher.Add_UnhandledException({
+    param($s, $e)
+    $e.Handled = $true; $x = $e.Exception; while ($x.InnerException) { $x = $x.InnerException }
+    Note $(if ($script:Cur) { $script:Cur.Screen } else { '-' }) $(if ($script:Cur) { $script:Cur.Button } else { '-' }) 'an error nobody expected' 'FAILED' "$($x.GetType().Name): $($x.Message) $(if ($x.ErrorRecord) { $x.ErrorRecord.ScriptStackTrace -replace "`r?`n", ' < ' })"
+    if ($script:Drive.IsEnabled) { $script:Drive.Stop(); $script:Drive.Start() }
+})
 [Answer]::Start()
 [Guard]::Start([Windows.Threading.Dispatcher]::CurrentDispatcher, [runspace]::DefaultRunspace)
 $script:Drive.Start()

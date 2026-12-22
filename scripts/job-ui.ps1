@@ -123,6 +123,12 @@ function Add-UiLater([scriptblock]$Do, $Arg = $null) {
     if (-not $script:UiLaterTimer.IsEnabled) { $script:UiLaterTimer.Start() }
 }
 
+# A timer of WPF whose tick ended in an error never ticks again, and still says it is on. One such error in the timer above and every job
+# would look as if it ran for ever. So after an error nobody caught, all timers that should be running are started again
+function Restart-UiTimers {
+    foreach ($v in Get-Variable -Scope Script) { $t = $v.Value; if ($t -is [System.Windows.Threading.DispatcherTimer] -and $t.IsEnabled -and -not $script:UiClosed) { $t.Stop(); $t.Start() } }
+}
+
 # told to stop, not waited for: it ends when the call it sits in lets go
 function Stop-UiWork($job) {
     if (-not $job) { return }
