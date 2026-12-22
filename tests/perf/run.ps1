@@ -13,6 +13,7 @@ if ('scan' -in $Kinds) {
     Write-Host "pretend LAN ready after $([int]$sw.Elapsed.TotalSeconds) s"
 }
 try {
+    if ('launch' -in $Kinds) { foreach ($i in 1..2) { "== launch profile $i"; & $ps -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'launch-profile.ps1') -AppRoot $New 2>&1 | ForEach-Object { "$_" } } }
     foreach ($side in @(@{ N = 'old'; R = $Old }, @{ N = 'new'; R = $New })) {
         if (-not $side.R) { continue }
         $shots = Join-Path $OutDir "$($side.N)-shots"; New-Item -ItemType Directory -Force -Path $shots | Out-Null
