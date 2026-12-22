@@ -17,13 +17,6 @@ OnPc "ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-n
 Say 'the same with the right key'
 OnPc "ssh -o BatchMode=yes -o ConnectTimeout=8 -i `$env:USERPROFILE\.ssh\$leaf $u@$me hostname; `"rc `$LASTEXITCODE`""
 OnPc "ssh -n -o BatchMode=yes -o ConnectTimeout=8 -i `$env:USERPROFILE\.ssh\$leaf $u@$me hostname; `"rc `$LASTEXITCODE`""
-Say 'one ssh inside another: ways to read it'
-$arg = "'-n','-o','BatchMode=yes','-o','ConnectTimeout=8','-i',`"`$env:USERPROFILE\.ssh\$leaf`",'$u@$me','hostname'"
-OnPc "`$p=Start-Process ssh -ArgumentList $arg -NoNewWindow -PassThru -RedirectStandardOutput C:\o1 -RedirectStandardError C:\o2; `$null=`$p.Handle; `"done `$(`$p.WaitForExit(15000)) rc `$(`$p.ExitCode)`"; gc C:\o1,C:\o2" 30000
-$bad = $arg -replace "'-i',.*?,'", "'-o','IdentityFile=none','"
-OnPc "`$p=Start-Process ssh -ArgumentList $bad -NoNewWindow -PassThru -RedirectStandardOutput C:\o1 -RedirectStandardError C:\o2; `$null=`$p.Handle; `"done `$(`$p.WaitForExit(15000)) rc `$(`$p.ExitCode)`"; gc C:\o1,C:\o2" 30000
-OnPc "ssh -n -o BatchMode=yes -i `$env:USERPROFILE\.ssh\$leaf $u@$me hostname 2>`$null; `"rc `$LASTEXITCODE`"" 20000
-OnPc "`$x = ssh -n -o BatchMode=yes -i `$env:USERPROFILE\.ssh\$leaf $u@$me hostname; `"rc `$LASTEXITCODE got `$x`"" 20000
 Say 'new: way back'
 Enable-SshLanBack 'pc-one' $one 'Windows'
 OnPc 'Get-Content $env:USERPROFILE\.ssh\config'
