@@ -18,3 +18,21 @@ jobs:
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File tests\run.ps1
           exit $LASTEXITCODE
+  # turns SSH on and off for real on the build machine: main first (only reported), then this branch (must pass)
+  ssh-on-off:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: new }
+      - uses: actions/checkout@v4
+        with: { path: old, ref: c74b92cd47bf46f1e3f22642ab5a9601a7bc50c0 }
+      - name: The version before (reported only)
+        shell: powershell
+        continue-on-error: true
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File new\tests\real\ssh-on-off.ps1 -AppRoot "$PWD\old" -ReportOnly
+      - name: This version
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File new\tests\real\ssh-on-off.ps1 -AppRoot "$PWD\new"
+          exit $LASTEXITCODE
