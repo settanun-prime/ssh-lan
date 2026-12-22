@@ -2,7 +2,7 @@ name: probe
 on: { push: { branches: ['claude/probe-second-machine'] } }
 permissions: { contents: read }
 jobs:
-  probe:
+  linux:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -15,7 +15,7 @@ jobs:
           Get-NetTCPConnection -State Listen | Where-Object LocalPort -in 22, 80, 445, 3389 | Format-Table LocalAddress, LocalPort
           & "$env:SystemRoot\System32\OpenSSH\ssh.exe" -V
           Get-Service sshd, TermService | Format-Table Name, Status, StartType
-          wsl --version; wsl --status; wsl -l -v
+          exit 0
       - shell: powershell
         continue-on-error: true
         run: |
@@ -29,3 +29,23 @@ jobs:
           wsl -d peer -u root -- sh -c "hostname; ip -4 addr show eth0; cat /etc/os-release | head -2; which sshd ufw sudo"
           "ran $($sw.Elapsed.TotalSeconds)"
           Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress, PrefixLength
+          wsl -d peer -u root -- sh -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server >/dev/null 2>&1; which sshd; ps -p 1 -o comm="
+          "sshd in $($sw.Elapsed.TotalSeconds)"
+          exit 0
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          docker pull -q mcr.microsoft.com/windows/servercore:ltsc2025
+          "pulled $($sw.Elapsed.TotalSeconds) code $LASTEXITCODE"
+          docker run -d --name peer --hostname PEER-WIN -v "$env:SystemRoot\System32\OpenSSH:C:\host-openssh:ro" mcr.microsoft.com/windows/servercore:ltsc2025 ping -t localhost
+          "started $($sw.Elapsed.TotalSeconds) code $LASTEXITCODE"
+          docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' peer
+          docker exec peer powershell -NoProfile -Command "`$PSVersionTable.PSVersion; hostname; whoami; ipconfig; dir C:\host-openssh | select Name; Get-Service sshd,mpssvc -EA SilentlyContinue; Get-WindowsCapability -Online -Name OpenSSH* -EA SilentlyContinue | select Name,State; dir C:\Windows\System32\OpenSSH -EA SilentlyContinue"
+          docker exec peer cmd /c "netsh advfirewall show allprofiles state"
+          "done $($sw.Elapsed.TotalSeconds)"
+          exit 0
