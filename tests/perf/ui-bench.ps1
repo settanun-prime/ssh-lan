@@ -21,14 +21,15 @@ public static class Heart {
   // max and 95th percentile wait between two moments
   public static double[] Stats(double from, double to) {
     lock (Log) { var a = Log.Where(x => x[0] + x[1] >= from && x[0] <= to).Select(x => x[1]).OrderBy(x => x).ToArray();
-      return a.Length == 0 ? new double[] { to - from, to - from, 0 } : new double[] { a[a.Length - 1], a[(int)((a.Length - 1) * 0.95)], a.Length }; }
+      return a.Length == 0 ? new double[] { to - from, to - from, 0, from } : new double[] { a[a.Length - 1], a[(int)((a.Length - 1) * 0.95)], a.Length, Log.Where(x => x[0] + x[1] >= from && x[0] <= to).OrderByDescending(x => x[1]).First()[0] }; }
   }
   // the moment the first frame after now has been drawn
   public static double[] FirstFrame(Dispatcher d) { var r = new double[] { Now, -1 }; d.BeginInvoke(DispatcherPriority.Loaded, (Action)(() => { r[1] = Now - r[0]; })); return r; }
-  static double last;
-  public static void Frame(object s, EventArgs e) { var n = Now; if (last > 0) Frames.Add(n - last); last = n; }
-  public static void FramesOn() { Frames.Clear(); last = 0; CompositionTarget.Rendering += Frame; }
+  static double last; static TimeSpan lastPic; static readonly List<double> Pics = new List<double>();
+  public static void Frame(object s, EventArgs e) { var pic = ((RenderingEventArgs)e).RenderingTime; if (pic == lastPic) return; if (lastPic != TimeSpan.Zero) Pics.Add((pic - lastPic).TotalMilliseconds); lastPic = pic; var n = Now; if (last > 0) Frames.Add(n - last); last = n; }
+  public static void FramesOn() { Frames.Clear(); Pics.Clear(); lastPic = TimeSpan.Zero; last = 0; CompositionTarget.Rendering += Frame; }
   [System.Runtime.InteropServices.DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint ms);
+  public static double[] Pictures() { var a = Pics.OrderBy(x => x).ToArray(); return a.Length == 0 ? new double[] { 0, 0 } : new double[] { a[a.Length / 2], a[(int)((a.Length - 1) * 0.95)] }; }
   public static double[] FramesOff() { CompositionTarget.Rendering -= Frame; var a = Frames.OrderBy(x => x).ToArray(); return a.Length == 0 ? new double[] { 0, 0, 0 } : new double[] { a[a.Length / 2], a[(int)((a.Length - 1) * 0.95)], a.Length }; }
 }
 '@
@@ -64,9 +65,11 @@ $script:Idle = { -not $script:Busy -and -not $script:MapPs -and -not $script:Sca
 $steps = New-Object System.Collections.Generic.Queue[object]
 $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name; Do = $Do; Until = $Until; Max = $Max }) }
 & $add 'startup' { } { (([Diagnostics.Stopwatch]::GetTimestamp() - $script:LoadedAt) / [Diagnostics.Stopwatch]::Frequency) -gt 6 -and ($script:MapPs -or $script:MapData) }
-& $add 'first_scan' { & $script:Shot $window 'main-scanning' } { -not $script:MapPs -and -not $script:MapDrawQ } 90000
+& $add 'shot_1' { & $script:Shot $window 'main-scanning' } { $true }
+& $add 'first_scan' { } { -not $script:MapPs -and -not $script:MapDrawQ } 90000
 & $add 'test_button' { $script:FF = [Heart]::FirstFrame($window.Dispatcher); & $script:Press (Find 'BtnTest') } { & $script:Idle }
-& $add 'find_ssh_hosts' { & $script:Shot $window 'main-log'; (Find 'PairBox').Text = ''; & $script:Press (Find 'BtnPair') } { & $script:Idle }
+& $add 'shot_2' { & $script:Shot $window 'main-log' } { $true }
+& $add 'find_ssh_hosts' { (Find 'PairBox').Text = ''; & $script:Press (Find 'BtnPair') } { & $script:Idle }
 & $add 'map_draw' {
     Show-MainTab 'map'
     $script:MapAuto.Stop()
@@ -75,11 +78,12 @@ $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name;
     $script:MapView = 'link'; Update-MapModel
 } { -not $script:MapDrawQ -and -not $script:MapPs }
 & $add 'map_settle' { } { [Heart]::Now - $script:T0 -gt 3500 }
-& $add 'map_view_group' { & $script:Shot $window 'main-map'; & $script:Press (Find-Map 'BtnMapGroup') } { -not $script:MapDrawQ }
+& $add 'shot_3' { & $script:Shot $window 'main-map' } { $true }
+& $add 'map_view_group' { & $script:Press (Find-Map 'BtnMapGroup') } { -not $script:MapDrawQ }
 & $add 'map_view_link' { & $script:Press (Find-Map 'BtnMapLink') } { -not $script:MapDrawQ }
 & $add 'map_select' { Select-MapNode '02-00-00-00-00-03' } { -not $script:MapDrawQ -and -not ($script:MapSideQ -and $script:MapSideQ.Count) -and ([Heart]::Now - $script:T0) -gt 600 }
+& $add 'shot_4' { & $script:Shot $window 'main-side' } { $true }
 & $add 'map_resize' {
-    & $script:Shot $window 'main-side'
     $script:RN = 0
     $script:RT = New-Object Windows.Threading.DispatcherTimer; $script:RT.Interval = [TimeSpan]::FromMilliseconds(16)
     $script:RT.Add_Tick({ $script:RN++; $window.Width = 1280 - 8 * [Math]::Min($script:RN, 40 - $script:RN); if ($script:RN -ge 40) { $script:RT.Stop() } }); $script:RT.Start()
@@ -89,16 +93,18 @@ $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name;
     $R['idle_cpu_pct_of_core'] = [Math]::Round(100 * ((Get-Process -Id $PID).TotalProcessorTime.TotalMilliseconds - $script:Cpu0) / ([Heart]::Now - $script:C0), 1)
  [Heart]::FramesOn() } { ([Heart]::Now - $script:T0) -gt 5000 }
 & $add 'open_scan_window' {
-    $fr = [Heart]::FramesOff(); $R['frame_p95_ms'] = [Math]::Round($fr[1], 1); $R['frame_p50_ms'] = [Math]::Round($fr[0], 1); $R['frame_count'] = $fr[2]
+    $fr = [Heart]::FramesOff(); $R['frame_p95_ms'] = [Math]::Round($fr[1], 1); $R['frame_p50_ms'] = [Math]::Round($fr[0], 1); $pc = [Heart]::Pictures(); $R['picture_p50_ms'] = [Math]::Round($pc[0], 1); $R['picture_p95_ms'] = [Math]::Round($pc[1], 1); $R['frame_count'] = $fr[2]
     & $script:Press (Find 'BtnLanScan')
 } { $script:ScanWin -and $script:ScanWin.IsLoaded -and $script:ScanWin.Content.ActualWidth -gt 0 }
 & $add 'scan_window_idle' { } { & $script:Idle } 90000
 & $add 'scan_window_rows' { (Find-Scan 'HostGrid').ItemsSource = $script:FakeRows } { ([Heart]::Now - $script:T0) -gt 500 }
-& $add 'open_ssh_dead' { & $script:Shot $script:ScanWin 'scan'; (Find-Scan 'HostGrid').ItemsSource = @($script:DeadRow); (Find-Scan 'HostGrid').SelectedIndex = 0; & $script:Press (Find-Scan 'BtnSsh') } { & $script:Idle }
+& $add 'shot_5' { & $script:Shot $script:ScanWin 'scan' } { $true }
+& $add 'open_ssh_dead' { (Find-Scan 'HostGrid').ItemsSource = @($script:DeadRow); (Find-Scan 'HostGrid').SelectedIndex = 0; & $script:Press (Find-Scan 'BtnSsh') } { & $script:Idle }
 & $add 'diagnose_dead' { & $script:Press (Find-Scan 'BtnDiagnose') } { & $script:Idle }
 & $add 'run_command_dead' { (Find-Scan 'CmdBox').Text = 'hostname'; & $script:Press (Find-Scan 'BtnRun') } { & $script:Idle }
 & $add 'invite_start' { & $script:Press (Find-Scan 'BtnInvite') } { $script:Invite -and (& $script:Idle) } 30000
-& $add 'invite_stop' { & $script:Shot $script:ScanWin 'scan-invite'; & $script:Press (Find-Scan 'BtnStopInvite') } { -not $script:Invite -and -not $script:InviteClosing -and (& $script:Idle) }
+& $add 'shot_6' { & $script:Shot $script:ScanWin 'scan-invite' } { $true }
+& $add 'invite_stop' { & $script:Press (Find-Scan 'BtnStopInvite') } { -not $script:Invite -and -not $script:InviteClosing -and (& $script:Idle) }
 # does the title button fill the screen and give the old size back? (the version before had no such button)
 & $add 'maximize' { if (Find 'Maximize') { $script:W0 = $window.ActualWidth; & $script:Press (Find 'Maximize') } } { ([Heart]::Now - $script:T0) -gt 900 }
 & $add 'restore' {
@@ -159,7 +165,9 @@ $script:Drive.Add_Tick({
         $late = $now - $script:T0 -gt $script:Cur.Max
         if (-not $script:DoneAt) { if ($late -or (& $script:Cur.Until)) { $script:DoneAt = $now }; return }
         if ($now - $script:DoneAt -lt 250) { return }
+        if ($script:Cur.Name -like 'shot_*') { $script:Cur = $null; return }
         $s = [Heart]::Stats($script:T0, $now)
+        if ($s[0] -gt 100) { Write-Host "  $($script:Cur.Name): held for $([int]$s[0]) ms, $([int]($s[3] - $script:LoadedH)) ms after the window loaded" }
         $R["$($script:Cur.Name)_block_ms"] = [int]$s[0]
         $R["$($script:Cur.Name)_p95_ms"] = [Math]::Round($s[1], 1)
         $R["$($script:Cur.Name)_total_ms"] = [int]($script:DoneAt - $script:T0)
@@ -170,11 +178,14 @@ $script:Drive.Add_Tick({
 # Windows wakes a sleeping thread every 15.6 ms unless a program asks for finer steps, and with no screen to follow that is all a
 # frame can wait for: ask for 1 ms, for the empty window and for both versions of the app alike
 [void][Heart]::timeBeginPeriod(1)
-# the best this machine can do: the same frame count on a window with nothing in it, before the app starts
-$ew = New-Object Windows.Window; $ew.Width = 300; $ew.Height = 200; $ew.ShowInTaskbar = $false; $ew.Show()
+# the best this machine can do: the same frame count on a small window with one moving dot in it, before the app starts
+$ew = New-Object Windows.Window; $ew.Width = 300; $ew.Height = 200; $ew.ShowInTaskbar = $false
+$ed = New-Object Windows.Shapes.Ellipse; $ed.Width = 9; $ed.Height = 9; $ed.Fill = [Windows.Media.Brushes]::Green; $ed.RenderTransform = New-Object Windows.Media.TranslateTransform; $ew.Content = $ed; $ew.Show()
+$ea = New-Object Windows.Media.Animation.DoubleAnimation 0, 90, ([TimeSpan]::FromSeconds(2)); $ea.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
+$ed.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $ea)
 $pump = New-Object Windows.Threading.DispatcherFrame
 $et = New-Object Windows.Threading.DispatcherTimer; $et.Interval = [TimeSpan]::FromSeconds(3)
-$et.Add_Tick({ $et.Stop(); $fr = [Heart]::FramesOff(); $R['frame_empty_p50_ms'] = [Math]::Round($fr[0], 1); $R['frame_empty_p95_ms'] = [Math]::Round($fr[1], 1); $pump.Continue = $false })
+$et.Add_Tick({ $et.Stop(); $fr = [Heart]::FramesOff(); $R['frame_empty_p50_ms'] = [Math]::Round($fr[0], 1); $R['frame_empty_p95_ms'] = [Math]::Round($fr[1], 1); $pc = [Heart]::Pictures(); $R['picture_empty_p50_ms'] = [Math]::Round($pc[0], 1); $R['picture_empty_p95_ms'] = [Math]::Round($pc[1], 1); $pump.Continue = $false })
 $et.Start(); [Heart]::FramesOn(); [Windows.Threading.Dispatcher]::PushFrame($pump); $ew.Close()
 $script:Drive.Start()
 . (Join-Path $AppRoot 'scripts\app.ps1')

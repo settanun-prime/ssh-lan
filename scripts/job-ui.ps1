@@ -6,6 +6,7 @@ $script:UiIdle = New-Object 'System.Collections.Generic.Stack[object]'
 $script:UiDone = New-Object 'System.Collections.Generic.Queue[object]'
 $script:UiAsks = New-Object 'System.Collections.Generic.Queue[object]'
 $script:UiPump = $null
+$script:UiWarming = New-Object 'System.Collections.Generic.Queue[object]'   # workers still loading, that nobody has asked for yet
 
 # runs in the worker. The work arrives as text: a script block keeps belonging to the thread that made it.
 # The values in With are set after the app's files are loaded, because ssh-lan.ps1 has parameters of its own (Range, Target,
@@ -41,7 +42,7 @@ $global:UiJob = $Job
 '@
 
 # load the app's functions into $Count workers ahead of the first click
-function Initialize-UiWorkers([int]$Count = 1) { for ($i = 0; $i -lt $Count; $i++) { [void](Start-UiWork $null) } }
+function Initialize-UiWorkers([int]$Count = 1) { for ($i = 0; $i -lt $Count; $i++) { $script:UiWarming.Enqueue((Start-UiWork $null)) } }
 
 # $Work runs in a worker with the variables in $With; $Then gets the finished job on the window's thread:
 # .Result = what the work returned, .Out = what it put in $Out, .Error = why it failed ('' when it did not), .With
@@ -49,7 +50,12 @@ function Initialize-UiWorkers([int]$Count = 1) { for ($i = 0; $i -lt $Count; $i+
 function Start-UiWork([scriptblock]$Work, [hashtable]$With = @{}, [scriptblock]$Then = $null, [scriptblock]$On = $null, [switch]$Log) {
     $job = @{
         Text = "$Work"; With = $With; Then = $Then; On = $On; Log = [bool]$Log; Out = [hashtable]::Synchronized(@{})
-        Q = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'; Result = @(); Error = ''; Ps = $null; Handle = $null; Started = [datetime]::Now
+        Q = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'; Result = @(); Error = ''; Ps = $null; Handle = $null; Next = $null; Started = [datetime]::Now
+    }
+    # a worker that is still loading takes the job as the next thing it does: sooner than a new one could
+    if ($Work -and -not $script:UiIdle.Count -and $script:UiWarming.Count) {
+        $w = $script:UiWarming.Dequeue()
+        if (-not $w.Handle.IsCompleted) { $w.Next = $job; return $job }
     }
     $rs = $null
     while ($script:UiIdle.Count) { $rs = $script:UiIdle.Pop(); if ("$($rs.RunspaceStateInfo.State)" -eq 'Opened') { break }; $rs = $null }
@@ -58,9 +64,14 @@ function Start-UiWork([scriptblock]$Work, [hashtable]$With = @{}, [scriptblock]$
         $rs.ApartmentState = 'STA'; $rs.ThreadOptions = 'ReuseThread'
         $rs.Open()
     }
+    Invoke-UiJob $job $rs
+    return $job
+}
+
+function Invoke-UiJob($job, $rs) {
     $job.Ps = [powershell]::Create()
     $job.Ps.Runspace = $rs
-    [void]$job.Ps.AddScript($script:UiWorker).AddArgument($(if ($Work) { $job } else { $null })).AddArgument($root)
+    [void]$job.Ps.AddScript($script:UiWorker).AddArgument($(if ($job.Text) { $job } else { $null })).AddArgument($root)
     $job.Handle = $job.Ps.BeginInvoke()
     $script:UiJobs.Add($job)
     if (-not $script:UiPump) {
@@ -70,7 +81,6 @@ function Start-UiWork([scriptblock]$Work, [hashtable]$With = @{}, [scriptblock]$
     }
     # ticks only while something is running: an idle app does nothing
     if (-not $script:UiPump.IsEnabled) { $script:UiPump.Start() }
-    return $job
 }
 
 # take what the workers sent, a few milliseconds' worth at a time so a chatty job cannot hold the window up
@@ -107,6 +117,7 @@ function Complete-UiJob {
     }
     $rs = $j.Ps.Runspace
     try { $j.Ps.Dispose() } catch { }
+    if ($j.Next -and "$($rs.RunspaceStateInfo.State)" -eq 'Opened') { Invoke-UiJob $j.Next $rs; return }
     if ($script:UiIdle.Count -lt 4 -and "$($rs.RunspaceStateInfo.State)" -eq 'Opened') { $script:UiIdle.Push($rs) } else { try { $rs.CloseAsync() } catch { } }
     if ($script:UiClosed) { return }
     if ($j.Log -and $j.Error) { Add-Log "[!] $($j.Error)" }

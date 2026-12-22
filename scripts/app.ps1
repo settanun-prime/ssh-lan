@@ -27,6 +27,8 @@ $reader = [Xml.XmlReader]::Create([IO.StringReader]::new($markup))
 try { $window = [Windows.Markup.XamlReader]::Load($reader) } finally { $reader.Dispose() }
 function Find([string]$Name) { $window.FindName($Name) }
 . (Join-Path $PSScriptRoot 'job-ui.ps1')
+# two workers start loading the app's functions now, while the window is still being built: opening them later would hold it up
+Initialize-UiWorkers 2
 
 $logoPath = Join-Path $root 'assets\ssh-lan-logo.png'
 $icoPath = Join-Path $root 'assets\ssh-lan.ico'
@@ -55,7 +57,12 @@ if (Test-Path -LiteralPath $icoPath) {
     $window.Icon = (Find 'Logo').Source
 }
 
-function New-Brush([string]$Hex) { (New-Object System.Windows.Media.BrushConverter).ConvertFromString($Hex) }
+$script:Brushes = @{}
+function New-Brush([string]$Hex) {
+    $b = $script:Brushes[$Hex]
+    if (-not $b) { $b = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($Hex); $b.Freeze(); $script:Brushes[$Hex] = $b }
+    return $b
+}
 
 # the right panel: 'map' (the network map, shown first) or 'log' (what each button did)
 function Show-MainTab([string]$Tab) {

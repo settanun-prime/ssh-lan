@@ -14,14 +14,27 @@ $script:MapGlyph = @{
 $script:MapColor = @{ red = '#F87171'; amber = '#F5C451'; green = '#4ADE80'; gray = '#8F9BB3' }
 
 function Find-Map([string]$Name) { $script:MapWin.FindName($Name) }
-function New-MapBrush([string]$Hex) { (New-Object Windows.Media.BrushConverter).ConvertFromString($Hex) }
+# a map of 30 machines asks for some 400 brushes in a dozen colours: each colour is made once and frozen, which also lets the
+# drawing thread use it without asking. A brush that will be changed afterwards needs one of its own (-Own)
+$script:MapBrushes = @{}
+function New-MapBrush([string]$Hex, [switch]$Own) {
+    $b = $script:MapBrushes[$Hex]
+    if ($b -and -not $Own) { return $b }
+    $b = [Windows.Media.SolidColorBrush]::new([Windows.Media.ColorConverter]::ConvertFromString($Hex))
+    if (-not $Own) { $b.Freeze(); $script:MapBrushes[$Hex] = $b }
+    return $b
+}
 function Test-MapMotion { [bool][Windows.SystemParameters]::ClientAreaAnimation }
 
-function New-MapEase { $e = New-Object Windows.Media.Animation.ExponentialEase; $e.EasingMode = 'EaseOut'; $e.Exponent = 6; $e }
+$script:MapEase = $null
+function New-MapEase {
+    if (-not $script:MapEase) { $e = [Windows.Media.Animation.ExponentialEase]::new(); $e.EasingMode = 'EaseOut'; $e.Exponent = 6; $e.Freeze(); $script:MapEase = $e }
+    $script:MapEase
+}
 
 # one property animation; $Begin in ms
 function Start-MapAnim($Target, $Property, $From, $To, [int]$Ms, [int]$Begin = 0, [switch]$Forever, [switch]$Reverse, [switch]$Linear) {
-    $a = New-Object Windows.Media.Animation.DoubleAnimation
+    $a = [Windows.Media.Animation.DoubleAnimation]::new()
     if ($null -ne $From) { $a.From = $From }
     $a.To = $To
     $a.Duration = [TimeSpan]::FromMilliseconds($Ms)
@@ -35,10 +48,10 @@ function Start-MapAnim($Target, $Property, $From, $To, [int]$Ms, [int]$Begin = 0
 }
 
 function New-MapText([string]$Text, [double]$Size = 12, [string]$Color = '#F4F7FB', [switch]$Bold, [switch]$Glyph) {
-    $t = New-Object Windows.Controls.TextBlock
+    $t = [Windows.Controls.TextBlock]::new()
     $t.Text = $Text; $t.FontSize = $Size; $t.Foreground = New-MapBrush $Color
     if ($Bold) { $t.FontWeight = 'SemiBold' }
-    if ($Glyph) { $t.FontFamily = 'Segoe MDL2 Assets' }
+    if ($Glyph) { if (-not $script:MapGlyphFont) { $script:MapGlyphFont = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets') }; $t.FontFamily = $script:MapGlyphFont }
     $t.TextTrimming = 'CharacterEllipsis'
     return $t
 }
@@ -65,11 +78,11 @@ function Add-MapEdge($E, [int]$Begin, [bool]$Intro) {
     if ($E.Ssh) { $color = '#4ADE80'; $dash = $null; $opacity = 1 }
     $motion = Test-MapMotion
     if ($E.Style -in 'tailscale', 'ssh') {
-        $l = New-Object Windows.Shapes.Polyline
-        foreach ($pt in $E.Points) { [void]$l.Points.Add((New-Object Windows.Point $pt[0], $pt[1])) }
+        $l = [Windows.Shapes.Polyline]::new()
+        foreach ($pt in $E.Points) { [void]$l.Points.Add([Windows.Point]::new($pt[0], $pt[1])) }
         if ($Intro -and $motion) { Start-MapAnim $l ([Windows.UIElement]::OpacityProperty) 0 $opacity 500 $Begin } else { $l.Opacity = $opacity }
     } else {
-        $l = New-Object Windows.Shapes.Line
+        $l = [Windows.Shapes.Line]::new()
         $l.X1 = $E.X1; $l.Y1 = $E.Y1; $l.X2 = $E.X2; $l.Y2 = $E.Y2; $l.Opacity = $opacity
         # found: the cable draws out toward the device (500 ms, expo-out)
         if ($Intro -and $motion) {
@@ -85,7 +98,7 @@ function Add-MapEdge($E, [int]$Begin, [bool]$Intro) {
     if ($E.Style -eq 'ssh') {
         $ends = @(); if ($E.Dir -in 'out', 'both') { $ends += , $E.Points[-1] }; if ($E.Dir -in 'in', 'both') { $ends += , $E.Points[0] }
         foreach ($pt in $ends) {
-            $tri = New-Object Windows.Shapes.Polygon
+            $tri = [Windows.Shapes.Polygon]::new()
             foreach ($q in @(@(0, 0), @(-5, 8), @(5, 8))) { [void]$tri.Points.Add((New-Object Windows.Point ($pt[0] + $q[0]), ($pt[1] + $q[1]))) }
             $tri.Fill = New-MapBrush $color; $tri.Opacity = $opacity
             Add-MapChild $tri 0 0 1
@@ -104,7 +117,7 @@ function Add-MapEdge($E, [int]$Begin, [bool]$Intro) {
 function New-MapFlowPath($Points, [bool]$Forward) {
     $pts = if ($Forward) { @($Points) } else { $r = @($Points); [array]::Reverse($r); @($r) }
     if (@($pts).Count -lt 2) { return $null }
-    $fig = New-Object Windows.Media.PathFigure
+    $fig = [Windows.Media.PathFigure]::new()
     $fig.StartPoint = New-Object Windows.Point ([double]$pts[0][0]), ([double]$pts[0][1])
     $len = 0.0
     for ($i = 1; $i -lt $pts.Count; $i++) {
@@ -113,7 +126,7 @@ function New-MapFlowPath($Points, [bool]$Forward) {
         $len += [Math]::Abs($x - [double]$pts[$i - 1][0]) + [Math]::Abs($y - [double]$pts[$i - 1][1])
     }
     if ($len -lt 1) { return $null }
-    $geo = New-Object Windows.Media.PathGeometry
+    $geo = [Windows.Media.PathGeometry]::new()
     [void]$geo.Figures.Add($fig)
     return @{ Geo = $geo; Len = $len }
 }
@@ -160,14 +173,14 @@ function Set-MapEdgeFlow([string]$FlowKey, $State) {
         $path = New-MapFlowPath $f.Edge.Points $run.Fwd
         if (-not $path) { continue }
         for ($k = 0; $k -lt $run.Spec.Dots; $k++) {
-            $dot = New-Object Windows.Shapes.Ellipse
+            $dot = [Windows.Shapes.Ellipse]::new()
             $dot.Width = 9; $dot.Height = 9; $dot.Fill = New-MapBrush $fill
             $dot.Stroke = New-MapBrush '#0B1220'; $dot.StrokeThickness = 1; $dot.IsHitTestVisible = $false
-            $tt = New-Object Windows.Media.TranslateTransform
+            $tt = [Windows.Media.TranslateTransform]::new()
             $dot.RenderTransform = $tt
             Add-MapChild $dot -4.5 -4.5 4
             foreach ($axis in 'X', 'Y') {
-                $a = New-Object Windows.Media.Animation.DoubleAnimationUsingPath
+                $a = [Windows.Media.Animation.DoubleAnimationUsingPath]::new()
                 $a.PathGeometry = $path.Geo; $a.Source = $axis
                 $a.Duration = [TimeSpan]::FromMilliseconds($run.Spec.Ms)
                 # dot k starts k/n of the trip in, now: a positive delay would leave it resting at the canvas corner until its turn
@@ -185,7 +198,7 @@ function Set-MapEdgeFlow([string]$FlowKey, $State) {
 # the shared cabling under the router: spine and one bus per row
 function Add-MapTrunk([object[]]$Segments, [bool]$Intro) {
     foreach ($seg in $Segments) {
-        $l = New-Object Windows.Shapes.Line
+        $l = [Windows.Shapes.Line]::new()
         $l.X1 = $seg[0][0]; $l.Y1 = $seg[0][1]; $l.X2 = $seg[1][0]; $l.Y2 = $seg[1][1]
         $l.Stroke = New-MapBrush '#3A4560'; $l.StrokeThickness = 2
         Add-MapChild $l 0 0 0
@@ -197,20 +210,20 @@ function Add-MapTrunk([object[]]$Segments, [bool]$Intro) {
 function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
     $small = [bool]$Place.Small
     $tile = [bool]$Place.Tile
-    $b = New-Object Windows.Controls.Border
+    $b = [Windows.Controls.Border]::new()
     $b.Width = $Place.W; $b.Height = $Place.H; $b.CornerRadius = $(if ($small) { 8 } else { 12 })
     $b.Background = New-MapBrush $(if ($Node.IsSelf) { '#1C2540' } else { '#151C2C' })
     $b.BorderThickness = 1
     $b.BorderBrush = New-MapBrush $(if ($script:MapSelected -eq $Node.Key) { '#F5C451' } elseif ($Node.Color -eq 'red') { '#7F2D33' } else { '#2A3348' })
     $b.Cursor = 'Hand'; $b.Tag = $Node.Key
-    $grid = New-Object Windows.Controls.Grid
+    $grid = [Windows.Controls.Grid]::new()
     if ($small) {
         # glyph, then "name  os · age" trimmed to the room left; the state dot sits at the right edge
-        $row = New-Object Windows.Controls.DockPanel; $row.Margin = '8,0,24,0'; $row.VerticalAlignment = 'Center'; $row.LastChildFill = $true
+        $row = [Windows.Controls.DockPanel]::new(); $row.Margin = '8,0,24,0'; $row.VerticalAlignment = 'Center'; $row.LastChildFill = $true
         $g = New-MapText ([string]$script:MapGlyph[$Node.Kind]) 14 '#C4B5FD' -Glyph; $g.Margin = '0,0,8,0'; $g.VerticalAlignment = 'Center'
         [Windows.Controls.DockPanel]::SetDock($g, 'Left'); [void]$row.Children.Add($g)
         $age = if ($Node.Online) { 'ออนไลน์' } elseif ($Node.TsSeen) { Format-MapAge $Node.TsSeen } else { 'ออฟไลน์' }
-        $t = New-Object Windows.Controls.TextBlock
+        $t = [Windows.Controls.TextBlock]::new()
         $t.TextTrimming = 'CharacterEllipsis'; $t.VerticalAlignment = 'Center'
         $r1 = New-Object Windows.Documents.Run "$($Node.Label)"; $r1.FontSize = 12; $r1.Foreground = New-MapBrush '#F4F7FB'
         $r2 = New-Object Windows.Documents.Run "  $($Node.Os) · $age"; $r2.FontSize = 11; $r2.Foreground = New-MapBrush $(if ($Node.Online) { '#86EFAC' } else { '#8F9BB3' })
@@ -219,7 +232,7 @@ function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
         [void]$row.Children.Add($t)
         [void]$grid.Children.Add($row)
     } else {
-        $st = New-Object Windows.Controls.StackPanel; $st.VerticalAlignment = 'Center'; $st.Margin = '6,0,6,0'
+        $st = [Windows.Controls.StackPanel]::new(); $st.VerticalAlignment = 'Center'; $st.Margin = '6,0,6,0'
         $g = New-MapText ([string]$script:MapGlyph[$Node.Kind]) $(if ($tile) { 20 } else { 28 }) $(if ($Node.IsRouter) { '#F5C451' } elseif ($Node.Kind -eq 'unknown') { '#6B7487' } else { '#DCE3F0' }) -Glyph
         $g.HorizontalAlignment = 'Center'; $g.Margin = $(if ($tile) { '0,0,0,2' } else { '0,0,0,4' })
         $n = New-MapText "$($Node.Label)" $(if ($tile) { 11 } else { 13 }) -Bold:(-not $tile); $n.HorizontalAlignment = 'Center'; $n.MaxWidth = $Place.W - 10
@@ -232,7 +245,7 @@ function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
         [void]$grid.Children.Add($st)
     }
     # audit result in the corner
-    $dot = New-Object Windows.Shapes.Ellipse
+    $dot = [Windows.Shapes.Ellipse]::new()
     $dot.Width = 10; $dot.Height = 10; $dot.Fill = New-MapBrush $script:MapColor[[string]$Node.Color]
     $dot.HorizontalAlignment = 'Right'; $dot.VerticalAlignment = 'Top'; $dot.Margin = '0,6,6,0'
     # in the Tailscale list the dot is the node's state in the tailnet (it was never audited from here)
@@ -240,7 +253,7 @@ function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
     if ($small) { $dot.VerticalAlignment = 'Center'; $dot.Margin = '0,0,8,0' }
     [void]$grid.Children.Add($dot)
     # online: a slow pulse; offline: faded
-    $live = New-Object Windows.Shapes.Ellipse
+    $live = [Windows.Shapes.Ellipse]::new()
     $live.Width = 7; $live.Height = 7; $live.HorizontalAlignment = 'Left'; $live.VerticalAlignment = 'Top'; $live.Margin = '7,7,0,0'
     $live.Fill = New-MapBrush $(if ($Node.Online) { '#4ADE80' } else { '#4B5568' })
     if (-not $small) { [void]$grid.Children.Add($live) }
@@ -265,12 +278,12 @@ function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
         }
     }
     if ($soon) {
-        $badge = New-Object Windows.Controls.StackPanel
+        $badge = [Windows.Controls.StackPanel]::new()
         $badge.Orientation = 'Horizontal'
         $badge.HorizontalAlignment = 'Left'
         $badge.VerticalAlignment = 'Bottom'
         $badge.Margin = '6,0,28,4'
-        $pulse = New-Object Windows.Shapes.Ellipse
+        $pulse = [Windows.Shapes.Ellipse]::new()
         $pulse.Width = 6; $pulse.Height = 6; $pulse.Fill = New-MapBrush '#F5C451'; $pulse.Margin = '0,0,4,0'; $pulse.VerticalAlignment = 'Center'
         $tb = New-MapText ("เปิด $($soon.Port) · " + (Format-MapTempLeft $soon.Expires)) 9 '#F5C451'
         $tb.VerticalAlignment = 'Center'
@@ -287,7 +300,7 @@ function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
     }
     $b.Child = $grid
     if (-not $Node.Online) { $b.Opacity = 0.5 }
-    $tr = New-Object Windows.Media.TranslateTransform
+    $tr = [Windows.Media.TranslateTransform]::new()
     $b.RenderTransform = $tr
     $old = $script:MapPos[$Node.Key]
     $startX = $Place.X; $startY = $Place.Y
@@ -324,7 +337,7 @@ function Get-MapNode([string]$Key) { @(@($script:MapModel.Nodes) + @($script:Map
 function Start-MapHover($El) {
     Stop-MapHover
     $script:MapHoverEl = $El
-    $script:MapHoverTimer = New-Object Windows.Threading.DispatcherTimer
+    $script:MapHoverTimer = [Windows.Threading.DispatcherTimer]::new()
     $script:MapHoverTimer.Interval = [TimeSpan]::FromMilliseconds(300)
     $script:MapHoverTimer.Add_Tick({ $script:MapHoverTimer.Stop(); Show-MapCard $script:MapHoverEl })
     $script:MapHoverTimer.Start()
@@ -348,10 +361,10 @@ function Get-MapSshWay($N) {
 function Show-MapCard($El) {
     $n = Get-MapNode ([string]$El.Tag)
     if (-not $n) { return }
-    $c = New-Object Windows.Controls.Border
+    $c = [Windows.Controls.Border]::new()
     $c.Width = 260; $c.Padding = '12,10'; $c.CornerRadius = 10; $c.Background = New-MapBrush '#1A2133'; $c.BorderBrush = New-MapBrush '#3A4560'; $c.BorderThickness = 1
     $c.IsHitTestVisible = $false
-    $st = New-Object Windows.Controls.StackPanel
+    $st = [Windows.Controls.StackPanel]::new()
     $line = { param($t, $s = 12, $col = '#C5CEDD', [switch]$b) $x = New-MapText $t $s $col -Bold:$b; $x.TextWrapping = 'Wrap'; $x.Margin = '0,0,0,3'; [void]$st.Children.Add($x) }
     & $line $n.Label 14 '#F4F7FB' -b
     & $line "$($script:SshLanKinds[$n.Kind]) · $($n.KindEvidence)" 11 '#8F9BB3'
@@ -376,7 +389,7 @@ function Show-MapCard($El) {
     $sv = Find-Map 'MapScroll'; $z = (Find-Map 'MapScale').ScaleX
     $bottom = if ($sv.ViewportHeight) { ($sv.VerticalOffset + $sv.ViewportHeight) / $z } else { $canvas.Height }
     $cy = [Math]::Max(0, [Math]::Min($y, [Math]::Min($canvas.Height, $bottom) - 250))
-    $tr = New-Object Windows.Media.TranslateTransform
+    $tr = [Windows.Media.TranslateTransform]::new()
     $c.RenderTransform = $tr
     Add-MapChild $c $cx $cy 50
     $script:MapCard = $c
@@ -400,20 +413,20 @@ function Add-SideRows([object[]]$Rows) {
     $body = Find-Map 'SideBody'
     foreach ($r in @($Rows)) {
         if (-not $r) { continue }
-        $g = New-Object Windows.Controls.Grid
+        $g = [Windows.Controls.Grid]::new()
         $g.Margin = '0,0,0,7'
         foreach ($w in 96, 1, 26) {
-            $c = New-Object Windows.Controls.ColumnDefinition
+            $c = [Windows.Controls.ColumnDefinition]::new()
             $c.Width = $(if ($w -eq 1) { New-Object Windows.GridLength 1, 'Star' } else { New-Object Windows.GridLength $w })
             [void]$g.ColumnDefinitions.Add($c)
         }
         $k = New-MapText $r.K 12 '#8F9BB3'
         $k.TextWrapping = 'Wrap'; $k.TextTrimming = 'None'; $k.Margin = '0,1,10,0'
         [void]$g.Children.Add($k)
-        $textRow = New-Object Windows.Controls.StackPanel
+        $textRow = [Windows.Controls.StackPanel]::new()
         $textRow.Orientation = 'Horizontal'
         if ($r.Dot) {
-            $d = New-Object Windows.Shapes.Ellipse
+            $d = [Windows.Shapes.Ellipse]::new()
             $d.Width = 8; $d.Height = 8; $d.Fill = New-MapBrush $r.Dot; $d.Margin = '0,6,8,0'; $d.VerticalAlignment = 'Top'
             [void]$textRow.Children.Add($d)
         }
@@ -430,9 +443,9 @@ function Add-SideRows([object[]]$Rows) {
         }
         $cell = $textRow
         if ($r.Btn -and [string]$r.Btn.Label) {
-            $cell = New-Object Windows.Controls.StackPanel
+            $cell = [Windows.Controls.StackPanel]::new()
             [void]$cell.Children.Add($textRow)
-            $act = New-Object Windows.Controls.Button
+            $act = [Windows.Controls.Button]::new()
             $act.Style = $body.FindResource('MapTool')
             $act.Content = [string]$r.Btn.Label
             $act.IsEnabled = [bool]$r.Btn.Enabled
@@ -456,7 +469,7 @@ function Add-SideRows([object[]]$Rows) {
         [Windows.Controls.Grid]::SetColumn($cell, 1)
         [void]$g.Children.Add($cell)
         if ($r.Copy) {
-            $btn = New-Object Windows.Controls.Button
+            $btn = [Windows.Controls.Button]::new()
             $btn.Style = $body.FindResource('MapIcon')
             $btn.Content = [string][char]0xE8C8; $btn.Tag = [string]$r.Copy; $btn.ToolTip = "คัดลอก $($r.Copy)"; $btn.VerticalAlignment = 'Top'
             $btn.Add_Click({ param($s) [Windows.Clipboard]::SetText([string]$s.Tag); Add-Log "คัดลอก $($s.Tag) แล้ว" })
@@ -469,7 +482,7 @@ function Add-SideRows([object[]]$Rows) {
 
 # a small rounded label in the record header
 function Add-SideChip([string]$Text, [string]$Fg = '#C5CEDD', [string]$Bg = '#1C2539') {
-    $c = New-Object Windows.Controls.Border
+    $c = [Windows.Controls.Border]::new()
     $c.CornerRadius = 9; $c.Padding = '8,2,8,3'; $c.Margin = '0,0,6,4'; $c.Background = New-MapBrush $Bg
     $c.Child = New-MapText $Text 11 $Fg
     [void](Find-Map 'SideChips').Children.Add($c)
@@ -558,7 +571,7 @@ function Format-MapChangeLine($Change) {
 }
 
 function Add-MapComboItem($Box, [string]$Text, $Tag) {
-    $it = New-Object Windows.Controls.ComboBoxItem
+    $it = [Windows.Controls.ComboBoxItem]::new()
     $it.Content = $Text; $it.Tag = $Tag
     [void]$Box.Items.Add($it)
 }
@@ -567,24 +580,24 @@ function Add-MapTempOpenPicker($Node) {
     $key = [string]$Node.Key
     $os = [string]$Node.Os
     if (-not $os -and $Node.IsSelf) { $os = 'Windows' }
-    $wrap = New-Object Windows.Controls.StackPanel
+    $wrap = [Windows.Controls.StackPanel]::new()
     $wrap.Margin = '0,2,0,8'
     $cap = New-MapText 'เปิดจากนอกบ้าน' 12 '#8F9BB3'
     $cap.Margin = '0,0,0,6'
     [void]$wrap.Children.Add($cap)
-    $row = New-Object Windows.Controls.StackPanel
+    $row = [Windows.Controls.StackPanel]::new()
     $row.Orientation = 'Horizontal'
-    $what = New-Object Windows.Controls.ComboBox
+    $what = [Windows.Controls.ComboBox]::new()
     $what.Width = 148; $what.Height = 32; $what.Margin = '0,0,8,0'; $what.VerticalContentAlignment = 'Center'
     Add-MapComboItem $what 'SSH' 'ssh'
     if ($os -match 'Windows') { Add-MapComboItem $what 'Remote Desktop' 'rdp' }
     Add-MapComboItem $what 'พอร์ตอื่น…' 'port'
     $what.SelectedIndex = 0
-    $hours = New-Object Windows.Controls.ComboBox
+    $hours = [Windows.Controls.ComboBox]::new()
     $hours.Width = 84; $hours.Height = 32; $hours.Margin = '0,0,8,0'; $hours.VerticalContentAlignment = 'Center'
     foreach ($h in 1, 2, 4, 8) { Add-MapComboItem $hours "$h ชม." $h }
     $hours.SelectedIndex = 0
-    $btn = New-Object Windows.Controls.Button
+    $btn = [Windows.Controls.Button]::new()
     $btn.Style = (Find-Map 'SideBody').FindResource('MapTool')
     $btn.Content = 'เปิด'; $btn.Height = 32; $btn.Padding = '12,0,12,0'
     $btn.Tag = @{ What = $what; Hours = $hours; Key = $key }
@@ -1471,7 +1484,7 @@ function Show-MapLayout {
         Add-MapChild $inet $a.internet.X $a.internet.Y 3
         if (-not $script:MapModel.Router) {
             $hub = New-Object Windows.Controls.Border
-            $hub.Width = $a.router.W; $hub.Height = $a.router.H; $hub.CornerRadius = 12; $hub.BorderBrush = New-MapBrush '#3A4560'; $hub.BorderThickness = 1
+            $hub.Width = $a.router.W; $hub.Height = $a.router.H; $hub.CornerRadius = 12; $hub.BorderBrush = New-MapBrush '#3A4560' -Own; $hub.BorderThickness = 1
             $hub.BorderBrush.Opacity = 0.6; $hub.Background = New-MapBrush '#0E121B'
             $ht = New-MapText 'วง LAN (สแกนไม่พบเราเตอร์)' 11 '#8F9BB3'; $ht.TextWrapping = 'Wrap'; $ht.TextAlignment = 'Center'; $ht.VerticalAlignment = 'Center'; $ht.Margin = '6'
             $hub.Child = $ht
