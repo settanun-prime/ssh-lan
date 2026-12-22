@@ -11,6 +11,9 @@ public static class Heart {
   static readonly List<double[]> Log = new List<double[]>();
   static readonly List<double> Frames = new List<double>();
   public static volatile bool Paused;
+  [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern IntPtr GetCurrentThread();
+  [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool GetThreadTimes(IntPtr h, out long c, out long e, out long k, out long u);
+  public static double Cpu { get { long c, e, k, u; GetThreadTimes(GetCurrentThread(), out c, out e, out k, out u); return (k + u) / 10000.0; } }
   public static double Now { get { return W.Elapsed.TotalMilliseconds; } }
   public static void Start(Dispatcher d) {
     var t = new Thread(() => { var ev = new AutoResetEvent(false);
@@ -101,7 +104,8 @@ if ($Trace) {
     & $add 'x_nopulse' { & $say 'and the bench asleep'
         $still = { param($el) if ($el -is [Windows.UIElement] -and $el.HasAnimatedProperties) { $el.BeginAnimation([Windows.UIElement]::OpacityProperty, $null) }; for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($el); $i++) { & $still ([Windows.Media.VisualTreeHelper]::GetChild($el, $i)) } }
         & $still $window; [Heart]::FramesOn() } $five
-    & $add 'x_nomap' { & $say 'and no pulses'; Show-MainTab 'log'; [Heart]::FramesOn() } $five
+    & $add 'x_busy' { & $say 'and no pulses'; Start-SshLanBusyMotion; [Heart]::FramesOn() } $five
+    & $add 'x_nomap' { & $say 'with the busy bar running'; Stop-SshLanBusyMotion; Show-MainTab 'log'; [Heart]::FramesOn() } $five
     & $add 'x_model' { & $say 'and no map'; [Heart]::Paused = $false; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20)
         $script:TraceJob = Start-UiWork {
             foreach ($i in 1..3) {
@@ -169,11 +173,11 @@ $script:Drive.Add_Tick({
         if (-not $script:LoadedAt) { $script:LoadedAt = [Diagnostics.Stopwatch]::GetTimestamp(); $script:LoadedH = [Heart]::Now; [Heart]::Start($window.Dispatcher)
             if ($Trace) {
                 $script:Orig = @{}
-                foreach ($n in 'Set-MapModel', 'Show-MapLayout', 'Step-MapDraw', 'Complete-UiJob', 'Step-UiJobs', 'Update-MapFlow', 'Start-UiWork', 'Invoke-UiJob', 'Start-UiJobNow', 'Start-MapRefresh', 'Show-Chrome', 'Set-ChromeRole', 'Start-VisibleChrome', 'Add-Log', 'Show-MainTab', 'Start-MapLoadMotion', 'Stop-MapLoadMotion', 'Update-SshLanUpdateButton', 'Get-SshLanTopologyLayout', 'Add-MapFlowSample', 'Set-MapEdgeFlow', 'Select-MapNode', 'Invoke-Logged', 'Start-SubnetChoices', 'Update-MapFlowStates') {
+                foreach ($n in 'Set-MapModel', 'Show-MapLayout', 'Step-MapDraw', 'Complete-UiJob', 'Step-UiJobs', 'Update-MapFlow', 'Start-UiWork', 'Invoke-UiJob', 'Start-UiJobNow', 'Start-MapRefresh', 'Show-Chrome', 'Set-ChromeRole', 'Start-VisibleChrome', 'Add-Log', 'Show-MainTab', 'Start-MapLoadMotion', 'Stop-MapLoadMotion', 'Update-SshLanUpdateButton', 'Get-SshLanTopologyLayout', 'Add-MapFlowSample', 'Set-MapEdgeFlow', 'Select-MapNode', 'Invoke-Logged', 'Start-SubnetChoices', 'Update-MapFlowStates', 'New-MapText', 'Find-Map', 'Get-MapLayoutWidth', 'Stop-MapFlowDots', 'New-MapBrush', 'Add-MapChild', 'Add-MapNode', 'Add-MapEdge', 'Add-MapTrunk', 'Start-MapAnim', 'Test-MapMotion') {
                     $c = Get-Command $n -CommandType Function -ErrorAction SilentlyContinue
                     if (-not $c) { Write-Host "no $n"; continue }
                     $script:Orig[$n] = $c.ScriptBlock
-                    Set-Item "function:script:$n" ([scriptblock]::Create("`$xs = [Heart]::Now; try { & `$script:Orig['$n'] @args } finally { `$xd = [Heart]::Now - `$xs; if (`$xd -gt 20 -or '$n' -in 'Set-MapModel', 'Start-MapRefresh', 'Start-UiJobNow', 'Step-MapDraw') { Write-Host ('  {0,7:0} {1} took {2:0}' -f (`$xs - `$script:LoadedH), '$n', `$xd) } }"))
+                    Set-Item "function:script:$n" ([scriptblock]::Create("`$xs = [Heart]::Now; `$xc = [Heart]::Cpu; try { & `$script:Orig['$n'] @args } finally { `$xd = [Heart]::Now - `$xs; if (`$xd -gt 20 -or '$n' -in 'Set-MapModel', 'Start-MapRefresh', 'Start-UiJobNow', 'Step-MapDraw') { Write-Host ('  {0,7:0} {1} took {2:0} cpu {3:0}' -f (`$xs - `$script:LoadedH), '$n', `$xd, ([Heart]::Cpu - `$xc)) } }"))
                 }
             }
         }

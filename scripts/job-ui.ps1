@@ -6,6 +6,8 @@ $script:UiIdle = New-Object 'System.Collections.Generic.Stack[object]'
 $script:UiDone = New-Object 'System.Collections.Generic.Queue[object]'
 $script:UiAsks = New-Object 'System.Collections.Generic.Queue[object]'
 $script:UiPump = $null
+# made once: PowerShell compiles a script block every time it is turned into a delegate, about a millisecond on the window's thread
+$script:UiCompleteAction = [Action]{ Complete-UiJob }
 $script:UiWarming = New-Object 'System.Collections.Generic.Queue[object]'   # workers still loading, that nobody has asked for yet
 
 # runs in the worker. The work arrives as text: a script block keeps belonging to the thread that made it.
@@ -15,6 +17,8 @@ $script:UiWorker = @'
 param($Job, $Root)
 $ErrorActionPreference = 'Stop'
 if (-not $global:SshLanUiWorker) {
+    # the window comes first: a worker only takes the processor time the window leaves
+    try { [Threading.Thread]::CurrentThread.Priority = 'BelowNormal' } catch { }
     $env:SSH_LAN_UI = '1'
     . (Join-Path $Root 'scripts\ssh-lan-common.ps1')
     . (Join-Path $Root 'scripts\ssh-lan\ssh-lan.ps1')
@@ -97,7 +101,7 @@ function Step-UiJobs {
         $m = $null
         if (-not $j.Handle) {
             $st = "$($j.Rs.RunspaceStateInfo.State)"
-            if ($st -in 'Opened', 'Broken', 'Closed') { try { Start-UiJobNow $j } catch { $j.Error = $_.Exception.Message; $script:UiJobs.RemoveAt($i); $script:UiDone.Enqueue($j); [void]$window.Dispatcher.BeginInvoke([Action]{ Complete-UiJob }) } }
+            if ($st -in 'Opened', 'Broken', 'Closed') { try { Start-UiJobNow $j } catch { $j.Error = $_.Exception.Message; $script:UiJobs.RemoveAt($i); $script:UiDone.Enqueue($j); [void]$window.Dispatcher.BeginInvoke($script:UiCompleteAction) } }
             continue
         }
         while ($clock.ElapsedMilliseconds -lt 15 -and $j.Q.TryDequeue([ref]$m)) {
@@ -113,7 +117,7 @@ function Step-UiJobs {
         if (-not $j.Q.IsEmpty -or -not $j.Handle.IsCompleted) { continue }
         $script:UiJobs.RemoveAt($i)
         $script:UiDone.Enqueue($j)
-        [void]$window.Dispatcher.BeginInvoke([Action]{ Complete-UiJob })
+        [void]$window.Dispatcher.BeginInvoke($script:UiCompleteAction)
     }
     if (-not $script:UiJobs.Count) { $script:UiPump.Stop() }
 }

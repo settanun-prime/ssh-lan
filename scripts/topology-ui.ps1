@@ -206,6 +206,12 @@ function Add-MapTrunk([object[]]$Segments, [bool]$Intro) {
     }
 }
 
+# made once and shared by every device: PowerShell compiles a script block each time it becomes an event handler, and three of
+# them per device was most of what drawing a device cost
+$script:MapNodeEnter = [Windows.Input.MouseEventHandler]{ param($s) Start-MapHover $s }
+$script:MapNodeLeave = [Windows.Input.MouseEventHandler]{ Stop-MapHover }
+$script:MapNodeClick = [Windows.Input.MouseButtonEventHandler]{ param($s) Select-MapNode ([string]$s.Tag) }
+
 # a device: icon, name, address, audit dot, online pulse. Tiles in the group view are smaller
 function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
     $small = [bool]$Place.Small
@@ -322,9 +328,9 @@ function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
         if ($Node.Online -and -not $small) { Start-MapAnim $live ([Windows.UIElement]::OpacityProperty) 1 0.25 1200 0 -Forever -Reverse -Linear }
         if ($Node.Color -eq 'red') { Start-MapAnim $dot ([Windows.UIElement]::OpacityProperty) 1 0.3 1000 0 -Forever -Reverse -Linear }
     }
-    $b.Add_MouseEnter({ param($s) Start-MapHover $s })
-    $b.Add_MouseLeave({ Stop-MapHover })
-    $b.Add_MouseLeftButtonUp({ param($s) Select-MapNode ([string]$s.Tag) })
+    $b.Add_MouseEnter($script:MapNodeEnter)
+    $b.Add_MouseLeave($script:MapNodeLeave)
+    $b.Add_MouseLeftButtonUp($script:MapNodeClick)
     $script:MapEls[$Node.Key] = $b
 }
 
@@ -1530,17 +1536,18 @@ function Show-MapLayout {
 
 # the next slice of drawing or of the side panel, behind any waiting click or frame. Posted straight after the one before:
 # a timer only fires every 16 ms, so with one the window sat idle half of the time a map took to appear
+$script:MapStepAction = [Action]{
+    $script:MapStepping = $false
+    try {
+        if ($script:MapDrawQ) { Step-MapDraw }
+        elseif ($script:MapWin -and $script:MapSideQ -and $script:MapSideQ.Count) { & "Show-MapSide$($script:MapSideQ.Dequeue())" $script:MapSideNode }
+    } catch { $script:MapDrawQ = $null; Add-Log ('[!] ' + $_.Exception.Message) }
+    if ($script:MapDrawQ -or ($script:MapWin -and $script:MapSideQ -and $script:MapSideQ.Count)) { Start-MapStep }
+}
 function Start-MapStep {
     if ($script:MapStepping) { return }
     $script:MapStepping = $true
-    [void]([Windows.Threading.Dispatcher]::CurrentDispatcher).BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [Action]{
-        $script:MapStepping = $false
-        try {
-            if ($script:MapDrawQ) { Step-MapDraw }
-            elseif ($script:MapWin -and $script:MapSideQ -and $script:MapSideQ.Count) { & "Show-MapSide$($script:MapSideQ.Dequeue())" $script:MapSideNode }
-        } catch { $script:MapDrawQ = $null; Add-Log ('[!] ' + $_.Exception.Message) }
-        if ($script:MapDrawQ -or ($script:MapWin -and $script:MapSideQ -and $script:MapSideQ.Count)) { Start-MapStep }
-    })
+    [void]([Windows.Threading.Dispatcher]::CurrentDispatcher).BeginInvoke([Windows.Threading.DispatcherPriority]::Background, $script:MapStepAction)
 }
 
 # Builds the queued edges and devices for ~15 ms, then lets input and rendering through (Start-MapStep runs at Background

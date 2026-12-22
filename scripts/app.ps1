@@ -55,6 +55,8 @@ if (Test-Path -LiteralPath $icoPath) {
     $window.Icon = (Find 'Logo').Source
 }
 
+# clicks and drawing go ahead of everything the app does in the background
+try { [Threading.Thread]::CurrentThread.Priority = 'AboveNormal' } catch { }
 $script:Brushes = @{}
 function New-Brush([string]$Hex) {
     $b = $script:Brushes[$Hex]

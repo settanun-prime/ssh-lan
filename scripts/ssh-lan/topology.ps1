@@ -141,8 +141,9 @@ function Get-SshLanDeviceKind($Device, $Facts, $Peer, [string]$UserKind) {
     if ($Facts -and $Facts.Server -eq $true) {
         return @{ kind = 'server'; evidence = $(if ("$($Facts.Os)" -match 'Windows') { 'Windows Server' } else { 'systemctl get-default = multi-user.target' }) }
     }
-    $p = @($Device.Ports | Where-Object { $_ } | ForEach-Object { [int]$_ })
-    $has = { param([int[]]$Want) @($Want | Where-Object { $p -contains $_ }) }
+    # loops, not pipelines: this runs for every machine on every redraw
+    $p = @(foreach ($x in $Device.Ports) { if ($x) { [int]$x } })
+    $has = { param([int[]]$Want) if ($p.Count) { foreach ($x in $Want) { if ($p -contains $x) { $x } } } }
     if (& $has 631, 9100, 515) { return @{ kind = 'printer'; evidence = "พอร์ต $((& $has 631, 9100, 515) -join ', ')" } }
     if (& $has 554) { return @{ kind = 'camera'; evidence = 'พอร์ต 554 (RTSP)' } }
     if (& $has 8008, 8009, 7000) { return @{ kind = 'tv'; evidence = "พอร์ต $((& $has 8008, 8009, 7000) -join ', ')" } }
@@ -152,7 +153,8 @@ function Get-SshLanDeviceKind($Device, $Facts, $Peer, [string]$UserKind) {
     if ($Peer -and $Peer.os -in 'android', 'ios') { return @{ kind = 'phone'; evidence = "Tailscale: OS = $($Peer.os)" } }
     $names = @($Device.Name, $Device.Alias, $(if ($Peer) { $Peer.name })) | Where-Object { $_ }
     foreach ($h in $script:SshLanNameKind) {
-        $hit = @($names | Where-Object { "$_" -match $h.rx })[0]
+        $hit = $null
+        foreach ($x in $names) { if ("$x" -match $h.rx) { $hit = $x; break } }
         if ($hit) { return @{ kind = $h.kind; evidence = "ชื่อเครื่อง $hit" } }
     }
     if ($Peer -and $Peer.os -in 'windows', 'linux', 'macos') { return @{ kind = 'computer'; evidence = "Tailscale: OS = $($Peer.os)" } }
@@ -260,18 +262,17 @@ function Get-SshLanTopologyModel([object[]]$Devices, $Audit, [object[]]$Peers, [
         # hostname the machine reported (SSH/audit) wins over DNS and over a Tailscale name when they differ
         $hn = if ($m) { [string]$m.Hostname } else { '' }
         $tsLink = [string]$TsLinks[$key]
-        $peer = @($peers | Where-Object {
-            ($self -and $_.self) -or
-            (@($_.lanIps) -contains [string]$d.Ip) -or
-            ($tsLink -and $_.name -eq $tsLink) -or
-            ($_.name -and ($_.name -eq "$($d.Name)" -or $_.name -eq "$($d.Alias)" -or ($hn -and $_.name -eq $hn)))
-        })[0]
+        $peer = $null
+        foreach ($x in $peers) {
+            if (($self -and $x.self) -or (@($x.lanIps) -contains [string]$d.Ip) -or ($tsLink -and $x.name -eq $tsLink) -or
+                ($x.name -and ($x.name -eq "$($d.Name)" -or $x.name -eq "$($d.Alias)" -or ($hn -and $x.name -eq $hn)))) { $peer = $x; break }
+        }
         if ($peer) { $used[$peer.name] = $true }
         $kf = if ($m) { $m } elseif ($self -and $Local) { [pscustomobject]$Local } else { $null }
         $k = Get-SshLanDeviceKind $d $kf $peer $Kinds[$key]
         # hostname from the machine first, then DNS/NetBIOS, then Tailscale; ssh alias last and never the box label alone
         $names = New-Object System.Collections.Generic.List[object]
-        $add = { param($n, $from) if ($n -and -not @($names | Where-Object { $_.name -eq $n }).Count) { $names.Add(@{ name = [string]$n; from = $from }) } }
+        $add = { param($n, $from) if ($n) { foreach ($x in $names) { if ($x.name -eq $n) { return } }; $names.Add(@{ name = [string]$n; from = $from }) } }
         & $add $hn 'ชื่อที่เครื่องรายงาน (audit)'
         if ($d.Name -and $d.NameFrom -ne '~/.ssh/config') { & $add $d.Name $(if ($d.NameFrom) { [string]$d.NameFrom } else { 'สแกน' }) }
         if ($peer) { & $add $peer.name 'Tailscale' }
@@ -281,12 +282,14 @@ function Get-SshLanTopologyModel([object[]]$Devices, $Audit, [object[]]$Peers, [
         if ($kf -and $kf.Os) { $os = [string]$kf.Os; $osFrom = 'สมาชิก (อ่านจากตัวเครื่อง)' }
         elseif ($d.Os) { $os = [string]$d.Os; $osFrom = 'แบนเนอร์ SSH / พอร์ต' }
         elseif ($peer) { $os = $peer.os; $osFrom = 'Tailscale' }
+        $first = ''
+        foreach ($x in $names) { if ($x.from -ne '~/.ssh/config') { $first = [string]$x.name; break } }
         $byKey[$key] = [pscustomobject]@{
             Key = $key; Ip = [string]$d.Ip; Mac = [string]$d.Mac; RandomMac = (Test-SshLanRandomMac ([string]$d.Mac))
-            Name = [string]@($names | Where-Object { $_.from -ne '~/.ssh/config' })[0].name; Label = ''
+            Name = $first; Label = ''
             Names = $names.ToArray(); Kind = $k.kind; KindEvidence = $k.evidence; Os = $os; OsFrom = $osFrom
             Online = [bool]($d.Online -ne $false); InLan = $true; IsRouter = ($k.kind -eq 'router' -and "$($d.Note)" -eq 'เราเตอร์'); IsSelf = $self
-            Ports = @($d.Ports | Where-Object { $_ }); Services = [string]$d.Services; Evidence = [string]$d.Evidence; Note = [string]$d.Note; Clash = [string]$d.Clash
+            Ports = @(foreach ($x in $d.Ports) { if ($x) { $x } }); Services = [string]$d.Services; Evidence = [string]$d.Evidence; Note = [string]$d.Note; Clash = [string]$d.Clash
             Alias = [string]$d.Alias; User = [string]$d.User; Paired = [bool]$d.Alias
             HostKey = [string]$d.HostKey; MovedFrom = [string]$d.MovedFrom; MovedAt = [string]$d.MovedAt
             SshOut = (-not $self -and [bool]$d.Alias); SshIn = (-not $self -and ($sshIn.ContainsKey([string]$d.Ip) -or @($Ssh.LiveIn) -contains [string]$d.Ip))
@@ -295,7 +298,7 @@ function Get-SshLanTopologyModel([object[]]$Devices, $Audit, [object[]]$Peers, [
             Chassis = $(if ($kf) { $kf.Chassis } else { $null })
             Color = $(if ($m) { [string]$m.Color } else { 'gray' }); Audited = [bool]$m
             FactsFrom = $(if ($m -and $m.FactsFrom) { [string]$m.FactsFrom } else { '' }); Red = $(if ($m) { [int]$m.Red } else { 0 }); Amber = $(if ($m) { [int]$m.Amber } else { 0 }); AuditError = $(if ($m) { [string]$m.Error } else { '' })
-            Findings = @($findings[[string]$d.Ip] | Where-Object { $_ }); TsIps = $(if ($peer) { @($peer.ips) } else { @() }); TsOnline = $(if ($peer) { $peer.online } else { $false }); TsSeen = $(if ($peer) { $peer.lastSeen } else { $null })
+            Findings = @(foreach ($x in $findings[[string]$d.Ip]) { if ($x) { $x } }); TsIps = $(if ($peer) { @($peer.ips) } else { @() }); TsOnline = $(if ($peer) { $peer.online } else { $false }); TsSeen = $(if ($peer) { $peer.lastSeen } else { $null })
             TsPeer = $tsLink; Facts = (Get-SshLanNodeFacts $m); TempOpen = (Get-SshLanNodeTempList ([string]$d.Mac) $tempBy)
             # SSH graph from the last audit that reached this box (config HostName + sshd Accepted + live sockets)
             SshPeersOut = $(if ($m) { @($m.SshOut | ForEach-Object { [string]$_ } | Where-Object { $_ }) } else { @() })
