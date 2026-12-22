@@ -134,12 +134,12 @@ public static class SshLanDraw {
 
     // a light that slides along a thin line for as long as something is being worked on
     public static void Slide(TranslateTransform light, double from, double to, double seconds) {
-        List<AnimationClock> was; if (running.TryGetValue(light, out was)) End(light); else sliding++;
+        List<AnimationClock> was; if (running.TryGetValue(light, out was)) End(light); else { sliding.Add(light); if (sliding.Count == 1) KeepPace(light.Dispatcher); }
         Forever(light, TranslateTransform.XProperty, new DoubleAnimation(from, to, TimeSpan.FromSeconds(seconds)) { EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } });
         Pace();
     }
     public static void StopSlide(TranslateTransform light, double rest) {
-        List<AnimationClock> was; if (running.TryGetValue(light, out was)) { End(light); sliding--; Pace(); }
+        List<AnimationClock> was; if (running.TryGetValue(light, out was)) { End(light); sliding.Remove(light); if (sliding.Count == 0) LetGo(); Pace(); }
         light.X = rest;
     }
 
@@ -301,7 +301,7 @@ public static class SshLanDraw {
         if (at[pts.Count - 1] < 1) return made;
         for (int k = 0; k < count; k++) {
             var tt = new TranslateTransform();
-            var dot = new Ellipse { Width = 9, Height = 9, Fill = Brush(color), Stroke = Brush("#0B1220"), StrokeThickness = 1, IsHitTestVisible = false, RenderTransform = tt };
+            var dot = new Ellipse { Width = 9, Height = 9, Fill = Brush(color), Stroke = Brush("#0B1220"), StrokeThickness = 1, IsHitTestVisible = false, RenderTransform = tt, CacheMode = new BitmapCache(2) };
             Put(canvas, dot, -4.5, -4.5, 4);
             // dot k starts k/n of the trip in, now: a positive delay would leave it resting at the canvas corner until its turn
             int begin = -(int)Math.Round((double)k * ms / count);
@@ -325,15 +325,44 @@ public static class SshLanDraw {
         Pace();
     }
     // while the progress bar slides WPF draws every picture anyway: then the dots step with the pictures, so the two never drift apart
-    // (stepping between them made 1 picture in 20 late). With the bar gone the timer has them again and WPF rests in between
-    static int sliding; static bool withPictures;
+    // (stepping between them made 1 picture in 20 late), every second one, which is as smooth to the eye and half the work. With the bar
+    // gone the timer has them again and WPF rests in between
+    static readonly List<TranslateTransform> sliding = new List<TranslateTransform>(); static bool withPictures; static int turn;
     static void Pace() {
-        bool on = walkers.Count > 0, pictures = on && sliding > 0;
+        bool on = walkers.Count > 0, pictures = on && sliding.Count > 0;
         if (pictures != withPictures) { withPictures = pictures; if (pictures) CompositionTarget.Rendering += Picture; else CompositionTarget.Rendering -= Picture; }
         if (walk == null) return;
         if (on && !pictures) { if (!walk.IsEnabled) walk.Start(); } else walk.Stop();
     }
-    static void Picture(object s, EventArgs e) { long now = watch.ElapsedMilliseconds; foreach (var one in walkers) Step(one, now); }
+    static void Picture(object s, EventArgs e) { if ((++turn & 1) == 0) return; long now = watch.ElapsedMilliseconds; foreach (var one in walkers) Step(one, now); }
+    // WPF waits for its next picture on a Windows timer, and when that timer comes a moment late the picture is skipped: 1 in 16 while the
+    // bar slid, on a PC that does nothing else. So while a light slides, a thread watches the time since the last picture and asks for the
+    // next one when it is due. It never makes more pictures than the screen shows, and it ends with the bar
+    [System.Runtime.InteropServices.DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+    [System.Runtime.InteropServices.DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
+    sealed class Watcher { public volatile bool Over; }
+    static Watcher watcher; static long seen; static int asked;
+    static readonly long due = System.Diagnostics.Stopwatch.Frequency * 15 / 1000;
+    static void Seen(object s, EventArgs e) { System.Threading.Interlocked.Exchange(ref seen, watch.ElapsedTicks); }
+    static bool Late() { return watch.ElapsedTicks - System.Threading.Interlocked.Read(ref seen) >= due; }
+    static void Ask() {
+        System.Threading.Interlocked.Exchange(ref asked, 0);
+        if (Late()) foreach (var light in sliding) light.Y = light.Y == 0 ? 0.01 : 0;   // too small to see, enough to have a picture made
+    }
+    static void KeepPace(System.Windows.Threading.Dispatcher ui) {
+        LetGo(); var me = watcher = new Watcher(); Seen(null, null); CompositionTarget.Rendering += Seen; System.Threading.Interlocked.Exchange(ref asked, 0);
+        var t = new System.Threading.Thread(delegate() {
+            timeBeginPeriod(1);
+            try {
+                while (!me.Over && !ui.HasShutdownStarted) {
+                    System.Threading.Thread.Sleep(1);
+                    if (Late() && System.Threading.Interlocked.Exchange(ref asked, 1) == 0) ui.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, (Action)Ask);
+                }
+            } finally { timeEndPeriod(1); }
+        });
+        t.IsBackground = true; t.Priority = System.Threading.ThreadPriority.AboveNormal; t.Start();
+    }
+    static void LetGo() { if (watcher == null) return; watcher.Over = true; watcher = null; CompositionTarget.Rendering -= Seen; }
     static void Step(Walker w, long now) {
         double far = (double)((now - w.Since) % w.Ms) / w.Ms * w.At[w.At.Length - 1]; int i = 1;
         while (i < w.At.Length - 1 && w.At[i] < far) i++;
