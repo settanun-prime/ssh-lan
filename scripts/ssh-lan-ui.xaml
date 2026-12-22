@@ -20,8 +20,7 @@
     <!-- one template for every action button; the colours of each kind and of its states are in the styles below it.
          No shadow and no animation that keeps running: thirty of these are on screen at once and each shadow is drawn in software -->
     <ControlTemplate x:Key="ActionTemplate" TargetType="Button">
-      <Grid RenderTransformOrigin="0.5,0.5">
-        <Grid.RenderTransform><ScaleTransform x:Name="BtnScale"/></Grid.RenderTransform>
+      <Grid x:Name="Body" RenderTransformOrigin="0.5,0.5">
         <Border x:Name="Surface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="10"/>
         <Border x:Name="Shine" Background="#FFFFFF" Opacity="0" CornerRadius="10" IsHitTestVisible="False"/>
         <Border x:Name="Focus" Margin="-3" BorderBrush="#F5C451" BorderThickness="2" CornerRadius="13" Visibility="Collapsed" IsHitTestVisible="False"/>
@@ -38,8 +37,7 @@
           </Storyboard></BeginStoryboard></Trigger.ExitActions>
         </Trigger>
         <Trigger Property="IsPressed" Value="True">
-          <Setter TargetName="BtnScale" Property="ScaleX" Value="0.98"/>
-          <Setter TargetName="BtnScale" Property="ScaleY" Value="0.98"/>
+          <Setter TargetName="Body" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.98" ScaleY="0.98"/></Setter.Value></Setter>
         </Trigger>
         <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Focus" Property="Visibility" Value="Visible"/></Trigger>
       </ControlTemplate.Triggers>
