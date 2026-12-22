@@ -121,8 +121,11 @@ Set-MapEdgeFlow 'nic' (& $flow 0 2000000)
 Assert-Equal (@($script:MapFlow['nic'].Dots | Where-Object { $_.Fwd }).Count) 0 'upload only: every dot runs back'
 Set-MapEdgeFlow 'nic' (& $flow 2000000 0)
 $kept = @($script:MapFlow['nic'].Dots)
+Assert-Equal ([SshLanDraw]::Walking) 3 'only the dots on the map are moved: the replaced ones were let go'
+Assert-Equal (@($kept | Where-Object { $_.Tt.HasAnimatedProperties }).Count) 0 'no endless WPF animation behind a dot (it makes every click wait)'
+Assert-True (@($kept | ForEach-Object { "$([int]$_.Tt.X),$([int]$_.Tt.Y)" } | Select-Object -Unique).Count -eq 3) 'the dots are spread over the route from the first moment'
 Stop-MapFlowDots
-Assert-Equal (@($kept | Where-Object { $_.Tt.HasAnimatedProperties }).Count) 0 'before a redraw every dot clock is stopped (a forever clock left behind keeps ticking)'
+Assert-Equal ([SshLanDraw]::Walking) 0 'before a redraw every dot is let go'
 
 # this PC's card and the internet card have their state even when the view draws no lines (group view)
 $script:MapLayout = $null; $script:MapFlowPrev = $null; $script:MapFlowNow = $null; $script:MapFlowState = @{}

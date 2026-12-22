@@ -278,25 +278,44 @@ public static class SshLanDraw {
     public static List<Hashtable> Dots(Canvas canvas, object route, bool forward, int count, int ms, string color) {
         var made = new List<Hashtable>(); var pts = Points(route); if (!forward) pts.Reverse();
         if (pts.Count < 2) return made;
-        var fig = new PathFigure { StartPoint = pts[0] }; double len = 0;
-        for (int i = 1; i < pts.Count; i++) { fig.Segments.Add(new LineSegment(pts[i], true)); len += Math.Abs(pts[i].X - pts[i - 1].X) + Math.Abs(pts[i].Y - pts[i - 1].Y); }
-        if (len < 1) return made;
-        var geo = new PathGeometry(); geo.Figures.Add(fig); geo.Freeze();
+        var at = new double[pts.Count];   // how far along the route each corner is
+        for (int i = 1; i < pts.Count; i++) at[i] = at[i - 1] + (pts[i] - pts[i - 1]).Length;
+        if (at[pts.Count - 1] < 1) return made;
         for (int k = 0; k < count; k++) {
             var tt = new TranslateTransform();
             var dot = new Ellipse { Width = 9, Height = 9, Fill = Brush(color), Stroke = Brush("#0B1220"), StrokeThickness = 1, IsHitTestVisible = false, RenderTransform = tt };
             Put(canvas, dot, -4.5, -4.5, 4);
             // dot k starts k/n of the trip in, now: a positive delay would leave it resting at the canvas corner until its turn
             int begin = -(int)Math.Round((double)k * ms / count);
-            Follow(tt, TranslateTransform.XProperty, geo, PathAnimationSource.X, ms, begin); Follow(tt, TranslateTransform.YProperty, geo, PathAnimationSource.Y, ms, begin);
+            Walk(new Walker { On = tt, Way = pts, At = at, Ms = ms, Since = watch.ElapsedMilliseconds + begin });
             var h = new Hashtable(StringComparer.OrdinalIgnoreCase); h["El"] = dot; h["Tt"] = tt; h["Fwd"] = forward; h["Begin"] = begin; made.Add(h);
         }
         return made;
     }
-    static void Follow(TranslateTransform tt, DependencyProperty p, PathGeometry geo, PathAnimationSource axis, int ms, int begin) {
-        var a = new DoubleAnimationUsingPath { PathGeometry = geo, Source = axis, Duration = TimeSpan.FromMilliseconds(ms), BeginTime = TimeSpan.FromMilliseconds(begin) };
-        // at the screen's own rate: with a lower one the window's thread sits waiting for the next frame, and a click waits with it (20 ms measured)
-        Forever(tt, p, a);
+    // The dots are walked along by one timer, not by WPF animations: an animation with no end makes WPF draw without a pause, and then a click
+    // waits up to 56 ms for its turn (95% of clicks, measured, with two dots). Walked by a timer at the same 60 steps a second it waits 0.1 ms
+    sealed class Walker { public TranslateTransform On; public List<Point> Way; public double[] At; public int Ms; public long Since; }
+    static readonly List<Walker> walkers = new List<Walker>();
+    static readonly System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+    static System.Windows.Threading.DispatcherTimer walk;
+    static void Walk(Walker w) {
+        walkers.Add(w); Step(w, watch.ElapsedMilliseconds);
+        if (walk == null) {
+            walk = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
+            walk.Tick += delegate { long now = watch.ElapsedMilliseconds; foreach (var one in walkers) Step(one, now); };
+        }
+        if (!walk.IsEnabled) walk.Start();
     }
-    public static void StopDot(TranslateTransform tt) { End(tt); }
+    static void Step(Walker w, long now) {
+        double far = (double)((now - w.Since) % w.Ms) / w.Ms * w.At[w.At.Length - 1]; int i = 1;
+        while (i < w.At.Length - 1 && w.At[i] < far) i++;
+        double leg = w.At[i] - w.At[i - 1], part = leg > 0 ? (far - w.At[i - 1]) / leg : 0;
+        w.On.X = w.Way[i - 1].X + (w.Way[i].X - w.Way[i - 1].X) * part; w.On.Y = w.Way[i - 1].Y + (w.Way[i].Y - w.Way[i - 1].Y) * part;
+    }
+    public static void StopDot(TranslateTransform tt) {
+        walkers.RemoveAll(delegate(Walker w) { return w.On == tt; });
+        if (walkers.Count == 0 && walk != null) walk.Stop();
+    }
+    // how many dots are being moved right now, for the tests
+    public static int Walking { get { return walkers.Count; } }
 }

@@ -138,12 +138,12 @@
       </StackPanel>
       <StackPanel x:Name="MapRangePanel" Orientation="Horizontal" Margin="0,0,10,6" VerticalAlignment="Center" Visibility="Collapsed">
         <TextBlock Text="ช่วง IP" Foreground="#8F9BB3" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0"/>
-        <TextBox x:Name="RangeBox" Width="190" Height="34" VerticalContentAlignment="Center"
+        <TextBox x:Name="RangeBox" Width="150" Height="34" VerticalContentAlignment="Center"
                  ToolTip="เว้นว่าง = วงของเราเตอร์ที่เครื่องนี้ต่ออยู่ (สายแลนและ Wi-Fi) วงอื่นพิมพ์เอง เช่น 192.0.2.0/24 หรือ 192.0.2.1-254 แล้วกด Enter"/>
       </StackPanel>
-      <StackPanel x:Name="MapZoomPanel" Orientation="Horizontal" Margin="0,0,14,6" VerticalAlignment="Center">
+      <StackPanel x:Name="MapZoomPanel" Orientation="Horizontal" Margin="0,0,10,6" VerticalAlignment="Center">
         <TextBlock Text="&#xE71F;" FontFamily="Segoe MDL2 Assets" Foreground="#8F9BB3" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0" ToolTip="ซูม (Ctrl + ล้อเมาส์)"/>
-        <Slider x:Name="MapZoom" Width="96" Minimum="0.5" Maximum="1.6" Value="1" VerticalAlignment="Center" AutomationProperties.Name="ซูมแผนผัง"/>
+        <Slider x:Name="MapZoom" Width="64" Minimum="0.5" Maximum="1.6" Value="1" VerticalAlignment="Center" AutomationProperties.Name="ซูมแผนผัง"/>
       </StackPanel>
       <Button x:Name="BtnAudit" Style="{StaticResource MapTool}" Content="ตรวจความปลอดภัย" Margin="0,0,10,6"
               ToolTip="ดูว่าแต่ละเครื่องเปิดพอร์ตอะไร ใครเข้าได้ และเข้าจากอินเทอร์เน็ตได้ไหม แล้วปิดพอร์ตที่เสี่ยงได้จากหน้านั้น"/>
@@ -151,27 +151,33 @@
       <Button x:Name="BtnExport" Style="{StaticResource MapTool}" Content="บันทึก CSV" Margin="0,0,0,6" Visibility="Collapsed" ToolTip="บันทึกตารางนี้เป็นไฟล์ CSV (มี IP และ MAC จริง)"/>
     </WrapPanel>
 
-    <!-- status on its own quiet line, legend under it -->
-    <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="0,0,0,10">
-      <TextBlock x:Name="MapStatus" Foreground="#A8B3C7" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,6"/>
-      <WrapPanel x:Name="MapLegendLines">
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,4"><Line X1="0" Y1="6" X2="24" Y2="6" Stroke="#8F9BB3" StrokeThickness="2" VerticalAlignment="Center"/><TextBlock Text="สายแลน" Style="{StaticResource MapLegend}"/></StackPanel>
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,4"><Line X1="0" Y1="6" X2="24" Y2="6" Stroke="#8F9BB3" StrokeThickness="2" StrokeDashArray="3,2" VerticalAlignment="Center"/><TextBlock Text="Wi-Fi" Style="{StaticResource MapLegend}"/></StackPanel>
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,4"><Line X1="0" Y1="6" X2="24" Y2="6" Stroke="#8F9BB3" StrokeThickness="2" StrokeDashArray="1,3" Opacity="0.5" VerticalAlignment="Center"/><TextBlock Text="ไม่ทราบ" Style="{StaticResource MapLegend}"/></StackPanel>
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,4"><Line X1="0" Y1="6" X2="24" Y2="6" Stroke="#4ADE80" StrokeThickness="2" StrokeDashArray="3,2" VerticalAlignment="Center"/><Polygon Points="7,4 0,0 0,8" Fill="#4ADE80" VerticalAlignment="Center" Margin="-2,0,0,0"/><TextBlock Text="SSH กับเครื่องนี้ (หัวลูกศร = ทางที่เข้าได้, 2 หัว = สองทาง)" Style="{StaticResource MapLegend}"/></StackPanel>
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,4"><Line X1="0" Y1="6" X2="24" Y2="6" Stroke="#4ADE80" StrokeThickness="2" VerticalAlignment="Center"/><TextBlock Text="SSH เปิดอยู่ตอนนี้" Style="{StaticResource MapLegend}"/></StackPanel>
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,4"><Ellipse Width="9" Height="9" Fill="#8FB8FF" VerticalAlignment="Center"/><TextBlock Text="จุดวิ่ง = ตัวนับเพิ่มขึ้นจริง · เส้นนิ่ง = วัดไม่ได้ · เส้นอินเทอร์เน็ต เขียว/แดง = ping ออกได้/ไม่ได้" Style="{StaticResource MapLegend}"/></StackPanel>
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,4"><TextBlock Text="TS" Foreground="#C4B5FD" FontWeight="Bold" FontSize="11" Width="24" TextAlignment="Center" VerticalAlignment="Center"/><TextBlock Text="มี Tailscale (ไม่ใช่เข้าได้ทุกเครื่อง)" Style="{StaticResource MapLegend}"/></StackPanel>
-      </WrapPanel>
-      <!-- audit colours on a row of their own, so they never break mid-way after the line styles -->
-      <WrapPanel x:Name="MapLegendAudit">
-        <TextBlock Text="ผลตรวจ" Style="{StaticResource MapLegend}" Margin="0,0,8,4"/>
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,4"><Ellipse Width="9" Height="9" Fill="#F87171" VerticalAlignment="Center"/><TextBlock Text="แก้ด่วน" Style="{StaticResource MapLegend}"/></StackPanel>
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,4"><Ellipse Width="9" Height="9" Fill="#F5C451" VerticalAlignment="Center"/><TextBlock Text="ควรตรวจ" Style="{StaticResource MapLegend}"/></StackPanel>
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,4"><Ellipse Width="9" Height="9" Fill="#4ADE80" VerticalAlignment="Center"/><TextBlock Text="ปลอดภัย" Style="{StaticResource MapLegend}"/></StackPanel>
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,4"><Ellipse Width="9" Height="9" Fill="#8F9BB3" VerticalAlignment="Center"/><TextBlock Text="ยังไม่ได้ตรวจ" Style="{StaticResource MapLegend}"/></StackPanel>
-      </WrapPanel>
-    </StackPanel>
+    <!-- status on its own quiet line. What the lines and colours mean is one press away, so the map keeps the room -->
+    <DockPanel Grid.Row="1" Grid.Column="0" Margin="0,0,0,10">
+      <Button x:Name="BtnMapLegend" DockPanel.Dock="Right" Style="{StaticResource MapSeg}" Content="ความหมายของเส้นและสี" VerticalAlignment="Top" Margin="12,-5,0,-5"/>
+      <TextBlock x:Name="MapStatus" Foreground="#A8B3C7" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
+      <Popup x:Name="MapLegendPop" Placement="Bottom" VerticalOffset="6" StaysOpen="False" AllowsTransparency="True">
+        <Border Background="#161D2C" BorderBrush="#2A3348" BorderThickness="1" CornerRadius="10" Padding="16,14,6,8" MaxWidth="460">
+          <StackPanel>
+            <TextBlock Text="เส้น" Foreground="#F4F7FB" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,8"/>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Line X1="0" Y1="6" X2="24" Y2="6" Stroke="#8F9BB3" StrokeThickness="2" VerticalAlignment="Center"/><TextBlock Text="สายแลน" Style="{StaticResource MapLegend}"/></StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Line X1="0" Y1="6" X2="24" Y2="6" Stroke="#8F9BB3" StrokeThickness="2" StrokeDashArray="3,2" VerticalAlignment="Center"/><TextBlock Text="Wi-Fi" Style="{StaticResource MapLegend}"/></StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Line X1="0" Y1="6" X2="24" Y2="6" Stroke="#8F9BB3" StrokeThickness="2" StrokeDashArray="1,3" Opacity="0.5" VerticalAlignment="Center"/><TextBlock Text="ไม่ทราบ" Style="{StaticResource MapLegend}"/></StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Line X1="0" Y1="6" X2="24" Y2="6" Stroke="#4ADE80" StrokeThickness="2" StrokeDashArray="3,2" VerticalAlignment="Center"/><Polygon Points="7,4 0,0 0,8" Fill="#4ADE80" VerticalAlignment="Center" Margin="-2,0,0,0"/><TextBlock Text="SSH กับเครื่องนี้ (หัวลูกศร = ทางที่เข้าได้, 2 หัว = สองทาง)" Style="{StaticResource MapLegend}"/></StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Line X1="0" Y1="6" X2="24" Y2="6" Stroke="#4ADE80" StrokeThickness="2" VerticalAlignment="Center"/><TextBlock Text="SSH เปิดอยู่ตอนนี้" Style="{StaticResource MapLegend}"/></StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Ellipse Width="9" Height="9" Fill="#8FB8FF" VerticalAlignment="Center"/><TextBlock Text="จุดวิ่ง = มีข้อมูลวิ่งจริง · เส้นนิ่ง = ไม่มีหรือวัดไม่ได้" Style="{StaticResource MapLegend}" Margin="21,0,14,0"/></StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><TextBlock Text="TS" Foreground="#C4B5FD" FontWeight="Bold" FontSize="11" Width="24" TextAlignment="Center" VerticalAlignment="Center"/><TextBlock Text="มี Tailscale (ไม่ใช่เข้าได้ทุกเครื่อง)" Style="{StaticResource MapLegend}"/></StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Line X1="0" Y1="6" X2="12" Y2="6" Stroke="#4ADE80" StrokeThickness="2" VerticalAlignment="Center"/><Line X1="0" Y1="6" X2="12" Y2="6" Stroke="#F87171" StrokeThickness="2" StrokeDashArray="3,2" VerticalAlignment="Center"/><TextBlock Text="อินเทอร์เน็ต: ออกได้ / ออกไม่ได้" Style="{StaticResource MapLegend}"/></StackPanel>
+            <TextBlock Text="สีขอบเครื่อง = ผลตรวจความปลอดภัย" Foreground="#F4F7FB" FontSize="12" FontWeight="SemiBold" Margin="0,8,0,8"/>
+            <WrapPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Ellipse Width="9" Height="9" Fill="#F87171" VerticalAlignment="Center"/><TextBlock Text="แก้ด่วน" Style="{StaticResource MapLegend}"/></StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Ellipse Width="9" Height="9" Fill="#F5C451" VerticalAlignment="Center"/><TextBlock Text="ควรตรวจ" Style="{StaticResource MapLegend}"/></StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Ellipse Width="9" Height="9" Fill="#4ADE80" VerticalAlignment="Center"/><TextBlock Text="ปลอดภัย" Style="{StaticResource MapLegend}"/></StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Ellipse Width="9" Height="9" Fill="#8F9BB3" VerticalAlignment="Center"/><TextBlock Text="ยังไม่ได้ตรวจ" Style="{StaticResource MapLegend}"/></StackPanel>
+            </WrapPanel>
+          </StackPanel>
+        </Border>
+      </Popup>
+    </DockPanel>
 
     <Border x:Name="MapFrame" Grid.Row="2" Grid.Column="0" CornerRadius="12" BorderBrush="#1E2638" BorderThickness="1" Background="#0E121B" ClipToBounds="True">
       <Grid>
@@ -205,7 +211,7 @@
     </Border>
 
     <!-- the device record: identity first, facts in a fixed grid, actions at the bottom -->
-    <Border x:Name="MapSide" Grid.Row="2" Grid.Column="1" Width="372" Margin="12,0,0,0" CornerRadius="12" Padding="0"
+    <Border x:Name="MapSide" Grid.Row="1" Grid.RowSpan="2" Grid.Column="1" Width="372" Margin="12,0,0,0" CornerRadius="12" Padding="0"
             Background="#111725" BorderBrush="#2A3348" BorderThickness="1" Visibility="Collapsed">
       <DockPanel LastChildFill="True">
         <Grid DockPanel.Dock="Top" Margin="18,16,10,12">

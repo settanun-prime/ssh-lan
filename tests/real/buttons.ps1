@@ -100,6 +100,7 @@ Step 'แผนผัง' 'BtnMapGroup' 'ดูเป็นกลุ่ม' { Bt
 Step 'แผนผัง' 'MapGroupBy' 'เลือกแบบจัดกลุ่มครบทุกแบบ' { $script:Seen = @(); foreach ($i in 0..((Find-Map 'MapGroupBy').Items.Count - 1)) { (Find-Map 'MapGroupBy').SelectedIndex = $i; $script:Seen += $script:MapGroupBy } } { Want (@($script:Seen | Select-Object -Unique).Count -eq (Find-Map 'MapGroupBy').Items.Count) 'the same grouping twice'; $script:Seen -join ', ' }
 Step 'แผนผัง' 'BtnMapLink' 'ดูเส้นเชื่อม' { Btn (Find-Map 'BtnMapLink') } { Want ($script:MapView -eq 'link' -and $script:MapEls.Count -ge 3) 'no map' }
 Step 'แผนผัง' 'MapZoom' 'ซูม 70%' { (Find-Map 'MapZoom').Value = 0.7 } { Want ([Math]::Abs((Find-Map 'MapScale').ScaleX - 0.7) -lt 0.01) 'the map did not shrink'; (Find-Map 'MapZoom').Value = 1 }
+Step 'แผนผัง' 'BtnMapLegend' 'ดูความหมายของเส้นและสี' { Btn (Find-Map 'BtnMapLegend') } { $p = Find-Map 'MapLegendPop'; Want ($p.IsOpen -and $p.Child.ActualHeight -gt 100) 'no box, or an empty one'; $p.IsOpen = $false }
 Step 'แผนผัง' 'BtnMapSvg' 'บันทึก SVG' { Btn (Find-Map 'BtnMapSvg') } { $s = [IO.File]::ReadAllText((Join-Path $tmp 'map.svg')); Want ($s -match '<svg' -and $s -notmatch '10\.77\.0\.') 'no picture, or it holds a real address'; 'ไฟล์เปิดได้ และไม่มี IP จริง' } -Text (Join-Path $tmp 'map.svg')
 
 # --- one machine: not paired yet ---

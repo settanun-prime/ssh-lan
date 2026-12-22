@@ -45,7 +45,7 @@ function Add-MapEdge($E, [int]$Begin, [bool]$Intro) {
     if ($E.Ssh) { $color = '#4ADE80'; $dash = $null; $opacity = 1 }
     $l = [SshLanDraw]::Edge((Get-MapCanvas), $E, $color, $dash, $opacity, $Begin, ($Intro -and (Test-MapMotion)))
     # a dot only ever follows a measurement (Set-MapEdgeFlow): nothing here runs on its own, so a fresh map is still.
-    # Canvas Left/Top stay 0 for the dots: DoubleAnimationUsingPath writes absolute path coords into the translate.
+    # Canvas Left/Top stay 0 for the dots: the walk writes absolute route coords into the translate.
     if ($E.FlowKey) {
         $script:MapFlow[[string]$E.FlowKey] = @{ Edge = $E; Line = $l; Dots = @(); Dash = $dash; Opacity = $opacity; Color = $color; Sig = '' }
         # a redraw (the 30 s rescan) keeps what the last samples showed instead of going still until the next one
@@ -806,7 +806,7 @@ function Update-MapFlowStates([datetime]$Now = (Get-Date), [switch]$Spread) {
     }
 }
 
-# a forever-running dot clock stays alive in WPF after its element leaves the canvas: stop them before a redraw drops the elements
+# a dot keeps being moved after its element leaves the canvas: stop them before a redraw drops the elements
 function Stop-MapFlowDots {
     foreach ($f in @($script:MapFlow.Values)) {
         foreach ($d in @($f.Dots)) { [SshLanDraw]::StopDot($d.Tt) }
@@ -845,8 +845,7 @@ function Update-MapFlow {
     if (-not $script:MapWin) { return }
     try { Clear-MapFlowOld } catch { }
     $now = Get-Date
-    # dots nobody can see (another tab, the list, a minimised window) still make WPF draw 60 times a second, and with nothing new to
-    # show, everything else in the window waits for its turn (up to half a second measured). They stop here and start again on return
+    # dots nobody can see (another tab, the list, a minimised window) are work for nothing. They stop here and start again on return
     $hidden = -not (Find-Map 'MapScroll').IsVisible -or ($window -and "$($window.WindowState)" -eq 'Minimized')
     if ($hidden) { foreach ($f in @($script:MapFlow.Values)) { if ($f.Dots.Count) { foreach ($d in @($f.Dots)) { [SshLanDraw]::StopDot($d.Tt); (Find-Map 'MapCanvas').Children.Remove($d.El) }; $f.Dots = @(); $f.Sig = '' } } }
     elseif ($script:MapFlowHidden -and -not $hidden) { Update-MapFlowStates $now }
@@ -1292,7 +1291,7 @@ function Set-MapToolbar([string]$View) {
     & $show 'MapGroupPanel' ($View -eq 'group')
     & $show 'MapRangePanel' $list
     & $show 'BtnExport' $list
-    foreach ($n in 'MapZoomPanel', 'BtnMapSvg', 'MapLegendLines', 'MapLegendAudit', 'MapScroll') { & $show $n (-not $list) }
+    foreach ($n in 'MapZoomPanel', 'BtnMapSvg', 'BtnMapLegend', 'MapScroll') { & $show $n (-not $list) }
     & $show 'MapListHost' $list
 }
 
@@ -1499,6 +1498,10 @@ function Show-MapWindow([object[]]$Devices, $Into) {
             $z = Find-Map 'MapZoom'; $z.Value = [Math]::Max($z.Minimum, [Math]::Min($z.Maximum, $z.Value + $e.Delta / 1200)); $e.Handled = $true
         }
     })
+    # a press while the box is open closes it by itself first (a press outside it): that press must not open it again
+    (Find-Map 'MapLegendPop').PlacementTarget = Find-Map 'BtnMapLegend'
+    (Find-Map 'MapLegendPop').Add_Closed({ $script:MapLegendShut = Get-Date })
+    (Find-Map 'BtnMapLegend').Add_Click({ if (-not $script:MapLegendShut -or ((Get-Date) - $script:MapLegendShut).TotalMilliseconds -gt 300) { (Find-Map 'MapLegendPop').IsOpen = $true } })
     (Find-Map 'BtnSideClose').Add_Click({
         (Find-Map 'MapSide').Visibility = 'Collapsed'
         $old = $script:MapSelected; $script:MapSelected = $null
