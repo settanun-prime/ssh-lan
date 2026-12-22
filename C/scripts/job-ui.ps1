@@ -96,7 +96,9 @@ function Invoke-UiJob($job, $rs) {
         # Input, not the usual Background: while something moves on screen WPF can leave Background work waiting for seconds
         $script:UiPump = [System.Windows.Threading.DispatcherTimer]::new([System.Windows.Threading.DispatcherPriority]::Input)
         $script:UiPump.Interval = [TimeSpan]::FromMilliseconds(15)
-        $script:UiPump.Add_Tick({ Step-UiJobs })
+        # at the end of the line, as in Add-UiLater below: a click that came in during a slow piece of drawing goes before this
+        $script:UiPumpAction = [Action]{ if ($script:UiJobs.Count -and -not $script:UiClosed) { Step-UiJobs } }
+        $script:UiPump.Add_Tick({ [void]$script:UiPump.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Input, $script:UiPumpAction) })
     }
     # ticks only while something is running: an idle app does nothing
     if (-not $script:UiPump.IsEnabled) { $script:UiPump.Start() }

@@ -79,6 +79,29 @@ public static class SshLanDraw {
         return (int)Math.Floor(left.TotalHours) + " ชม. " + left.Minutes + " นาที";
     }
 
+    // .NET has to stop every thread for a moment to tidy up memory, and a thread that is waiting for the disk to bring in a piece of .NET or
+    // WPF it has not used yet cannot be stopped until the disk is done. After a fresh start of Windows that was a freeze of 0.3 to 1.5 s, several
+    // times over. So Windows is asked to bring in those files whole, in the background, where nothing has to wait for it
+    [StructLayout(LayoutKind.Sequential)] struct Piece { public IntPtr At; public UIntPtr Size; }
+    [DllImport("kernel32.dll")] static extern bool PrefetchVirtualMemory(IntPtr process, UIntPtr count, Piece[] pieces, uint flags);
+    public static void ReadAhead() {
+        var t = new System.Threading.Thread(delegate() {
+            try {
+                var done = new HashSet<string>(StringComparer.OrdinalIgnoreCase); var clock = System.Diagnostics.Stopwatch.StartNew();
+                while (clock.ElapsedMilliseconds < 8000) {
+                    using (var me = System.Diagnostics.Process.GetCurrentProcess())
+                        foreach (System.Diagnostics.ProcessModule m in me.Modules) {
+                            string file = m.FileName; if (!done.Add(file)) continue;
+                            if (file.IndexOf("\\assembly\\", StringComparison.OrdinalIgnoreCase) < 0 && file.IndexOf("\\Microsoft.NET\\", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                            PrefetchVirtualMemory(me.Handle, (UIntPtr)1, new[] { new Piece { At = m.BaseAddress, Size = (UIntPtr)(uint)m.ModuleMemorySize } }, 0);
+                        }
+                    System.Threading.Thread.Sleep(200);
+                }
+            } catch { }   // not there before Windows 8: then it starts as it always did
+        });
+        t.IsBackground = true; t.Start();
+    }
+
     // What a window draws with is loaded the first time it is used: fonts, the text engine, animations. After a fresh start of Windows that
     // was a freeze of half a second to two, just as the first machines came up. So it is all used once, on a picture nobody sees and on a
     // thread of its own, while the window is still being made
@@ -115,7 +138,9 @@ public static class SshLanDraw {
                 Mark("parse"); var grid = (DataGrid)System.Windows.Markup.XamlReader.Parse(table); var rows = new List<object>();
                 for (int i = 0; i < 40; i++) { var row = new PSObject(); foreach (var name in new[] { "Dot", "Name", "Ip", "Mac", "Os", "Services", "Alias", "Note", "Evidence" }) row.Properties.Add(new PSNoteProperty(name, name == "Dot" ? "#4ADE80" : "x")); rows.Add(row); }
                 Mark("parsed"); grid.ItemsSource = rows; grid.Measure(new Size(700, 300)); Mark("measured"); grid.Arrange(new Rect(0, 0, 700, 300)); grid.UpdateLayout(); Mark("laid out");
-                new System.Windows.Media.Imaging.RenderTargetBitmap(90, 90, 96, 96, PixelFormats.Pbgra32).Render(grid);
+                // one row, not the whole table: the window cannot draw while a picture is made here, and all rows at once were a freeze of 0.2 s
+                var line = grid.ItemContainerGenerator.ContainerFromIndex(0) as Visual;
+                if (line != null) new System.Windows.Media.Imaging.RenderTargetBitmap(90, 30, 96, 96, PixelFormats.Pbgra32).Render(line);
             } catch { }
             Mark("drawn"); System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown();
         });

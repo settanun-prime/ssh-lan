@@ -1059,7 +1059,7 @@ function Start-MapFirstScan {
     Add-UiLater { if ($script:MapWin) { Start-MapLoadMotion } }
     Add-UiLater { if ($script:MapWin -and -not $script:MapPs) { Start-MapRefresh $script:MapDevices } }
     # with room between them: the start has enough to do, and two of these after one another are a freeze on a slow PC
-    $script:MapWarmQ = [Collections.Generic.Queue[string]]::new([string[]]('text', 'glyph', 'node', 'edge', 'internet', 'Identity', 'Network', 'Ports', 'Links', 'Safety'))
+    $script:MapWarmQ = [Collections.Generic.Queue[string]]::new([string[]]('text', 'glyph', 'node', 'internet', 'Identity', 'Network', 'Ports', 'Links', 'Safety'))
     $script:MapWarmTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $script:MapWarmTimer.Interval = [TimeSpan]::FromMilliseconds(120)
     $script:MapWarmStep = [Action]{
