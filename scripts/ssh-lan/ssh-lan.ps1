@@ -1785,8 +1785,6 @@ function Get-SshLanScanPlan([string[]]$Ips, [object[]]$Ranges) {
 
 # how long each part of the last scan took, for the measurements in tests\perf
 $script:SshLanScanMarks = [ordered]@{}
-# the app has compiled this together with its drawing code by now; on the command line it is compiled here, once
-function Initialize-SshLanDial { if (-not ('SshLanSweep' -as [type])) { Add-Type -ReferencedAssemblies 'System', 'System.Core' -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dial.cs'))) } }
 
 # ping + common ports + ARP table at once, like a classic IP scanner; devices seen before stay listed as offline
 # -Progress is called with rows as they become known (first the machines remembered from earlier scans, then every machine

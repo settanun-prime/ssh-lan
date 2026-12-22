@@ -8,7 +8,7 @@ $env:SSH_LAN_DATA_DIR = Join-Path $env:RUNNER_TEMP 'sshlan-buttons'
 $tmp = Join-Path $env:RUNNER_TEMP 'sshlan-out'; New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 $env:SSHLAN_TEST_TS = Join-Path $tmp 'tailscale.log'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, UIAutomationProvider, UIAutomationTypes, 'System.Windows.Forms'
-Add-Type -ReferencedAssemblies PresentationFramework, PresentationCore, WindowsBase, UIAutomationProvider, UIAutomationTypes, System.Xaml, System.Core -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'press.cs')))
+Add-Type -ReferencedAssemblies PresentationFramework, PresentationCore, WindowsBase, UIAutomationProvider, UIAutomationTypes, System.Xaml, System.Core, ([powershell].Assembly.Location) -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'press.cs')))
 # the password of the other machines is typed by a small program ssh asks (the app opens a window for it and never sees it)
 $askpass = Join-Path $tmp 'askpass.exe'
 Add-Type -OutputType ConsoleApplication -OutputAssembly $askpass -TypeDefinition 'class A { static void Main() { System.Console.WriteLine(System.Environment.GetEnvironmentVariable("SSHLAN_TEST_PW")); } }'
@@ -293,6 +293,7 @@ $script:Drive.Add_Tick({
     $script:Cur = $null
 })
 [Answer]::Start()
+[Guard]::Start([Windows.Threading.Dispatcher]::CurrentDispatcher, [runspace]::DefaultRunspace)
 $script:Drive.Start()
 # every named control of the windows, read from their files: one that no step touched is reported
 $script:Controls = @(foreach ($f in 'ssh-lan-ui.xaml', 'ssh-lan-topology.xaml', 'ssh-lan-connect.xaml', 'ssh-lan-audit.xaml') {

@@ -60,4 +60,16 @@ try {
     Wait-Ui { $script:J }
     Assert-Equal ($script:Got -join ',') 'rows1,rows2,rows3' 'pieces arrive before the end'
     Assert-True (-not $script:UiPump.IsEnabled) 'nothing ticks when nothing runs'
+
+    # work goes back to the worker that has done it before, new work to the one that knows least
+    Initialize-UiWorkers 3; Wait-Ui { -not $script:UiJobs.Count -and -not $script:UiDone.Count }
+    $who = { "picture:" + [runspace]::DefaultRunspace.InstanceId }
+    $script:J = $null; [void](Start-UiWork $who @{} { param($j) $script:J = $j }); Wait-Ui { $script:J }; $first = $script:J.Result[0]
+    $script:J = $null; [void](Start-UiWork { [runspace]::DefaultRunspace.InstanceId } @{} { param($j) $script:J = $j }); Wait-Ui { $script:J }
+    Assert-True ("picture:$($script:J.Result[0])" -ne $first) 'new work leaves the worker that knows the picture alone'
+    $script:J = $null; [void](Start-UiWork $who @{} { param($j) $script:J = $j }); Wait-Ui { $script:J }
+    Assert-Equal $script:J.Result[0] $first 'the same work goes to the same worker'
+    Initialize-UiWorkers 5; Wait-Ui { -not $script:UiJobs.Count -and -not $script:UiDone.Count }
+    Assert-True ($script:UiIdle.Count -le 4) 'four workers are kept, not more'
+    Assert-Equal @($script:UiKnows.Keys | Where-Object { $_ -notin @($script:UiIdle.ToArray() | ForEach-Object { $_.InstanceId }) }).Count 0 'nothing is remembered about a worker that is gone'
 } finally { Remove-Item -LiteralPath $env:SSH_LAN_DATA_DIR -Recurse -Force -ErrorAction SilentlyContinue }

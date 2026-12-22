@@ -862,7 +862,7 @@ function Update-MapFlow {
             if (-not $script:MapFlowAsked) { $script:MapFlowAsked = $true; Initialize-UiWorkers 1 }
             return
         }
-        $script:MapFlowRs = $script:UiIdle.Pop(); $script:MapFlowAsked = $false
+        $script:MapFlowRs = Get-UiWorker; $script:MapFlowAsked = $false
     }
     $script:MapFlowPs = [powershell]::Create()
     $script:MapFlowPs.Runspace = $script:MapFlowRs
@@ -1200,7 +1200,7 @@ function Set-MapModel($Ready, [switch]$Early) {
     $Sig = [string]$Ready.Sig; $Layout = $Ready.Layout; $LayoutKey = [string]$Ready.LayoutKey
     $script:MapModel = $Ready.Model
     $nodes = @($script:MapModel.Nodes)
-    $on = @($nodes | Where-Object { $_.Online }).Count
+    $on = 0; foreach ($n in $nodes) { if ($n.Online) { $on++ } }
     $st = Find-Map 'MapStatus'
     if (-not $Early) {
         $st.Inlines.Clear()
@@ -1237,8 +1237,19 @@ function Set-MapModel($Ready, [switch]$Early) {
     $script:MapDrawnSig = $Sig
     $script:MapPre = if ($Layout) { @{ Model = $script:MapModel; Layout = $Layout; Key = $LayoutKey } } else { $null }
     if ($Early) { Add-UiLater { if ($script:MapWin) { Show-MapLayout } }; return }
-    Show-MapLayout
-    if ($script:MapSelected -and (Get-MapNode $script:MapSelected)) { Select-MapNode $script:MapSelected }
+    # on a turn of its own: taking the result in is a tenth of a second on a slow PC, and a click that came meanwhile goes first.
+    # The empty list says that a drawing is on its way
+    $script:MapDrawQ = New-Object System.Collections.Generic.Queue[object]
+    [void]([Windows.Threading.Dispatcher]::CurrentDispatcher).BeginInvoke([Windows.Threading.DispatcherPriority]::Input, $script:MapLayoutAction)
+}
+$script:MapLayoutAction = [Action]{
+    if (-not $script:MapWin) { return }
+    try {
+        # back in the table meanwhile: nothing to draw
+        if ($script:MapView -eq 'list') { $script:MapDrawQ = $null; $script:MapDrawnSig = ''; return }
+        Show-MapLayout
+        if ($script:MapSelected -and (Get-MapNode $script:MapSelected)) { Select-MapNode $script:MapSelected }
+    } catch { $script:MapDrawQ = $null; Add-Log ('[!] ' + $_.Exception.Message) }
 }
 
 function Get-MapLayoutWidth {
@@ -1384,8 +1395,18 @@ function Show-MapLayout {
            else { Get-SshLanTopologyLayout $script:MapModel (Get-MapPicture) $script:MapGroupBy $width }
     $script:MapLayout = $lay
     $canvas.Width = $lay.Width; $canvas.Height = [Math]::Max($lay.Height, 400)
-    $link = $lay.View -eq 'link'
     Set-MapToolbar $lay.View
+    # what there is to draw is written down in the first slice, then drawn in the ones after it
+    $script:MapDrawQ = New-Object System.Collections.Generic.Queue[object]
+    $script:MapDrawQ.Enqueue(@{ Plan = $lay })
+    $script:MapDrawClock = [Diagnostics.Stopwatch]::StartNew()
+    Start-MapStep
+}
+
+# Edges first, then devices, queued and built a few milliseconds at a time: all of it in one go froze the window for 0.6-0.9 s on the
+# first draw and ~0.2 s whenever the network changed
+function Add-MapPlan($lay, $q) {
+    $link = $lay.View -eq 'link'
     $first = $script:MapSeen.Count -eq 0
     $stagger = if ($link) { 25 } else { 8 }
 
@@ -1396,9 +1417,6 @@ function Show-MapLayout {
     # one lookup table instead of a pipeline over all nodes for every place (same first-match rule as Get-MapNode)
     $byKey = @{}
     foreach ($x in (@($script:MapModel.Nodes) + @($script:MapModel.Tailscale))) { if ($x -and -not $byKey.ContainsKey([string]$x.Key)) { $byKey[[string]$x.Key] = $x } }
-    # Edges first, then devices (the same order as before), but queued and built a few milliseconds at a time: all of it
-    # in one go froze the window for 0.6-0.9 s on the first draw and ~0.2 s whenever the network changed.
-    $q = New-Object System.Collections.Generic.Queue[object]
     if (@($lay.Groups).Count) { $q.Enqueue(@{ Groups = @($lay.Groups) }) }
     if ($link) {
         $q.Enqueue(@{ Box = 'Add-MapInternetBox'; At = $lay.Anchors })
@@ -1416,9 +1434,6 @@ function Show-MapLayout {
         $intro = -not $script:MapSeen.ContainsKey($n.Key) -and [int]$order[$n.Key] -lt 40
         $q.Enqueue(@{ Node = $n; Place = $p; Begin = ($order[$n.Key] * $stagger + $(if ($link) { 120 } else { 0 })); Intro = $intro })
     }
-    $script:MapDrawQ = $q
-    $script:MapDrawClock = [Diagnostics.Stopwatch]::StartNew()
-    Start-MapStep
 }
 
 # the next slice of drawing or of the side panel, behind any waiting click or frame. Posted straight after the one before:
@@ -1450,7 +1465,8 @@ function Step-MapDraw {
     while ($q.Count) {
         $w = $q.Dequeue()
         $begin = [Math]::Max(0, [int]$w.Begin - [int]$script:MapDrawClock.ElapsedMilliseconds)
-        if ($w.Groups) { Add-MapGroups $w.Groups }
+        if ($w.Plan) { Add-MapPlan $w.Plan $q }
+        elseif ($w.Groups) { Add-MapGroups $w.Groups }
         elseif ($w.Box) { & $w.Box $w.At }
         elseif ($w.Flow) { if ($script:MapFlow[$w.Flow]) { Set-MapEdgeFlow $w.Flow (Get-SshLanFlowState $script:MapFlow[$w.Flow].Edge $script:MapFlowPrev $script:MapFlowNow) } }
         elseif ($w.Trunk) { Add-MapTrunk $w.Trunk $w.First }

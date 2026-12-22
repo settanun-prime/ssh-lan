@@ -64,3 +64,19 @@ public static class Answer {
         t.IsBackground = true; t.Start();
     }
 }
+// says where the window's own thread is when it has not answered for a minute and a half, and ends the test after four: a window that
+// never comes back is the worst thing a button can do, and it must not look like a slow machine
+public static class Guard {
+    public static void Start(System.Windows.Threading.Dispatcher ui, System.Management.Automation.Runspaces.Runspace rs) {
+        long beat = DateTime.UtcNow.Ticks;
+        var t = new Thread(() => { bool told = false; while (!ui.HasShutdownStarted) {
+            ui.BeginInvoke(System.Windows.Threading.DispatcherPriority.Send, (Action)(() => Interlocked.Exchange(ref beat, DateTime.UtcNow.Ticks)));
+            Thread.Sleep(5000);
+            double silent = TimeSpan.FromTicks(DateTime.UtcNow.Ticks - Interlocked.Read(ref beat)).TotalSeconds;
+            if (silent < 90) { told = false; continue; }
+            if (!told) { told = true; string at; try { at = string.Join(" < ", rs.Debugger.GetCallStack().Select(f => f.FunctionName + " " + System.IO.Path.GetFileName(f.ScriptName ?? "") + ":" + f.ScriptLineNumber).ToArray()); } catch (Exception e) { at = e.Message; } Console.WriteLine("FAILED | the window has not answered for " + (int)silent + " s, it is at: " + at); }
+            if (silent > 240) { Console.WriteLine("FAILED | the window never came back"); Console.Out.Flush(); Environment.Exit(3); }
+        } });
+        t.IsBackground = true; t.Start();
+    }
+}

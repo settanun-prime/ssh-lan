@@ -3,6 +3,7 @@
 # closes. (On a PC at home Windows asks first; the build machine is set to answer that question itself.)
 param([Parameter(Mandatory)][string]$AppRoot, [string]$Out = (Join-Path $env:RUNNER_TEMP 'admin-button.txt'), [switch]$Inner)
 $ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 if ($env:GITHUB_ACTIONS -ne 'true' -and -not $Inner) { throw 'only for a throw-away build machine' }
 if ($Inner) {
     function Say([string]$Line) { Add-Content -LiteralPath $Out -Value $Line -Encoding UTF8 }

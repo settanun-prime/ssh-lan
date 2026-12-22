@@ -221,28 +221,31 @@ function Start-SubnetChoices {
     $script:SubnetJob = Start-UiWork { Get-SshLanIpChoices } -Then {
         param($j)
         $script:SubnetJob = $null
-        $box = Find 'SubnetBox'
-        if ($j.Error -or -not $j.Result.Count) { return }
-        $keep = [string]$box.SelectedItem
-        $box.Items.Clear()
-        $seen = @{}
-        foreach ($item in $j.Result) {
-            if (-not $item.Cidr) { continue }
-            $label = if ($item.Note) { "$($item.Cidr) ($($item.Note))" } else { [string]$item.Cidr }
-            if ($seen.ContainsKey($label)) { continue }
-            $seen[$label] = $true
-            [void]$box.Items.Add($label)
-        }
-        $idx = 0
-        if ($keep) {
-            $keepPrefix = ($keep -split ' ')[0]
-            for ($i = 0; $i -lt $box.Items.Count; $i++) {
-                $itemStr = [string]$box.Items[$i]
-                if ($itemStr -eq $keep -or $itemStr.StartsWith("$keepPrefix ")) { $idx = $i; break }
-            }
-        }
-        $box.SelectedIndex = $idx
+        if (-not $j.Error -and $j.Result.Count) { Add-UiLater { param($Found) Show-SubnetChoices $Found } $j.Result }
     }
+}
+
+function Show-SubnetChoices($Found) {
+    $box = Find 'SubnetBox'
+    $keep = [string]$box.SelectedItem
+    $box.Items.Clear()
+    $seen = @{}
+    foreach ($item in $Found) {
+        if (-not $item.Cidr) { continue }
+        $label = if ($item.Note) { "$($item.Cidr) ($($item.Note))" } else { [string]$item.Cidr }
+        if ($seen.ContainsKey($label)) { continue }
+        $seen[$label] = $true
+        [void]$box.Items.Add($label)
+    }
+    $idx = 0
+    if ($keep) {
+        $keepPrefix = ($keep -split ' ')[0]
+        for ($i = 0; $i -lt $box.Items.Count; $i++) {
+            $itemStr = [string]$box.Items[$i]
+            if ($itemStr -eq $keep -or $itemStr.StartsWith("$keepPrefix ")) { $idx = $i; break }
+        }
+    }
+    $box.SelectedIndex = $idx
 }
 
 # everything that is not needed to draw the window: the header's facts first, then the slower helpers, all in workers

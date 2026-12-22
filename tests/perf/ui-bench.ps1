@@ -113,9 +113,13 @@ if (-not $Now) { & $add 'find_ssh_hosts' { (Find 'PairBox').Text = ''; & $script
     # how smooth is it while something moves: the app's own progress bar, over the map with its pulses
     # with the bench itself quiet: its knocking and its own timer run on the same thread
     [Heart]::Paused = $true; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(500); Start-SshLanBusyMotion; [Heart]::FramesOn() } { ([Heart]::Now - $script:T0) -gt 10000 }
-& $add 'open_window' {
+& $add 'dots' {
     $fr = [Heart]::FramesOff(); $R['frame_p95_ms'] = [Math]::Round($fr[1], 1); $R['frame_p50_ms'] = [Math]::Round($fr[0], 1); $pc = [Heart]::Pictures(); $R['picture_p50_ms'] = [Math]::Round($pc[0], 1); $R['picture_p95_ms'] = [Math]::Round($pc[1], 1); $R['frame_count'] = $fr[2]; Write-Host "  frames: $([Heart]::Late())"
-    [Heart]::Paused = $false; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20); Stop-SshLanBusyMotion; & $script:Press (Find $(if ($Now) { 'BtnConnect' } else { 'BtnLanScan' }))
+    # and with nothing working, when only the dots on the cables move: reported beside it, because the bar is not up most of the day
+    Stop-SshLanBusyMotion; [Heart]::FramesOn() } { ([Heart]::Now - $script:T0) -gt 5000 }
+& $add 'open_window' {
+    $fr = [Heart]::FramesOff(); $R['frame_dots_p95_ms'] = [Math]::Round($fr[1], 1); $R['frame_dots_p50_ms'] = [Math]::Round($fr[0], 1); Write-Host "  dots alone: $([Heart]::Late())"
+    [Heart]::Paused = $false; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20); & $script:Press (Find $(if ($Now) { 'BtnConnect' } else { 'BtnLanScan' }))
 } { $w = $(if ($Now) { $script:ConnectWin } else { $script:ScanWin }); $w -and $w.IsLoaded -and $w.Content.ActualWidth -gt 0 }
 & $add 'window_idle' { } { & $script:Idle } 90000
 & $add 'shot_5' { & $script:Shot $(if ($Now) { $script:ConnectWin } else { $script:ScanWin }) 'second-window' } { $true }

@@ -2,7 +2,8 @@
 # anything that asks Windows, the network or another program runs in a worker, and its result comes back here.
 # A worker is a runspace that keeps the app's functions loaded, so the next job starts at once.
 $script:UiJobs = New-Object 'System.Collections.Generic.List[object]'
-$script:UiIdle = New-Object 'System.Collections.Generic.Stack[object]'
+$script:UiIdle = New-Object 'System.Collections.Generic.List[object]'
+$script:UiKnows = @{}   # which work each worker has done before, by the worker's id
 $script:UiDone = New-Object 'System.Collections.Generic.Queue[object]'
 $script:UiAsks = New-Object 'System.Collections.Generic.Queue[object]'
 $script:UiPump = $null
@@ -63,10 +64,26 @@ function Start-UiWork([scriptblock]$Work, [hashtable]$With = @{}, [scriptblock]$
         $w = $script:UiWarming.Dequeue()
         if (-not $w.Handle -or -not $w.Handle.IsCompleted) { $w.Next = $job; return $job }
     }
-    $rs = $null
-    while ($script:UiIdle.Count) { $rs = $script:UiIdle.Pop(); if ("$($rs.RunspaceStateInfo.State)" -eq 'Opened') { break }; $rs = $null }
-    Invoke-UiJob $job $rs
+    Invoke-UiJob $job (Get-UiWorker $job.Text)
     return $job
+}
+
+# a free worker, or nothing. PowerShell reads and compiles a function again in every worker that meets it, so the same picture took one that
+# had drawn it before half as long as one that had not: work goes back to the worker that knows it, anything new to the one that knows least
+function Get-UiWorker([string]$Text = '') {
+    for ($i = $script:UiIdle.Count - 1; $i -ge 0; $i--) {
+        if ("$($script:UiIdle[$i].RunspaceStateInfo.State)" -ne 'Opened') { $script:UiKnows.Remove($script:UiIdle[$i].InstanceId); $script:UiIdle.RemoveAt($i) }
+    }
+    $best = -1; $least = [int]::MaxValue
+    for ($i = $script:UiIdle.Count - 1; $i -ge 0; $i--) {
+        $knows = $script:UiKnows[$script:UiIdle[$i].InstanceId]
+        if ($Text -and $knows -and $knows.ContainsKey($Text)) { $best = $i; break }
+        $n = if ($knows) { $knows.Count } else { 0 }
+        if ($n -lt $least) { $least = $n; $best = $i }
+    }
+    if ($best -lt 0) { return $null }
+    $rs = $script:UiIdle[$best]; $script:UiIdle.RemoveAt($best)
+    return $rs
 }
 
 function Invoke-UiJob($job, $rs) {
@@ -94,12 +111,14 @@ function Add-UiLater([scriptblock]$Do, $Arg = $null) {
     if (-not $script:UiLaterTimer) {
         $script:UiLaterTimer = [System.Windows.Threading.DispatcherTimer]::new([System.Windows.Threading.DispatcherPriority]::Input)
         $script:UiLaterTimer.Interval = [TimeSpan]::FromMilliseconds(15)
-        $script:UiLaterTimer.Add_Tick({
-            $script:UiLaterTimer.Stop()
+        # at the end of the line, not from inside the tick: after a slow drawing the timer is due at once, ahead of a click that came in during it
+        $script:UiLaterAction = [Action]{
+            if (-not $script:UiLater.Count) { return }
             $x = $script:UiLater.Dequeue()
             try { & $x.Do $x.Arg } catch { Add-Log ('[!] ' + $_.Exception.Message) }
             if ($script:UiLater.Count -and -not $script:UiClosed) { $script:UiLaterTimer.Start() }
-        })
+        }
+        $script:UiLaterTimer.Add_Tick({ $script:UiLaterTimer.Stop(); [void]$script:UiLaterTimer.Dispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Input, $script:UiLaterAction) })
     }
     if (-not $script:UiLaterTimer.IsEnabled) { $script:UiLaterTimer.Start() }
 }
@@ -166,7 +185,13 @@ function Complete-UiJob {
     $rs = $j.Rs
     try { $j.Ps.Dispose() } catch { }
     if ($j.Next -and "$($rs.RunspaceStateInfo.State)" -eq 'Opened') { Invoke-UiJob $j.Next $rs; return }
-    if ($script:UiIdle.Count -lt 4 -and "$($rs.RunspaceStateInfo.State)" -eq 'Opened') { $script:UiIdle.Push($rs) } elseif ($rs) { try { $rs.CloseAsync() } catch { } }
+    if ($rs -and "$($rs.RunspaceStateInfo.State)" -eq 'Opened') {
+        if ($j.Text) { if (-not $script:UiKnows[$rs.InstanceId]) { $script:UiKnows[$rs.InstanceId] = @{} }; $script:UiKnows[$rs.InstanceId][$j.Text] = $true }
+        $script:UiIdle.Add($rs)
+        # four are kept: the one that knows least goes
+        $rs = if ($script:UiIdle.Count -gt 4) { Get-UiWorker }
+    }
+    if ($rs) { $script:UiKnows.Remove($rs.InstanceId); try { $rs.CloseAsync() } catch { } }
     if ($script:UiClosed) { return }
     if ($j.Log -and $j.Error) { Add-Log "[!] $($j.Error)" }
     if ($j.Then) { try { & $j.Then $j } catch { Add-Log ('[!] ' + $_.Exception.Message) } }
