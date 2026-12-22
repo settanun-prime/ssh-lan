@@ -272,7 +272,7 @@ function Add-SideRows([object[]]$Rows) {
             $btn = [Windows.Controls.Button]::new()
             $btn.Style = $body.FindResource('MapIcon')
             $btn.Content = [string][char]0xE8C8; $btn.Tag = [string]$r.Copy; $btn.ToolTip = "คัดลอก $($r.Copy)"; $btn.VerticalAlignment = 'Top'
-            $btn.Add_Click({ param($s) [Windows.Clipboard]::SetText([string]$s.Tag); Add-Log "คัดลอก $($s.Tag) แล้ว" })
+            $btn.Add_Click({ param($s) Copy-Text ([string]$s.Tag) "คัดลอก $($s.Tag) แล้ว" })
             [Windows.Controls.Grid]::SetColumn($btn, 2)
             [void]$g.Children.Add($btn)
         }

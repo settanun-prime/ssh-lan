@@ -34,3 +34,21 @@ jobs:
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File new\tests\real\ssh-on-off.ps1 -AppRoot "$PWD\new"
           exit $LASTEXITCODE
+  # presses every button of the app, with three more Windows machines on the network to pair with, and prints what each one did
+  buttons:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Three more Windows machines
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\real\second-pc.ps1
+      - name: Press every button
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\shots" | Out-Null
+          powershell -NoProfile -STA -ExecutionPolicy Bypass -File tests\real\buttons.ps1 -AppRoot "$PWD" -Shots "$env:RUNNER_TEMP\shots"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: buttons, path: '${{ runner.temp }}/shots' }
