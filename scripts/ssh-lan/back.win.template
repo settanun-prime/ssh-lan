@@ -1,27 +1,27 @@
 $d="$env:USERPROFILE\.ssh";$c="$d\config";$k="$d\$i";$s=("$env:SSH_CONNECTION" -split ' ')[0];if($s -match '^\d+(\.\d+){3}$'){$a=$s}
 $e={param($x)[regex]::Escape($x)};$t='';if(Test-Path $c){$t=[IO.File]::ReadAllText($c)}
 $f=[regex]::Match($m,'hostkey=\S+').Value
-function B($x){[regex]::Match($t,'(?ms)^[ \t]*Host[ \t]+'+(&$e $x)+'(?=\s|$).*?(?=^[ \t]*(Host|Match)\s|\z)','IgnoreCase')}
-function HN($y){[regex]::Match($y.Value,'(?im)^[ \t]*HostName[ \t]+(\S+)').Groups[1].Value}
+function B($x){[regex]::Match($t,'(?ms)^\s*Host\s+'+(&$e $x)+'(?=\s|$).*?(?=^\s*(Host|Match)\s|\z)','IgnoreCase')}
+function HN($y){[regex]::Match($y.Value,'(?im)^\s*HostName\s+(\S+)').Groups[1].Value}
 function O($y){$y.Success -and ($y.Value -notmatch (&$e $i) -or ($f -and $y.Value -match 'hostkey=' -and $y.Value -notmatch (&$e $f) -and (HN $y) -ne $a))}
 $o=$n;foreach($x in $o,"$o-lan","$o-$($a.Split('.')[3])"){$n=$x;$b=B $n;if(-not(O $b)){break}}
-$q=New-Object Net.Sockets.UdpClient;$w='';try{$q.Connect($a,22);$w=$q.Client.LocalEndPoint.Address.IPAddressToString}catch{};$q.Close()
+$q=New-Object Net.Sockets.UdpClient;$w='';try{$q.Connect($a,22);$w="$($q.Client.LocalEndPoint.Address)"}catch{};$q.Close()
 if($set){
-New-Item -Force -ItemType Directory $d|Out-Null
-if(-not(Test-Path "$k.pub")){Start-Process ssh-keygen -ArgumentList '-q','-t','ed25519','-N','""','-f',('"'+$k+'"') -NoNewWindow -Wait}
-if($t){Copy-Item $c "$c.ssh-lan.bak" -Force}
-if($b.Success){$v=$b.Value;foreach($r in @('HostName',$a),@('User',$u)){$y=$r[1];$v=[regex]::Replace($v,"(?im)^([ \t]*$($r[0])[ \t]+)[^\r\n]+",{param($z)$z.Groups[1].Value+$y})}
-if($m){$v=[regex]::Replace($v,'(?im)^[ \t]*# ssh-lan[^\r\n]*',"  $m")}
+$null=md -Force $d
+if(-not(Test-Path "$k.pub")){saps ssh-keygen ('-q -t ed25519 -N "" -f "'+$k+'"') -NoNewWindow -Wait}
+if($t){cp $c "$c.ssh-lan.bak" -Force}
+if($b.Success){$v=$b.Value;foreach($r in @('HostName',$a),@('User',$u)){$y=$r[1];$v=[regex]::Replace($v,"(?im)^(\s*$($r[0])\s+)[^\r\n]+",{param($z)$z.Groups[1].Value+$y})}
+if($m){$v=[regex]::Replace($v,'(?im)^\s*# ssh-lan[^\r\n]*',"  $m")}
 $t=$t.Remove($b.Index,$b.Length).Insert($b.Index,$v)}
 else{$l=@("Host $n","  HostName $a","  User $u","  IdentityFile ~/.ssh/$i",'  IdentitiesOnly yes','  StrictHostKeyChecking accept-new');if($m){$l+="  $m"}
-$l=($l -join "`r`n")+"`r`n";$g=[regex]::Match($t,'(?im)^[ \t]*(Host[ \t][^\r\n]*[*?]|Match[ \t])')
+$l=($l -join "`r`n")+"`r`n";$g=[regex]::Match($t,'(?im)^\s*(Host\s[^\r\n]*[*?]|Match\s)')
 if($g.Success){$t=$t.Insert($g.Index,"$l`r`n")}else{$t=$t.TrimEnd();if($t){$t+="`r`n`r`n"};$t+=$l}}
 [IO.File]::WriteAllText($c,$t);$b=B $n
-if($h){$j="$d\known_hosts";if(Test-Path $j){ssh-keygen -R $a *>$null};Add-Content $j "`r`n$a $h" -Encoding ascii}
+if($h){$j="$d\known_hosts";if(Test-Path $j){ssh-keygen -R $a *>$null};Add-Content $j "`r`n$a $h"}
 }elseif(-not $b.Success){"SSHLAN name= ip=$a rc=-2 from=$w";exit}
 elseif((HN $b) -ne $a -and -not($f -and $b.Value -match (&$e $f))){"SSHLAN name=$n ip=$a rc=-3 from=$w";exit}
 $q=New-Object Net.Sockets.TcpClient;$z='';try{if(-not $q.ConnectAsync((HN $b),22).Wait(6000)){$z='TimedOut'}}catch{$z="$($_.Exception.GetBaseException().SocketErrorCode)"};$q.Close()
 if($z){"SSHLAN name=$n ip=$a rc=255 from=$w",$z;exit}
-$r=255;$j="$env:TEMP\ssh-lan-$PID";$y=Start-Process ssh -ArgumentList '-n','-o','BatchMode=yes','-o','ConnectTimeout=6',$n,'exit' -NoNewWindow -PassThru -RedirectStandardOutput "$j.1" -RedirectStandardError "$j.2";$null=$y.Handle
+$r=255;$j="$env:TEMP\ssh-lan-$PID";$y=saps ssh "-n -oBatchMode=yes -oConnectTimeout=6 $n exit" -NoNewWindow -PassThru -RedirectStandardOutput "$j.1" -RedirectStandardError "$j.2";$null=$y.Handle
 if($y.WaitForExit(15000)){$r=$y.ExitCode}else{$y.Kill();$z='TimedOut'}
-"SSHLAN name=$n ip=$a rc=$r from=$w",$z;Get-Content "$j.2";Remove-Item "$j.?"
+"SSHLAN name=$n ip=$a rc=$r from=$w",$z;gc "$j.2";ri "$j.?"
