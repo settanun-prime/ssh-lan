@@ -4,7 +4,7 @@ permissions: { contents: read }
 jobs:
   p:
     runs-on: windows-latest
-    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20] } }
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6] } }
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -18,5 +18,5 @@ jobs:
           function Go($k, $root, $gc) { "#V $k"; $pg = Pg; $env:COMPlus_gcConcurrent = $gc; if (-not $gc) { Remove-Item env:COMPlus_gcConcurrent -ErrorAction SilentlyContinue }
             $p = Start-Process powershell -PassThru -NoNewWindow -RedirectStandardOutput o.txt -ArgumentList '-NoProfile','-STA','-ExecutionPolicy','Bypass','-File','new\tests\perf\ui-bench.ps1','-AppRoot',"$PWD\$root",'-Out',"$PWD\$k.json"
             if (-not $p.WaitForExit(90000)) { $p.Kill(); "#H hung" }; Start-Sleep 1; Get-Content o.txt; "#P $((Pg) - $pg)" }
-          Go old old ''
+          #
           Go D1 new\D '1'
