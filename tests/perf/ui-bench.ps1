@@ -15,10 +15,22 @@ public static class Heart {
   [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool GetThreadTimes(IntPtr h, out long c, out long e, out long k, out long u);
   public static double Cpu { get { long c, e, k, u; GetThreadTimes(GetCurrentThread(), out c, out e, out k, out u); return (k + u) / 10000.0; } }
   public static double Now { get { return W.Elapsed.TotalMilliseconds; } }
+  static double pending; public static readonly List<string> Stacks = new List<string>();
+  // what the window's thread is doing whenever it has not answered for 60 ms
+  public static void Watch(Dispatcher d) {
+    var t = new Thread(() => { while (!d.HasShutdownStarted) { Thread.Sleep(15); double p = pending; if (p == 0 || Now - p < 60) continue;
+      double at = Now; string txt = "?";
+#pragma warning disable 618
+      try { d.Thread.Suspend(); StackTrace st = null; try { st = new StackTrace(d.Thread, false); } finally { d.Thread.Resume(); }
+        txt = string.Join(" < ", st.GetFrames().Take(400).Select(f => { var m = f.GetMethod(); return (m.DeclaringType == null ? "" : m.DeclaringType.Name + ".") + m.Name; }).Where(n => !n.StartsWith("UpdateDelegates") && !n.Contains("Interpre") && !n.StartsWith("Instruction") && !n.Contains("CallSite")).Take(26).ToArray()); } catch (Exception e) { txt = e.GetType().Name; }
+#pragma warning restore 618
+      Stacks.Add(string.Format("{0:0} (waiting {1:0}) {2}", at, at - p, txt)); } });
+    t.IsBackground = true; t.Priority = ThreadPriority.Highest; t.Start();
+  }
   public static void Start(Dispatcher d) {
     var t = new Thread(() => { var ev = new AutoResetEvent(false);
-      while (!d.HasShutdownStarted) { if (Paused) { Thread.Sleep(20); continue; } double s = Now;
-        d.BeginInvoke(DispatcherPriority.Input, (Action)(() => { lock (Log) Log.Add(new double[] { s, Now - s }); ev.Set(); }));
+      while (!d.HasShutdownStarted) { if (Paused) { Thread.Sleep(20); continue; } double s = Now; pending = s;
+        d.BeginInvoke(DispatcherPriority.Input, (Action)(() => { pending = 0; lock (Log) Log.Add(new double[] { s, Now - s }); ev.Set(); }));
         if (!ev.WaitOne(120000)) return; Thread.Sleep(4); } });
     t.IsBackground = true; t.Priority = ThreadPriority.AboveNormal; t.Start();
   }
@@ -97,28 +109,19 @@ $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name;
     $R['idle_cpu_pct_of_core'] = [Math]::Round(100 * ((Get-Process -Id $PID).TotalProcessorTime.TotalMilliseconds - $script:Cpu0) / ([Heart]::Now - $script:C0), 1)
  [Heart]::FramesOn() } { ([Heart]::Now - $script:T0) -gt 5000 }
 if ($Trace) {
+    $keep = @($steps.ToArray() | Where-Object { $_.Name -in 'startup', 'first_scan', 'test_button', 'find_ssh_hosts' }); $steps.Clear(); foreach ($k in $keep) { $steps.Enqueue($k) }
     $say = { param($What) $fr = [Heart]::FramesOff(); $pc = [Heart]::Pictures(); Write-Host ("  frames {0}: arrived p50 {1:0.0} p95 {2:0.0}, pictures p50 {3:0.0} p95 {4:0.0}, {5}" -f $What, $fr[0], $fr[1], $pc[0], $pc[1], $fr[2]) }
     $five = { ([Heart]::Now - $script:T0) -gt 4000 }
-    & $add 'x_noheart' { & $say 'as measured'; [Heart]::Paused = $true; [Heart]::FramesOn() } $five
-    & $add 'x_nodrive' { & $say 'without the knocking'; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(1000); [Heart]::FramesOn() } $five
-    & $add 'x_nopulse' { & $say 'and the bench asleep'
-        $still = { param($el) if ($el -is [Windows.UIElement] -and $el.HasAnimatedProperties) { $el.BeginAnimation([Windows.UIElement]::OpacityProperty, $null) }; for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($el); $i++) { & $still ([Windows.Media.VisualTreeHelper]::GetChild($el, $i)) } }
-        & $still $window; [Heart]::FramesOn() } $five
-    & $add 'x_busy' { & $say 'and no pulses'; Start-SshLanBusyMotion; [Heart]::FramesOn() } $five
-    & $add 'x_nomap' { & $say 'with the busy bar running'; Stop-SshLanBusyMotion; Show-MainTab 'log'; [Heart]::FramesOn() } $five
-    & $add 'x_model' { & $say 'and no map'; [Heart]::Paused = $false; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20)
-        $script:TraceJob = Start-UiWork {
-            foreach ($i in 1..3) {
-                $w = [Diagnostics.Stopwatch]::StartNew(); $k = Get-SshLanDeviceKinds; $a = $w.ElapsedMilliseconds; $l = Get-SshLanTsLinks; $b = $w.ElapsedMilliseconds
-                $m = Get-SshLanTopologyModel $rows $null @() $k $null $null $l; $c = $w.ElapsedMilliseconds; $y = Get-SshLanTopologyLayout $m 'link' '' 900; $d = $w.ElapsedMilliseconds; $s = Get-SshLanMapSignature $m
-                "kinds $a links $b model $c layout $d signature $($w.ElapsedMilliseconds)"
-            }
-            foreach ($i in 1..2) {
-                $w = [Diagnostics.Stopwatch]::StartNew(); [void](Get-SshLanTailscalePeers); $a = $w.ElapsedMilliseconds; [void](Get-SshLanLatestAudit); $b = $w.ElapsedMilliseconds; [void](Get-SshLanLocalKindFacts); $c = $w.ElapsedMilliseconds; [void](Get-SshLanSshTraffic)
-                "tailscale $a audit $b local $c ssh $($w.ElapsedMilliseconds)"
-                $w.Restart(); [void](Find-SshLanLanDevices '' { param($r) "  rows after $($w.ElapsedMilliseconds)" | Out-Null }); "scan $($w.ElapsedMilliseconds)"
-            }
-        } @{ rows = $script:FakeRows } { param($j) $j.Result | ForEach-Object { Write-Host "  $_" }; Write-Host "  $($j.Error)"; $script:TraceJob = $null } } { -not $script:TraceJob }
+    & $add 'x_busy' { $R.Remove('startup_block_ms'); foreach ($l in [Heart]::Stacks) { $n = 0; if ($l -match '^(\d+) (.*)$') { Write-Host "  at $([int]$Matches[1] - [int]$script:LoadedH) $($Matches[2])" } }
+        [Heart]::Stacks.Clear(); [Heart]::Paused = $true; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(500); Start-SshLanBusyMotion; [Heart]::FramesOn() } $five
+    & $add 'x_dot' { & $say 'busy bar'; Stop-SshLanBusyMotion
+        $script:XD = New-Object Windows.Shapes.Ellipse; $XD.Width = 9; $XD.Height = 9; $XD.HorizontalAlignment = 'Left'; $XD.VerticalAlignment = 'Top'; $XD.Fill = [Windows.Media.Brushes]::Green; $XD.RenderTransform = New-Object Windows.Media.TranslateTransform
+        [void]$window.Content.Children.Add($XD); $XD.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $ea); [Heart]::FramesOn() } $five
+    & $add 'x_dotnormal' { & $say 'dot in the app'; [Threading.Thread]::CurrentThread.Priority = 'Normal'; [Heart]::FramesOn() } $five
+    & $add 'x_small' { & $say 'dot, normal priority'; $window.WindowState = 'Minimized'
+        $script:XW = New-Object Windows.Window; $XW.Width = 300; $XW.Height = 200; $XW.ShowInTaskbar = $false; $window.Content.Children.Remove($XD); $XW.Content = $XD; $XW.Show(); [Heart]::FramesOn() } $five
+    & $add 'x_big' { & $say 'dot in a small window'; $XW.Width = 1000; $XW.Height = 720; [Heart]::FramesOn() } $five
+    & $add 'x_last' { & $say 'dot in a big window'; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20) } { $true }
     & $add 'x_end' { $script:Finish.Invoke() } { $true }
 }
 & $add 'open_scan_window' {
@@ -175,16 +178,7 @@ $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20)
 $script:Drive.Add_Tick({
     try {
         if (-not $window -or -not $window.IsLoaded) { return }
-        if (-not $script:LoadedAt) { $script:LoadedAt = [Diagnostics.Stopwatch]::GetTimestamp(); $script:LoadedH = [Heart]::Now; [Heart]::Start($window.Dispatcher)
-            if ($Trace) {
-                $script:Orig = @{}
-                foreach ($n in 'Set-MapModel', 'Show-MapLayout', 'Step-MapDraw', 'Complete-UiJob', 'Step-UiJobs', 'Update-MapFlow', 'Start-UiWork', 'Invoke-UiJob', 'Start-UiJobNow', 'Start-MapRefresh', 'Show-Chrome', 'Set-ChromeRole', 'Start-VisibleChrome', 'Add-Log', 'Show-MainTab', 'Start-MapLoadMotion', 'Stop-MapLoadMotion', 'Update-SshLanUpdateButton', 'Get-SshLanTopologyLayout', 'Add-MapFlowSample', 'Set-MapEdgeFlow', 'Select-MapNode', 'Invoke-Logged', 'Start-SubnetChoices', 'Update-MapFlowStates', 'New-MapText', 'Find-Map', 'Get-MapLayoutWidth', 'Stop-MapFlowDots', 'New-MapBrush', 'Add-MapChild', 'Add-MapNode', 'Add-MapEdge', 'Add-MapTrunk', 'Start-MapAnim', 'Test-MapMotion') {
-                    $c = Get-Command $n -CommandType Function -ErrorAction SilentlyContinue
-                    if (-not $c) { Write-Host "no $n"; continue }
-                    $script:Orig[$n] = $c.ScriptBlock
-                    Set-Item "function:script:$n" ([scriptblock]::Create("`$xs = [Heart]::Now; `$xc = [Heart]::Cpu; `$xg = [GC]::CollectionCount(0), [GC]::CollectionCount(2); try { & `$script:Orig['$n'] @args } finally { `$xd = [Heart]::Now - `$xs; if (`$xd -gt 20 -or '$n' -in 'Set-MapModel', 'Start-MapRefresh', 'Start-UiJobNow', 'Step-MapDraw') { Write-Host ('  {0,7:0} {1} took {2:0} cpu {3:0} gc {4} {5}' -f (`$xs - `$script:LoadedH), '$n', `$xd, ([Heart]::Cpu - `$xc), ([GC]::CollectionCount(0) - `$xg[0]), ([GC]::CollectionCount(2) - `$xg[1])) } }"))
-                }
-            }
+        if (-not $script:LoadedAt) { $script:LoadedAt = [Diagnostics.Stopwatch]::GetTimestamp(); $script:LoadedH = [Heart]::Now; [Heart]::Start($window.Dispatcher); if ($Trace) { [Heart]::Watch($window.Dispatcher) }
         }
         # when the last control of the left panel can be read
         if (-not $R.Contains('controls_ready_ms') -and $script:LoadedAt) {
