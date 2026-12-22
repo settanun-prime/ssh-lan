@@ -269,6 +269,7 @@ Step 'หน้าหลัก' 'BtnUpdate,CloseWindow' 'มีเวอร์�
 $script:Cur = $null; $script:Phase = ''
 $script:Drive = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input); $script:Drive.Interval = [TimeSpan]::FromMilliseconds(120)
 $script:Drive.Add_Tick({
+    [Guard]::Tick()
     if (-not $window -or -not $window.IsLoaded) { return }
     $c = $script:Cur
     if (-not $c) {
@@ -283,7 +284,7 @@ $script:Drive.Add_Tick({
     $late = ((Get-Date) - $script:StepAt).TotalSeconds -gt $c.Max
     $over = $false; if (-not $script:Error1) { try { $over = -not [Answer]::Open() -and [bool](& $c.Until) } catch { $script:Error1 = "waiting: $($_.Exception.Message)" } }
     if (-not $over -and -not $late -and -not $script:Error1) { $script:DoneSince = $null; return }
-    if ($over) { if (-not $script:DoneSince) { $script:DoneSince = Get-Date }; if (((Get-Date) - $script:DoneSince).TotalMilliseconds -lt 500) { return } }
+    if ($over) { if (-not $script:DoneSince) { $script:DoneSince = Get-Date; $script:DoneTicks = 0 }; $script:DoneTicks++; if ($script:DoneTicks -lt 5 -or ((Get-Date) - $script:DoneSince).TotalMilliseconds -lt 500) { return } }   # looked at five times: a dialog that is slow to open is not "nothing happened"
     $why = $script:Error1; $detail = ''
     if (-not $why -and $late) { $why = "not over after $($c.Max) s: $((LogText) -split "`n" | Select-Object -Last 3)" }
     if (-not $why) { try { $detail = "$(@(& $c.Check) -join ' ')".Trim() } catch { $why = $_.Exception.Message } }
