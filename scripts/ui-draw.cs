@@ -322,36 +322,37 @@ public static class SshLanDraw {
             Put(canvas, dot, -4.5, -4.5, 4);
             // dot k starts k/n of the trip in, now: a positive delay would leave it resting at the canvas corner until its turn
             int begin = -(int)Math.Round((double)k * ms / count);
-            Walk(new Walker { On = tt, Way = pts, At = at, Ms = ms, Since = watch.ElapsedMilliseconds + begin });
+            Walk(new Walker { Look = dot, On = tt, Way = pts, At = at, Ms = ms, Since = watch.ElapsedMilliseconds + begin });
             var h = new Hashtable(StringComparer.OrdinalIgnoreCase); h["El"] = dot; h["Tt"] = tt; h["Fwd"] = forward; h["Begin"] = begin; made.Add(h);
         }
         return made;
     }
     // The dots are walked along by one timer, not by WPF animations: an animation with no end makes WPF draw without a pause, and then a click
     // waits up to 56 ms for its turn (95% of clicks, measured, with two dots). Walked by a timer at the same 60 steps a second it waits 0.1 ms
-    sealed class Walker { public TranslateTransform On; public List<Point> Way; public double[] At; public int Ms; public long Since; }
+    sealed class Walker { public UIElement Look; public TranslateTransform On; public List<Point> Way; public double[] At; public int Ms; public long Since; }
     static readonly List<Walker> walkers = new List<Walker>();
     static readonly System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
     static System.Windows.Threading.DispatcherTimer walk;
     static void Walk(Walker w) {
-        walkers.Add(w); Step(w, watch.ElapsedMilliseconds);
+        walkers.Add(w); Step(w, watch.ElapsedMilliseconds); if (resting) w.Look.Visibility = Visibility.Hidden;
         if (walk == null) {
             walk = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
             walk.Tick += delegate { long now = watch.ElapsedMilliseconds; foreach (var one in walkers) Step(one, now); };
         }
         Pace();
     }
-    // while the progress bar slides WPF draws every picture anyway: then the dots step with the pictures, so the two never drift apart
-    // (stepping between them made 1 picture in 20 late), every second one, which is as smooth to the eye and half the work. With the bar
-    // gone the timer has them again and WPF rests in between
-    static readonly List<TranslateTransform> sliding = new List<TranslateTransform>(); static bool withPictures; static int turn;
+    // while the progress bar slides, the bar is the one thing that moves: the dots leave the map and are back, where they would have been,
+    // when it ends. Spread over the whole map they made up half of the work of every picture (1.8 s of processor time in 10 s against
+    // 0.9 s), and up to 1 picture in 20 came late while the person was watching the bar
+    static readonly List<TranslateTransform> sliding = new List<TranslateTransform>(); static bool resting;
     static void Pace() {
-        bool on = walkers.Count > 0, pictures = on && sliding.Count > 0;
-        if (pictures != withPictures) { withPictures = pictures; if (pictures) CompositionTarget.Rendering += Picture; else CompositionTarget.Rendering -= Picture; }
+        if (resting != (sliding.Count > 0)) {
+            resting = !resting; long now = watch.ElapsedMilliseconds;
+            foreach (var one in walkers) { if (!resting) Step(one, now); one.Look.Visibility = resting ? Visibility.Hidden : Visibility.Visible; }
+        }
         if (walk == null) return;
-        if (on && !pictures) { if (!walk.IsEnabled) walk.Start(); } else walk.Stop();
+        if (walkers.Count > 0 && !resting) { if (!walk.IsEnabled) walk.Start(); } else walk.Stop();
     }
-    static void Picture(object s, EventArgs e) { if ((++turn & 1) == 0) return; long now = watch.ElapsedMilliseconds; foreach (var one in walkers) Step(one, now); }
     // WPF waits for its next picture on a Windows timer, and when that timer comes a moment late the picture is skipped: 1 in 16 while the
     // bar slid, on a PC that does nothing else. So while a light slides, a thread watches the time since the last picture and asks for the
     // next one when it is due. It never makes more pictures than the screen shows, and it ends with the bar

@@ -56,6 +56,12 @@ jobs:
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\shots" | Out-Null
           powershell -NoProfile -STA -ExecutionPolicy Bypass -File tests\real\buttons.ps1 -AppRoot "$PWD" -Shots "$env:RUNNER_TEMP\shots"
           exit $LASTEXITCODE
+      - name: Press the button that asks for administrator rights
+        if: always()
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\real\admin-button.ps1 -AppRoot "$PWD"
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: buttons, path: '${{ runner.temp }}/shots' }

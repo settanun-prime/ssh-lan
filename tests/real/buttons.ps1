@@ -304,7 +304,7 @@ Start-Sleep -Seconds 6
 $again = @(Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -ge $script:Closing -and ($_.Name -eq 'SSH LAN.exe' -or $_.CommandLine -match 'app\.ps1') -and $_.ProcessId -ne $PID })
 Note 'หน้าหลัก' 'BtnUpdate,CloseWindow' 'เปิดใหม่เป็นเวอร์ชันล่าสุด' $(if ($again.Count) { 'ok' } else { 'FAILED' }) $(if ($again.Count) { 'หน้าต่างเดิมปิด แอปใหม่เปิดขึ้นมา' } else { 'no new app' })
 $again | ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force } catch { } }
-$script:Known['BtnAdmin'] = $true; Note 'หน้าหลัก' 'BtnAdmin' 'เปิดใหม่แบบผู้ดูแล' 'NOT RUN' 'เครื่องทดสอบเป็นผู้ดูแลอยู่แล้ว ปุ่มจึงไม่ขึ้น และหน้าต่างยืนยันของ Windows ต้องให้คนกด'
+$script:Known['BtnAdmin'] = $true; Note 'หน้าหลัก' 'BtnAdmin' 'เปิดใหม่แบบผู้ดูแล' 'other' 'ตรวจแยกใน admin-button.ps1 เพราะตัวทดสอบนี้เป็นผู้ดูแลอยู่แล้ว ปุ่มจึงไม่ขึ้น'
 foreach ($n in $script:Controls) { if (-not $script:Known.ContainsKey($n) -and $n -notin 'InviteUrl', 'InviteSh', 'InviteCode', 'ToggleButton') { Note '-' $n 'no step presses this' 'FAILED' } }
 $bad = @($script:Rows | Where-Object Result -eq 'FAILED'); $left = $steps.Count
 $md = @("| หน้าจอ | ปุ่ม | ที่ลอง | ผล | รายละเอียด |", '|---|---|---|---|---|') + @($script:Rows | ForEach-Object { "| $($_.Screen) | $($_.Button) | $($_.Did) | $($_.Result) | $("$($_.Detail)" -replace '\|', '/') |" })
