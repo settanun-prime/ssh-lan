@@ -2,12 +2,6 @@ name: probe-shots
 on: { push: { branches: ['claude/probe-shots'] } }
 permissions: { contents: read }
 jobs:
-  t:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - shell: powershell
-        run: powershell -NoProfile -STA -ExecutionPolicy Bypass -File tests\run.ps1; exit $LASTEXITCODE
   b:
     runs-on: windows-latest
     strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] } }
@@ -23,5 +17,8 @@ jobs:
           $p = Start-Process powershell -PassThru -NoNewWindow -RedirectStandardOutput o.txt -RedirectStandardError e.txt -ArgumentList '-NoProfile','-STA','-ExecutionPolicy','Bypass','-File','tests\real\buttons.ps1','-AppRoot',"$PWD",'-Shots',"$env:RUNNER_TEMP\shots"
           $null = $p.Handle; $size = 0; $quiet = 0; $t = 0
           while (-not $p.HasExited) { Start-Sleep 5; $t += 5; $s = (Get-Item o.txt).Length; if ($s -ne $size) { if ($quiet -gt 60) { "#Q quiet $quiet s until $t s" }; $size = $s; $quiet = 0 } else { $quiet += 5 }
-            if ($quiet -ge 300) { "#H hung after $t s"; Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { "#W $($_.Id) $($_.ProcessName) $($_.MainWindowTitle) responding $($_.Responding) cpu $($_.CPU)" }; Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)" | ForEach-Object { "#C $($_.Name) $($_.CommandLine)" }; "#P cpu $($p.TotalProcessorTime)"; $p.Kill(); break } }
+            if ($quiet -ge 130 -and $t -lt 400) { "#H hung after $t s"
+              $cdb = @(Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe', 'C:\Program Files\Windows Kits\10\Debuggers\x64\cdb.exe' -ErrorAction SilentlyContinue)[0]; "#D $cdb"
+              if ($cdb) { Start-Process $cdb.FullName -NoNewWindow -RedirectStandardOutput d.txt -ArgumentList '-p',$p.Id,'-c','".loadby sos clr;!syncblk;~*e !clrstack;~*kc 30;qd"'; $w = 0; while ($w -lt 150 -and (Get-Process cdb -ErrorAction SilentlyContinue)) { Start-Sleep 2; $w += 2 }; Get-Content d.txt | ForEach-Object { "#S $_" } }
+              Get-Content o.txt -Encoding UTF8 | Select-Object -Last 3; $p.Kill(); break } }
           Get-Content o.txt -Encoding UTF8; Get-Content e.txt; "#E exit $($p.ExitCode) after $t s"
