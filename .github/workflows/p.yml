@@ -1,0 +1,22 @@
+name: probe-frames
+on: { push: { branches: ['claude/probe-frames'] } }
+permissions: { contents: read }
+jobs:
+  p:
+    runs-on: windows-latest
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] } }
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: new }
+      - uses: actions/checkout@v4
+        with: { path: old, ref: c74b92cd47bf46f1e3f22642ab5a9601a7bc50c0 }
+      - shell: powershell
+        run: |
+          $ErrorActionPreference = "Continue"; $env:ONLY1 = '1'
+          function Go($k, $root, $gc) { "#V $k"; $env:COMPlus_gcConcurrent = $gc; if (-not $gc) { Remove-Item env:COMPlus_gcConcurrent -ErrorAction SilentlyContinue }
+            $p = Start-Process powershell -PassThru -NoNewWindow -RedirectStandardOutput o.txt -ArgumentList '-NoProfile','-STA','-ExecutionPolicy','Bypass','-File','new\tests\perf\ui-bench.ps1','-AppRoot',"$PWD\$root",'-Out',"$PWD\$k.json"
+            if (-not $p.WaitForExit(90000)) { $p.Kill(); "#H hung" }; Start-Sleep 1; Get-Content o.txt }
+          Go old old ''
+          $two = if ([int]'${{ matrix.n }}' % 2) { 'A', 'B' } else { 'B', 'A' }
+          foreach ($r in 1..3) { foreach ($k in $two) { Go "$k$r" "new\$k" '1' } }

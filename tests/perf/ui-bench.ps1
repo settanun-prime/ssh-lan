@@ -218,6 +218,8 @@ $script:Drive.Add_Tick({
         $st = [Heart]::TakeStacks()
         if ($s[0] -gt 100) { foreach ($l in $st) { if ($l -match '^(\d+) (.*)$') { Write-Host "    at $([int]$Matches[1] - [int]$script:LoadedH) $($Matches[2])" } } }
         $R["$($script:Cur.Name)_block_ms"] = [int]$s[0]
+        if ($env:ONLY1) { Write-Host "#S startup $([int]$s[0]) launch-extra"; foreach ($l in $st) { if ($l -match '^(\d+) (.*)$') { Write-Host "#T $([int]$Matches[1] - [int]$script:LoadedH) $($Matches[2])" } }
+            if ('SshLanDraw' -as [type] -and [SshLanDraw].GetField('Marks')) { foreach ($m in [SshLanDraw]::Marks) { $x = $m.Split(' ', 2); Write-Host "#M $([int](([long]$x[0] - $script:LoadedAt) * 1000 / [Diagnostics.Stopwatch]::Frequency)) $($x[1])" } }; [Environment]::Exit(0) }
         $R["$($script:Cur.Name)_p95_ms"] = [Math]::Round($s[1], 1)
         $R["$($script:Cur.Name)_total_ms"] = [int]($script:DoneAt - $script:T0)
         if ($late) { $R["$($script:Cur.Name)_timeout"] = $true }

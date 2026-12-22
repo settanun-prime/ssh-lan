@@ -1,0 +1,292 @@
+﻿<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SSH LAN - แผนผังเครือข่าย" Width="1380" Height="820" MinWidth="900" MinHeight="560"
+        WindowStartupLocation="CenterOwner" Background="#0B0F17"
+        FontFamily="Leelawadee UI, Segoe UI" FontSize="14" Foreground="#F4F7FB">
+  <!-- the main window's styles are copied in here by topology-ui.ps1 -->
+  <!--RESOURCES-->
+  <Grid Margin="18,14,18,14">
+    <Grid.Resources>
+      <!-- compact controls for a tool surface: no trailing arrow, width from the label, icon + text -->
+      <Style x:Key="MapTool" TargetType="Button">
+        <Setter Property="Foreground" Value="#DCE3F0"/>
+        <Setter Property="Background" Value="#151C2C"/>
+        <Setter Property="BorderBrush" Value="#2A3348"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="Height" Value="34"/>
+        <Setter Property="Padding" Value="12,0"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="Button">
+              <Border x:Name="B" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#1C2539"/><Setter TargetName="B" Property="BorderBrush" Value="#3A4560"/></Trigger>
+                <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Background" Value="#111725"/></Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#F5C451"/></Trigger>
+                <Trigger Property="IsEnabled" Value="False"><Setter TargetName="B" Property="Opacity" Value="0.45"/></Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+      <Style x:Key="MapPrimary" TargetType="Button" BasedOn="{StaticResource MapTool}">
+        <Setter Property="Foreground" Value="#1A1405"/>
+        <Setter Property="Background" Value="#F5C451"/>
+        <Setter Property="BorderBrush" Value="#F5C451"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="Button">
+              <Border x:Name="B" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#FFD36B"/></Trigger>
+                <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Background" Value="#E0AE3C"/></Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#FFFFFF"/></Trigger>
+                <Trigger Property="IsEnabled" Value="False"><Setter TargetName="B" Property="Opacity" Value="0.5"/></Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+      <Style x:Key="MapDanger" TargetType="Button" BasedOn="{StaticResource MapTool}">
+        <Setter Property="Foreground" Value="#FFE4EA"/><Setter Property="Background" Value="#3B1A26"/><Setter Property="BorderBrush" Value="#7A3048"/>
+      </Style>
+      <!-- one part of the view switch; Tag="on" marks the active one -->
+      <Style x:Key="MapSeg" TargetType="Button">
+        <Setter Property="Foreground" Value="#A8B3C7"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="Height" Value="28"/>
+        <Setter Property="Padding" Value="12,0"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="Button">
+              <Border x:Name="B" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#1C2539"/></Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="#F5C451"/></Trigger>
+                <Trigger Property="Tag" Value="on"><Setter TargetName="B" Property="Background" Value="#2A3348"/><Setter Property="Foreground" Value="#F4F7FB"/></Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+      <Style x:Key="MapIcon" TargetType="Button">
+        <Setter Property="Foreground" Value="#8F9BB3"/>
+        <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="Width" Value="26"/>
+        <Setter Property="Height" Value="24"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="Button">
+              <Border x:Name="B" Background="Transparent" CornerRadius="6">
+                <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#2A3348"/><Setter Property="Foreground" Value="#F4F7FB"/></Trigger>
+                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="Background" Value="#2A3348"/><Setter Property="Foreground" Value="#F5C451"/></Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+      <Style x:Key="MapLegend" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="#8F9BB3"/><Setter Property="FontSize" Value="12"/><Setter Property="Margin" Value="6,0,14,0"/><Setter Property="VerticalAlignment" Value="Center"/>
+      </Style>
+    </Grid.Resources>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="*"/>
+      <ColumnDefinition Width="Auto"/>
+    </Grid.ColumnDefinitions>
+
+    <!-- toolbar: scan, how to look at it, then what can be done with the whole network. Each view brings only its own controls -->
+    <WrapPanel Grid.Row="0" Grid.ColumnSpan="2" Margin="0,0,0,6">
+      <Button x:Name="BtnMapScan" IsEnabled="False" Style="{StaticResource MapPrimary}" Margin="0,0,10,6" ToolTip="สแกนวง LAN ใหม่ (F5) ปกติรีเฟรชเองทุก 30 วินาที">
+        <StackPanel Orientation="Horizontal">
+          <TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" Margin="0,1,8,0"/>
+          <TextBlock Text="สแกนใหม่" VerticalAlignment="Center"/>
+        </StackPanel>
+      </Button>
+      <Border Background="#121826" BorderBrush="#2A3348" BorderThickness="1" CornerRadius="8" Padding="3" Margin="0,0,10,6">
+        <StackPanel Orientation="Horizontal">
+          <Button x:Name="BtnMapLink" Style="{StaticResource MapSeg}" Content="เส้นเชื่อม" ToolTip="เราเตอร์อยู่กลาง สายลงไปหาแต่ละเครื่อง"/>
+          <Button x:Name="BtnMapGroup" Style="{StaticResource MapSeg}" Content="กลุ่ม" ToolTip="ไทล์จัดกลุ่ม เหมาะกับเครื่องจำนวนมาก"/>
+          <Button x:Name="BtnMapList" Style="{StaticResource MapSeg}" Content="รายการ" ToolTip="ตารางทุกเครื่อง เรียงตามคอลัมน์ได้ สแกนช่วง IP อื่นและบันทึกเป็น CSV ได้"/>
+        </StackPanel>
+      </Border>
+      <StackPanel x:Name="MapGroupPanel" Orientation="Horizontal" Margin="0,0,10,6" VerticalAlignment="Center" Visibility="Collapsed">
+        <TextBlock Text="จัดกลุ่มตาม" Foreground="#8F9BB3" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0"/>
+        <ComboBox x:Name="MapGroupBy" Width="132" Height="34" VerticalContentAlignment="Center">
+          <ComboBoxItem Content="วง IP" Tag="subnet" IsSelected="True"/>
+          <ComboBoxItem Content="คำนำหน้าชื่อ" Tag="prefix"/>
+          <ComboBoxItem Content="ชนิดเครื่อง" Tag="kind"/>
+        </ComboBox>
+      </StackPanel>
+      <StackPanel x:Name="MapRangePanel" Orientation="Horizontal" Margin="0,0,10,6" VerticalAlignment="Center" Visibility="Collapsed">
+        <TextBlock Text="ช่วง IP" Foreground="#8F9BB3" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0"/>
+        <TextBox x:Name="RangeBox" Width="150" Height="34" VerticalContentAlignment="Center"
+                 ToolTip="เว้นว่าง = วงของเราเตอร์ที่เครื่องนี้ต่ออยู่ (สายแลนและ Wi-Fi) วงอื่นพิมพ์เอง เช่น 192.0.2.0/24 หรือ 192.0.2.1-254 แล้วกด Enter"/>
+      </StackPanel>
+      <StackPanel x:Name="MapZoomPanel" Orientation="Horizontal" Margin="0,0,10,6" VerticalAlignment="Center">
+        <TextBlock Text="&#xE71F;" FontFamily="Segoe MDL2 Assets" Foreground="#8F9BB3" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0" ToolTip="ซูม (Ctrl + ล้อเมาส์)"/>
+        <Slider x:Name="MapZoom" Width="64" Minimum="0.5" Maximum="1.6" Value="1" VerticalAlignment="Center" AutomationProperties.Name="ซูมแผนผัง"/>
+      </StackPanel>
+      <Button x:Name="BtnAudit" Style="{StaticResource MapTool}" Content="ตรวจความปลอดภัย" Margin="0,0,10,6"
+              ToolTip="ดูว่าแต่ละเครื่องเปิดพอร์ตอะไร ใครเข้าได้ และเข้าจากอินเทอร์เน็ตได้ไหม แล้วปิดพอร์ตที่เสี่ยงได้จากหน้านั้น"/>
+      <Button x:Name="BtnMapSvg" Style="{StaticResource MapTool}" Content="บันทึก SVG" Margin="0,0,0,6" ToolTip="บันทึกแผนผังเป็นไฟล์ SVG (IP/MAC จริงถูกแทนที่โดยค่าเริ่มต้น ส่งต่อได้)"/>
+      <Button x:Name="BtnExport" Style="{StaticResource MapTool}" Content="บันทึก CSV" Margin="0,0,0,6" Visibility="Collapsed" ToolTip="บันทึกตารางนี้เป็นไฟล์ CSV (มี IP และ MAC จริง)"/>
+    </WrapPanel>
+
+    <!-- status on its own quiet line. What the lines and colours mean is one press away, so the map keeps the room -->
+    <DockPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="0,0,0,10">
+      <Button x:Name="BtnMapLegend" DockPanel.Dock="Right" Style="{StaticResource MapSeg}" Content="ความหมายของเส้นและสี" VerticalAlignment="Top" Margin="12,-5,0,-5"/>
+      <TextBlock x:Name="MapStatus" Foreground="#A8B3C7" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+      <Popup x:Name="MapLegendPop" Placement="Bottom" VerticalOffset="6" StaysOpen="False" AllowsTransparency="True">
+        <Border Background="#161D2C" BorderBrush="#2A3348" BorderThickness="1" CornerRadius="10" Padding="16,14,6,8" MaxWidth="460">
+          <StackPanel>
+            <TextBlock Text="เส้น" Foreground="#F4F7FB" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,8"/>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Line X1="0" Y1="6" X2="24" Y2="6" Stroke="#8F9BB3" StrokeThickness="2" VerticalAlignment="Center"/><TextBlock Text="สายแลน" Style="{StaticResource MapLegend}"/></StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Line X1="0" Y1="6" X2="24" Y2="6" Stroke="#8F9BB3" StrokeThickness="2" StrokeDashArray="3,2" VerticalAlignment="Center"/><TextBlock Text="Wi-Fi" Style="{StaticResource MapLegend}"/></StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Line X1="0" Y1="6" X2="24" Y2="6" Stroke="#8F9BB3" StrokeThickness="2" StrokeDashArray="1,3" Opacity="0.5" VerticalAlignment="Center"/><TextBlock Text="ไม่ทราบ" Style="{StaticResource MapLegend}"/></StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Line X1="0" Y1="6" X2="24" Y2="6" Stroke="#4ADE80" StrokeThickness="2" StrokeDashArray="3,2" VerticalAlignment="Center"/><Polygon Points="7,4 0,0 0,8" Fill="#4ADE80" VerticalAlignment="Center" Margin="-2,0,0,0"/><TextBlock Text="SSH กับเครื่องนี้ (หัวลูกศร = ทางที่เข้าได้, 2 หัว = สองทาง)" Style="{StaticResource MapLegend}"/></StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Line X1="0" Y1="6" X2="24" Y2="6" Stroke="#4ADE80" StrokeThickness="2" VerticalAlignment="Center"/><TextBlock Text="SSH เปิดอยู่ตอนนี้" Style="{StaticResource MapLegend}"/></StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Ellipse Width="9" Height="9" Fill="#8FB8FF" VerticalAlignment="Center"/><TextBlock Text="จุดวิ่ง = มีข้อมูลวิ่งจริง · เส้นนิ่ง = ไม่มีหรือวัดไม่ได้" Style="{StaticResource MapLegend}" Margin="21,0,14,0"/></StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><TextBlock Text="TS" Foreground="#C4B5FD" FontWeight="Bold" FontSize="11" Width="24" TextAlignment="Center" VerticalAlignment="Center"/><TextBlock Text="มี Tailscale (ไม่ใช่เข้าได้ทุกเครื่อง)" Style="{StaticResource MapLegend}"/></StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Line X1="0" Y1="6" X2="12" Y2="6" Stroke="#4ADE80" StrokeThickness="2" VerticalAlignment="Center"/><Line X1="0" Y1="6" X2="12" Y2="6" Stroke="#F87171" StrokeThickness="2" StrokeDashArray="3,2" VerticalAlignment="Center"/><TextBlock Text="อินเทอร์เน็ต: ออกได้ / ออกไม่ได้" Style="{StaticResource MapLegend}"/></StackPanel>
+            <TextBlock Text="สีขอบเครื่อง = ผลตรวจความปลอดภัย" Foreground="#F4F7FB" FontSize="12" FontWeight="SemiBold" Margin="0,8,0,8"/>
+            <WrapPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Ellipse Width="9" Height="9" Fill="#F87171" VerticalAlignment="Center"/><TextBlock Text="แก้ด่วน" Style="{StaticResource MapLegend}"/></StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Ellipse Width="9" Height="9" Fill="#F5C451" VerticalAlignment="Center"/><TextBlock Text="ควรตรวจ" Style="{StaticResource MapLegend}"/></StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Ellipse Width="9" Height="9" Fill="#4ADE80" VerticalAlignment="Center"/><TextBlock Text="ปลอดภัย" Style="{StaticResource MapLegend}"/></StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,0,8"><Ellipse Width="9" Height="9" Fill="#8F9BB3" VerticalAlignment="Center"/><TextBlock Text="ยังไม่ได้ตรวจ" Style="{StaticResource MapLegend}"/></StackPanel>
+            </WrapPanel>
+          </StackPanel>
+        </Border>
+      </Popup>
+    </DockPanel>
+
+    <Border x:Name="MapFrame" Grid.Row="2" Grid.Column="0" CornerRadius="12" BorderBrush="#1E2638" BorderThickness="1" Background="#0E121B" ClipToBounds="True">
+      <Grid>
+        <ScrollViewer x:Name="MapScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+          <Canvas x:Name="MapCanvas" Width="1000" Height="600">
+            <Canvas.LayoutTransform><ScaleTransform x:Name="MapScale" ScaleX="1" ScaleY="1"/></Canvas.LayoutTransform>
+          </Canvas>
+        </ScrollViewer>
+        <!-- the table view is loaded the first time it is asked for (ssh-lan-list.xaml) -->
+        <Border x:Name="MapListHost" Visibility="Collapsed"/>
+        <!-- empty / first-scan state: label + hairline motion under it (not an overlay on devices) -->
+        <StackPanel x:Name="MapEmpty" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed">
+          <TextBlock x:Name="MapEmptyText" Text="ยังไม่พบเครื่อง กดสแกนใหม่" FontSize="16" Foreground="#6B7487" HorizontalAlignment="Center"/>
+          <Border x:Name="MapEmptyLoad" Width="96" Height="1" Margin="0,16,0,0" Background="#1B2336" CornerRadius="1"
+                  ClipToBounds="True" HorizontalAlignment="Center" Visibility="Collapsed">
+            <Border Width="36" Height="1" HorizontalAlignment="Left" CornerRadius="1">
+              <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                  <GradientStop Color="#008F9BB3" Offset="0"/>
+                  <GradientStop Color="#C8D0DC" Offset="0.5"/>
+                  <GradientStop Color="#008F9BB3" Offset="1"/>
+                </LinearGradientBrush>
+              </Border.Background>
+              <Border.RenderTransform>
+                <TranslateTransform x:Name="MapEmptySlide" X="-36"/>
+              </Border.RenderTransform>
+            </Border>
+          </Border>
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- the device record: identity first, facts in a fixed grid, actions at the bottom -->
+    <Border x:Name="MapSide" Grid.Row="2" Grid.Column="1" Width="372" Margin="12,0,0,0" CornerRadius="12" Padding="0"
+            Background="#111725" BorderBrush="#2A3348" BorderThickness="1" Visibility="Collapsed">
+      <DockPanel LastChildFill="True">
+        <Grid DockPanel.Dock="Top" Margin="18,16,10,12">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <Border Width="44" Height="44" CornerRadius="10" Background="#1C2539" VerticalAlignment="Top" Margin="0,0,12,0">
+            <TextBlock x:Name="SideGlyph" FontFamily="Segoe MDL2 Assets" FontSize="22" Foreground="#F5C451" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <StackPanel Grid.Column="1" VerticalAlignment="Center">
+            <TextBlock x:Name="SideTitle" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            <WrapPanel x:Name="SideChips" Margin="0,6,0,0"/>
+          </StackPanel>
+          <Button x:Name="BtnSideClose" Grid.Column="2" Style="{StaticResource MapIcon}" Content="&#xE711;" VerticalAlignment="Top" ToolTip="ปิดแผงนี้"/>
+        </Grid>
+        <!-- what the machine is, and what can be done with it -->
+        <Border DockPanel.Dock="Top" BorderBrush="#232C40" BorderThickness="0,0,0,1" Padding="14,0,14,6" Margin="0,0,0,8">
+          <StackPanel Orientation="Horizontal">
+            <Button x:Name="SideTabInfo" Style="{StaticResource MapSeg}" Content="ข้อมูล" Tag="on"/>
+            <Button x:Name="SideTabActs" Style="{StaticResource MapSeg}" Content="สั่งงาน"/>
+          </StackPanel>
+        </Border>
+        <Border DockPanel.Dock="Bottom" BorderBrush="#232C40" BorderThickness="0,1,0,0" Padding="18,12,18,14">
+          <StackPanel>
+            <Grid Margin="0,0,0,8">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <TextBlock Text="ผู้ใช้บนเครื่องนั้น" Foreground="#8F9BB3" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0"/>
+              <TextBox x:Name="SideUser" Grid.Column="1" Height="32" VerticalContentAlignment="Center" ToolTip="ชื่อผู้ใช้บนเครื่องนั้น ใช้ตอนเปิด SSH จับคู่ ตรวจ และสั่งงาน"/>
+            </Grid>
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Button x:Name="BtnSideSsh" Style="{StaticResource MapPrimary}" Content="เปิด SSH" ToolTip="เปิดหน้าต่าง SSH ไปที่เครื่องนี้"/>
+              <Button x:Name="BtnSidePair" Grid.Column="2" Style="{StaticResource MapTool}" Content="จับคู่…" ToolTipService.ShowOnDisabled="True"/>
+            </Grid>
+          </StackPanel>
+        </Border>
+        <Grid>
+          <ScrollViewer x:Name="SideInfo" VerticalScrollBarVisibility="Auto" Padding="18,0,12,8">
+            <StackPanel x:Name="SideBody"/>
+          </ScrollViewer>
+          <ScrollViewer x:Name="SideActs" VerticalScrollBarVisibility="Auto" Padding="18,0,12,8" Visibility="Collapsed">
+            <StackPanel>
+              <TextBlock Text="เปิดเครื่องนี้" Foreground="#8F9BB3" FontSize="11" FontWeight="SemiBold" Margin="0,4,0,8"/>
+              <WrapPanel>
+                <Button x:Name="BtnRdp" Style="{StaticResource MapTool}" Content="Remote Desktop" Margin="0,0,8,8" ToolTip="เปิดหน้าจอของเครื่องนั้น (พอร์ต 3389)"/>
+                <Button x:Name="BtnWeb" Style="{StaticResource MapTool}" Content="เปิดเว็บ" Margin="0,0,8,8" ToolTip="เปิดหน้าเว็บของเครื่องนั้นในเบราว์เซอร์ (พอร์ต 80, 443 หรือ 8080)"/>
+                <Button x:Name="BtnShare" Style="{StaticResource MapTool}" Content="ไฟล์แชร์" Margin="0,0,8,8" ToolTip="เปิดโฟลเดอร์ที่เครื่องนั้นแชร์ไว้ (พอร์ต 445)"/>
+                <Button x:Name="BtnWake" Style="{StaticResource MapTool}" Content="ปลุกเครื่อง" Margin="0,0,8,8" ToolTipService.ShowOnDisabled="True"/>
+                <Button x:Name="BtnSideDiagnose" Style="{StaticResource MapTool}" Content="ตรวจการเชื่อมต่อ" Margin="0,0,8,8" ToolTip="ไล่ตรวจทีละชั้น: ping, พอร์ต 22, แบนเนอร์, กุญแจ แล้วบอกวิธีแก้ของชั้นที่ติด"/>
+              </WrapPanel>
+              <TextBlock Text="สั่งผ่าน SSH (ต้องจับคู่ก่อน)" Foreground="#8F9BB3" FontSize="11" FontWeight="SemiBold" Margin="0,10,0,8"/>
+              <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBox x:Name="CmdBox" Height="34" VerticalContentAlignment="Center" AutomationProperties.Name="คำสั่งที่จะรัน" ToolTip="คำสั่งที่จะรันบนเครื่องนี้ เช่น hostname, ipconfig, df -h แล้วกด Enter"/>
+                <Button x:Name="BtnRun" Grid.Column="1" Style="{StaticResource MapTool}" Content="รันคำสั่ง" Margin="8,0,0,0"/>
+              </Grid>
+              <WrapPanel>
+                <Button x:Name="BtnRestart" Style="{StaticResource MapTool}" Content="รีสตาร์ท" Margin="0,0,8,8"/>
+                <Button x:Name="BtnShutdown" Style="{StaticResource MapDanger}" Content="ปิดเครื่อง" Margin="0,0,8,8"/>
+              </WrapPanel>
+              <StackPanel x:Name="SideControl"/>
+              <TextBlock Text="บนแผนผัง" Foreground="#8F9BB3" FontSize="11" FontWeight="SemiBold" Margin="0,18,0,8"/>
+              <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="96"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <TextBlock Text="ชนิดเครื่อง" Foreground="#8F9BB3" FontSize="12" VerticalAlignment="Center"/>
+                <ComboBox x:Name="SideKind" Grid.Column="1" Height="32" VerticalContentAlignment="Center" ToolTip="แก้ชนิดเครื่องเอง ค่าที่ตั้งเองชนะหลักฐานเสมอ"/>
+              </Grid>
+              <Button x:Name="BtnSideTs" Style="{StaticResource MapTool}" Content="ผูกกับ Tailscale…"
+                      ToolTip="บอกว่ากล่องนี้คือเครื่องไหนใน Tailscale ใช้เมื่อแผนผังแสดงเครื่องเดียวกันเป็นสองกล่อง"/>
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
+      </DockPanel>
+    </Border>
+  </Grid>
+</Window>
