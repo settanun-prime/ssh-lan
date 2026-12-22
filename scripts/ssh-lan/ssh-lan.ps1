@@ -1633,7 +1633,7 @@ function Get-SshLanScanPlan([string[]]$Ips, [object[]]$Ranges) {
 function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
     # name lookups block one pool thread each; the pool only grows by one or two threads a second, so with the default
     # size most names on a busy network were never asked for before the wait ran out
-    try { $tw = 0; $ti = 0; [Threading.ThreadPool]::GetMinThreads([ref]$tw, [ref]$ti); if ($tw -lt 96) { [void][Threading.ThreadPool]::SetMinThreads(96, [math]::Max(96, $ti)) } } catch { }
+    try { $tw = 0; $ti = 0; [Threading.ThreadPool]::GetMinThreads([ref]$tw, [ref]$ti); if ($tw -lt 320) { [void][Threading.ThreadPool]::SetMinThreads(320, [math]::Max(320, $ti)) } } catch { }
     $ips = @(Get-SshLanScanTargets $Range)
     $inRange = New-Object 'System.Collections.Generic.HashSet[string]' (, [string[]]$ips)
     $plan = @{}

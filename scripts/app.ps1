@@ -186,10 +186,10 @@ function Update-Chrome([scriptblock]$Then = $null) {
         param($j)
         $script:ChromeJob = $null
         $c = $j.Result[-1]
-        if ($c) { $script:Chrome = $c; Show-Chrome $c } elseif ($j.Error) { Add-Log "[!] $($j.Error)" }
+        if ($c) { $script:Chrome = $c; Add-UiLater { param($c) Show-Chrome $c } $c } elseif ($j.Error) { Add-Log "[!] $($j.Error)" }
         if ($script:ChromeAgain) { $script:ChromeAgain = $false; Update-Chrome; return }
         $then = $script:ChromeThen.ToArray(); $script:ChromeThen.Clear()
-        foreach ($t in $then) { & $t }
+        foreach ($t in $then) { Add-UiLater $t }
     }
 }
 
@@ -212,9 +212,12 @@ function Show-Chrome($C) {
     if (-not $svc) { $svc = $C.Svc }
     if ((Find 'SvcLine').Text -ne $svc) { (Find 'SvcLine').Text = $svc; Start-Fade (Find 'SvcLine') 0.35 200 }
     Set-ServiceDot $(if ($C.Svc) { @{ Status = $C.Svc } })
-    $box = Find 'SubnetBox'
-    if (-not $box.Items.Count -and $C.Cidr) { [void]$box.Items.Add("$($C.Cidr) (ทั้งวง LAN · แนะนำ)"); $box.SelectedIndex = 0 }
-    if (-not (Find 'StaticIpBox').Text -and $lan -ne '-') { (Find 'StaticIpBox').Text = $lan }
+    Add-UiLater {
+        param($C)
+        $box = Find 'SubnetBox'
+        if (-not $box.Items.Count -and $C.Cidr) { [void]$box.Items.Add("$($C.Cidr) (ทั้งวง LAN · แนะนำ)"); $box.SelectedIndex = 0 }
+        if (-not (Find 'StaticIpBox').Text -and $C.Lan -ne '-') { (Find 'StaticIpBox').Text = $C.Lan }
+    } $C
 }
 
 function Start-SubnetChoices {

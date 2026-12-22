@@ -1366,7 +1366,8 @@ $script:MapWarm = {
                 $b.RenderTransform = [Windows.Media.TranslateTransform]::new(); $b.Add_MouseLeave($script:MapNodeLeave); $b.Add_MouseLeftButtonUp($script:MapNodeClick); Add-MapChild $b 0 0 5
             }
             'line' { $l = [Windows.Shapes.Line]::new(); $l.X1 = 1; $l.StrokeThickness = 2; $l.StrokeDashArray = New-MapDash '1,4'; $l.Stroke = New-MapBrush '#8F9BB3'; Add-MapChild $l 0 0 1 }
-            'anchors' { Add-MapAnchors @{ internet = @{ X = 0; Y = 0; W = 9; H = 9 }; router = @{ X = 0; Y = 0; W = 9; H = 9 } } }
+            'internet' { Add-MapInternetBox @{ internet = $spot } }
+            'lan' { Add-MapLanBox @{ router = $spot } }
             'edge' { Add-MapEdge @{ Style = 'unknown'; X1 = 0; Y1 = 0; X2 = 9; Y2 = 9; Points = @(@(0, 0), @(9, 9)) } 0 $true }
             'face' { [void](New-MapNodeFace $warm $spot) }
             'move' { Start-MapNodeMotion $warm $spot ([Windows.Controls.Border]::new()) ([Windows.Media.TranslateTransform]::new()) ([Windows.Shapes.Ellipse]::new()) ([Windows.Shapes.Ellipse]::new()) 0 0 0 $true }
@@ -1383,7 +1384,7 @@ function Start-MapFirstScan {
     (Find-Map 'MapEmpty').Visibility = 'Visible'
     Add-UiLater { if ($script:MapWin) { Start-MapLoadMotion } }
     Add-UiLater { if ($script:MapWin -and -not $script:MapPs) { Start-MapRefresh $script:MapDevices } }
-    foreach ($w in 'text', 'glyph', 'motion', 'shape', 'box', 'line', 'anchors', 'edge', 'face', 'move', 'node') { Add-UiLater $script:MapWarm $w }
+    foreach ($w in 'text', 'glyph', 'motion', 'shape', 'box', 'line', 'internet', 'lan', 'edge', 'face', 'move', 'node') { Add-UiLater $script:MapWarm $w }
 }
 
 # the worker's part: rows -> model, signature and layout, so the window's thread only draws
@@ -1455,7 +1456,7 @@ function Start-MapRefresh([object[]]$Devices, [switch]$Keep) {
         if ($out) { $script:MapData = $out; $script:MapDevices = @($out.Devices); Set-MapModel $out }
         elseif ($j.Error) { (Find-Map 'MapStatus').Text = "[!] $($j.Error)" }
         if ($script:MapAgain) { Start-MapRefresh $script:MapDevices -Keep }
-    } { param($Kind, $Data) if ($Kind -eq 'map' -and $script:MapWin) { Set-MapModel $Data -Early } }
+    } { param($Kind, $Data) if ($Kind -eq 'map' -and $script:MapWin) { Add-UiLater { param($d) if ($script:MapPs) { Set-MapModel $d -Early } } $Data } }
     if ($Keep) { return }
     [void](Start-UiWork $script:MapFacts @{ box = $box; local = $(if ($script:MapData) { $script:MapData.Local } else { $null }) })
     if (-not $script:MapTimer) {
@@ -1513,6 +1514,7 @@ function Set-MapModel($Ready, [switch]$Early) {
     if ($Sig -and $Sig -eq $script:MapDrawnSig -and $script:MapEls -and $script:MapEls.Count) { return }
     $script:MapDrawnSig = $Sig
     $script:MapPre = if ($Layout) { @{ Model = $script:MapModel; Layout = $Layout; Key = $LayoutKey } } else { $null }
+    if ($Early) { Add-UiLater { if ($script:MapWin) { Show-MapLayout } }; return }
     Show-MapLayout
     if ($script:MapSelected -and (Get-MapNode $script:MapSelected)) { Select-MapNode $script:MapSelected }
 }
@@ -1535,7 +1537,7 @@ function Add-MapGroups($Groups) {
 }
 
 # what stands above the devices in the connection view: the internet, the LAN when no router was found, the Tailscale list
-function Add-MapAnchors($a) {
+function Add-MapInternetBox($a) {
     $inet = [Windows.Controls.Border]::new()
     $inet.Width = $a.internet.W; $inet.Height = $a.internet.H; $inet.CornerRadius = 28; $inet.Background = New-MapBrush '#121826'; $inet.BorderBrush = New-MapBrush '#2A3348'; $inet.BorderThickness = 1
     $ip = [Windows.Controls.StackPanel]::new(); $ip.Orientation = 'Horizontal'; $ip.HorizontalAlignment = 'Center'; $ip.VerticalAlignment = 'Center'
@@ -1544,25 +1546,27 @@ function Add-MapAnchors($a) {
     $inet.Child = $ip
     $inet.ToolTip = 'จุดออกอินเทอร์เน็ตของวงนี้ (ไม่ใช่เครื่อง)'
     Add-MapChild $inet $a.internet.X $a.internet.Y 3
-    if (-not $script:MapModel.Router) {
-        $hub = [Windows.Controls.Border]::new()
-        $hub.Width = $a.router.W; $hub.Height = $a.router.H; $hub.CornerRadius = 12; $hub.BorderBrush = New-MapBrush '#3A4560' -Own; $hub.BorderThickness = 1
-        $hub.BorderBrush.Opacity = 0.6; $hub.Background = New-MapBrush '#0E121B'
-        $ht = New-MapText 'วง LAN (สแกนไม่พบเราเตอร์)' 11 '#8F9BB3'; $ht.TextWrapping = 'Wrap'; $ht.TextAlignment = 'Center'; $ht.VerticalAlignment = 'Center'; $ht.Margin = '6'
-        $hub.Child = $ht
-        Add-MapChild $hub $a.router.X $a.router.Y 3
-    }
-    if ($a.tailscale) {
-        $tb = [Windows.Controls.Border]::new()
-        $tb.Width = $a.tailscale.W; $tb.Height = $a.tailscale.H; $tb.CornerRadius = 12; $tb.BorderThickness = 1
-        $tb.BorderBrush = New-MapBrush '#5B4B8A'; $tb.Background = New-MapBrush '#141026'
-        $tt = [Windows.Controls.StackPanel]::new(); $tt.Orientation = 'Horizontal'; $tt.Margin = '12,10,0,0'; $tt.VerticalAlignment = 'Top'
-        $tg = New-MapText ([string][char]0xE7EF) 14 '#C4B5FD' -Glyph; $tg.Margin = '0,0,8,0'
-        [void]$tt.Children.Add($tg)
-        [void]$tt.Children.Add((New-MapText "Tailscale · เครื่องนอกวงนี้ $(@($script:MapModel.Tailscale).Count)" 12 '#C4B5FD' -Bold))
-        $tb.Child = $tt
-        Add-MapChild $tb $a.tailscale.X $a.tailscale.Y 3
-    }
+}
+
+function Add-MapLanBox($a) {
+    $hub = [Windows.Controls.Border]::new()
+    $hub.Width = $a.router.W; $hub.Height = $a.router.H; $hub.CornerRadius = 12; $hub.BorderBrush = New-MapBrush '#3A4560' -Own; $hub.BorderThickness = 1
+    $hub.BorderBrush.Opacity = 0.6; $hub.Background = New-MapBrush '#0E121B'
+    $ht = New-MapText 'วง LAN (สแกนไม่พบเราเตอร์)' 11 '#8F9BB3'; $ht.TextWrapping = 'Wrap'; $ht.TextAlignment = 'Center'; $ht.VerticalAlignment = 'Center'; $ht.Margin = '6'
+    $hub.Child = $ht
+    Add-MapChild $hub $a.router.X $a.router.Y 3
+}
+
+function Add-MapTailscaleBox($a) {
+    $tb = [Windows.Controls.Border]::new()
+    $tb.Width = $a.tailscale.W; $tb.Height = $a.tailscale.H; $tb.CornerRadius = 12; $tb.BorderThickness = 1
+    $tb.BorderBrush = New-MapBrush '#5B4B8A'; $tb.Background = New-MapBrush '#141026'
+    $tt = [Windows.Controls.StackPanel]::new(); $tt.Orientation = 'Horizontal'; $tt.Margin = '12,10,0,0'; $tt.VerticalAlignment = 'Top'
+    $tg = New-MapText ([string][char]0xE7EF) 14 '#C4B5FD' -Glyph; $tg.Margin = '0,0,8,0'
+    [void]$tt.Children.Add($tg)
+    [void]$tt.Children.Add((New-MapText "Tailscale · เครื่องนอกวงนี้ $(@($script:MapModel.Tailscale).Count)" 12 '#C4B5FD' -Bold))
+    $tb.Child = $tt
+    Add-MapChild $tb $a.tailscale.X $a.tailscale.Y 3
 }
 
 function Show-MapLayout {
@@ -1605,7 +1609,11 @@ function Show-MapLayout {
     # in one go froze the window for 0.6-0.9 s on the first draw and ~0.2 s whenever the network changed.
     $q = New-Object System.Collections.Generic.Queue[object]
     if (@($lay.Groups).Count) { $q.Enqueue(@{ Groups = @($lay.Groups) }) }
-    if ($link) { $q.Enqueue(@{ Anchors = $lay.Anchors }) }
+    if ($link) {
+        $q.Enqueue(@{ Box = 'Add-MapInternetBox'; At = $lay.Anchors })
+        if (-not $script:MapModel.Router) { $q.Enqueue(@{ Box = 'Add-MapLanBox'; At = $lay.Anchors }) }
+        if ($lay.Anchors.tailscale) { $q.Enqueue(@{ Box = 'Add-MapTailscaleBox'; At = $lay.Anchors }) }
+    }
     if ($link -and $lay.Anchors.trunk) { $q.Enqueue(@{ Trunk = $lay.Anchors.trunk; First = $first }) }
     foreach ($e in @($lay.Edges)) {
         $intro = -not $script:MapSeen.ContainsKey([string]$e.To)
@@ -1617,9 +1625,6 @@ function Show-MapLayout {
         $intro = -not $script:MapSeen.ContainsKey($n.Key)
         $q.Enqueue(@{ Node = $n; Place = $p; Begin = ($order[$n.Key] * $stagger + $(if ($link) { 120 } else { 0 })); Intro = $intro })
     }
-    # up to some 70 devices are shown when they are all there: painting a half-built map after every slice took longer than building it.
-    # Hidden, not Collapsed: the place someone scrolled to is kept
-    $canvas.Visibility = $(if ($q.Count -le 150) { 'Hidden' } else { 'Visible' })
     $script:MapDrawQ = $q
     $script:MapDrawClock = [Diagnostics.Stopwatch]::StartNew()
     Start-MapStep
@@ -1632,7 +1637,7 @@ $script:MapStepAction = [Action]{
     try {
         if ($script:MapDrawQ) { Step-MapDraw }
         elseif ($script:MapWin -and $script:MapSideQ -and $script:MapSideQ.Count) { & "Show-MapSide$($script:MapSideQ.Dequeue())" $script:MapSideNode }
-    } catch { $script:MapDrawQ = $null; if ($script:MapWin) { (Find-Map 'MapCanvas').Visibility = 'Visible' }; Add-Log ('[!] ' + $_.Exception.Message) }
+    } catch { $script:MapDrawQ = $null; Add-Log ('[!] ' + $_.Exception.Message) }
     if ($script:MapDrawQ -or ($script:MapWin -and $script:MapSideQ -and $script:MapSideQ.Count)) { Start-MapStep }
 }
 function Start-MapStep {
@@ -1651,14 +1656,14 @@ function Step-MapDraw {
         $w = $q.Dequeue()
         $begin = [Math]::Max(0, [int]$w.Begin - [int]$script:MapDrawClock.ElapsedMilliseconds)
         if ($w.Groups) { Add-MapGroups $w.Groups }
-        elseif ($w.Anchors) { Add-MapAnchors $w.Anchors }
+        elseif ($w.Box) { & $w.Box $w.At }
         elseif ($w.Flow) { if ($script:MapFlow[$w.Flow]) { Set-MapEdgeFlow $w.Flow (Get-SshLanFlowState $script:MapFlow[$w.Flow].Edge $script:MapFlowPrev $script:MapFlowNow) } }
         elseif ($w.Trunk) { Add-MapTrunk $w.Trunk $w.First }
         elseif ($w.Edge) { Add-MapEdge $w.Edge $begin $w.Intro }
         else { Add-MapNode $w.Node $w.Place $begin $w.Intro; $script:MapSeen[$w.Node.Key] = $true }
-        if ($sw.ElapsedMilliseconds -ge 25) { break }
+        if ($sw.ElapsedMilliseconds -ge 30) { break }
     }
-    if (-not $q.Count) { $script:MapDrawQ = $null; (Find-Map 'MapCanvas').Visibility = 'Visible' }
+    if (-not $q.Count) { $script:MapDrawQ = $null }
 }
 
 # $Into = a ContentControl in the main window: the map lives there (the first thing the app shows);
