@@ -1,4 +1,4 @@
-. "$PSScriptRoot\assert.ps1"
+﻿. "$PSScriptRoot\assert.ps1"
 . (Join-Path $TestRoot 'scripts\ssh-lan-common.ps1')
 . (Join-Path $TestRoot 'scripts\ssh-lan\ssh-lan.ps1')
 . (Join-Path $TestRoot 'scripts\key-ui.ps1')
@@ -109,3 +109,18 @@ foreach ($bad in @(('100.64.0.' + [string][char]0x0667), ('100.64.' + '08.7'), '
 $threw = $false
 try { [void](Find-SshLanKeyInText "$line`n# sshlan ip=10.9.8.$([string][char]0x0667)") } catch { $threw = $true }
 Assert-True (-not $threw) 'a non-ASCII digit in ip= does not throw either'
+
+# --- account names: what Windows allows, and nothing that would act as an option or a command ---
+$thai = [regex]::Unescape('\u0e2a\u0e21\u0e0a\u0e32\u0e22 \u0e43\u0e08\u0e14\u0e35')
+foreach ($u in 'somchai', 'John Smith', 'corp\alice', $thai, 'a.b_c-d') { Assert-True (Test-SshLanUserName $u) "an account name: $u" }
+foreach ($u in '', ' x', 'x ', '-oProxyCommand=x', 'a;b', 'a"b', "a'b", 'a$b', 'a|b', 'a@b', "a`nb", 'x\y\z') { Assert-True (-not (Test-SshLanUserName $u)) "not an account name: $u" }
+Assert-True (Test-SshLanTargetText 'John Smith@192.0.2.5') 'user with a space at an address'
+Assert-True (-not (Test-SshLanTargetText '-x@192.0.2.5')) 'no option as a target'
+Assert-Equal (Get-SshLanAllowUser 'John Smith') 'john?smith' 'AllowUsers: a space would start the next name'
+Assert-Equal (Get-SshLanAllowUser 'Corp\Alice') 'corp?alice' 'AllowUsers: company account'
+# a label made from such a name never spoils the key, also when the key was made before
+foreach ($label in 'John Smith@PC-ssh-lan', "$thai@PC", 'corp\alice@PC', '') { Assert-True (Test-SshLanPublicKeyLine (ConvertTo-SshLanKeyLine "ssh-ed25519 $blob $label")) "a key labelled '$label' is a key" }
+$b2 = Find-SshLanKeyInText "ssh-ed25519 $blob x@y`n# sshlan user=John%20Smith host=PC ip=192.168.1.9"
+Assert-Equal $b2.Meta.User 'John Smith' 'a user name with a space comes through the bundle'
+Assert-Equal (Find-SshLanKeyInText "ssh-ed25519 $blob x@y`n# sshlan user=a%3Bb host=PC ip=192.168.1.9").Meta.User '' 'one that is no user name does not'
+Assert-Equal (Resolve-SshLanKeyTarget 'John Smith@192.168.1.9' '').User 'John Smith' 'and can be typed'

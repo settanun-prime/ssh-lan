@@ -122,9 +122,17 @@ try {
     Assert-True ($winClose -match "Enabled -eq 'True'") 'windows close disables by display name, never removes'
     Assert-True ($winClose -match "Direction -eq 'Inbound'") 'windows close disables by display name, never removes'
     Assert-True ($winClose -match "Action -eq 'Allow'") 'windows close disables by display name, never removes'
+    # names as Windows and installers make them come back whole, and are quoted
+    $ids = @((ConvertFrom-SshLanControlOutput "SSHLAN-RULE {6B29FC40-CA47-1067-B31D-00DD010662DA}`r`nSSHLAN-RULE TCP Query User{ABC}C:\my apps\o'app.exe").Rules)
+    Assert-Equal ($ids -join '|') "{6B29FC40-CA47-1067-B31D-00DD010662DA}|TCP Query User{ABC}C:\my apps\o'app.exe" 'rule names of any shape are remembered for undo'
+    $back = Get-SshLanControlScript 'Windows' 'reopen' @{ RuleIds = $ids }
+    Assert-True ($back -match "o''app\.exe'" -and $back -match 'Enable-NetFirewallRule') 'and asked for again, quoted'
+    Assert-Throws { Get-SshLanControlScript 'Windows' 'reopen' @{ RuleIds = @("a`nb") } } 'a name on two lines is not a name'
     Assert-True ($winClose -match 'Disable-NetFirewallRule') 'windows close disables by display name, never removes'
     Assert-True ($winClose -notmatch 'Remove-NetFirewallRule') 'windows close disables by display name, never removes'
-    Assert-Throws { Get-SshLanControlScript 'Windows' 'close' @{ Rule = "Allow'; Remove-NetFirewallRule" } } 'windows close disables by display name, never removes'
+    $odd = Get-SshLanControlScript 'Windows' 'close' @{ Rule = "Allow'; Remove-NetFirewallRule" }
+    Assert-Equal @([Management.Automation.PSParser]::Tokenize($odd, [ref]$null) | Where-Object { $_.Type -eq 'Command' -and $_.Content -like 'Remove*' }).Count 0 'a quote in a rule name stays part of the name, it starts no command'
+    Assert-Throws { Get-SshLanControlScript 'Windows' 'close' @{ Rule = "Allow`nRemove-NetFirewallRule" } } 'windows close disables by display name, never removes'
     Assert-Throws { Get-SshLanControlScript 'Linux' 'close' @{ Port = '8080;id' } } 'windows close disables by display name, never removes'
 
     $linClose = Get-SshLanControlScript 'Linux' 'close' @{ Port = 8080 }
