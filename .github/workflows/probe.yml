@@ -1,0 +1,31 @@
+name: probe
+on: { push: { branches: ['claude/probe-second-machine'] } }
+permissions: { contents: read }
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - shell: powershell
+        run: |
+          $env:WSL_UTF8 = '1'
+          Get-CimInstance Win32_ComputerSystem | Format-List Model, HypervisorPresent
+          docker version --format '{{.Server.Version}} {{.Server.Os}}'; docker images
+          Get-NetFirewallProfile | Format-Table Name, Enabled
+          Get-NetTCPConnection -State Listen | Where-Object LocalPort -in 22, 80, 445, 3389 | Format-Table LocalAddress, LocalPort
+          & "$env:SystemRoot\System32\OpenSSH\ssh.exe" -V
+          Get-Service sshd, TermService | Format-Table Name, Status, StartType
+          wsl --version; wsl --status; wsl -l -v
+      - shell: powershell
+        continue-on-error: true
+        run: |
+          $env:WSL_UTF8 = '1'; $ErrorActionPreference = 'Continue'
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          Invoke-WebRequest https://cloud-images.ubuntu.com/wsl/releases/noble/current/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz -OutFile u.tar.gz -UseBasicParsing
+          "downloaded $($sw.Elapsed.TotalSeconds)"
+          wsl --import peer C:\peer u.tar.gz --version 2
+          "imported $($sw.Elapsed.TotalSeconds) code $LASTEXITCODE"
+          wsl -l -v
+          wsl -d peer -u root -- sh -c "hostname; ip -4 addr show eth0; cat /etc/os-release | head -2; which sshd ufw sudo"
+          "ran $($sw.Elapsed.TotalSeconds)"
+          Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress, PrefixLength
