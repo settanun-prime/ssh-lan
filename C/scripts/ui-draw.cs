@@ -87,11 +87,11 @@ public static class SshLanDraw {
     public static void ReadAhead() {
         var t = new System.Threading.Thread(delegate() {
             try {
-                var done = new HashSet<string>(StringComparer.OrdinalIgnoreCase); var clock = System.Diagnostics.Stopwatch.StartNew();
+                var done = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase); var clock = System.Diagnostics.Stopwatch.StartNew();
                 while (clock.ElapsedMilliseconds < 8000) {
                     using (var me = System.Diagnostics.Process.GetCurrentProcess())
                         foreach (System.Diagnostics.ProcessModule m in me.Modules) {
-                            string file = m.FileName; if (!done.Add(file)) continue;
+                            string file = m.FileName; if (done.ContainsKey(file)) continue; done[file] = true;
                             if (file.IndexOf("\\assembly\\", StringComparison.OrdinalIgnoreCase) < 0 && file.IndexOf("\\Microsoft.NET\\", StringComparison.OrdinalIgnoreCase) < 0) continue;
                             PrefetchVirtualMemory(me.Handle, (UIntPtr)1, new[] { new Piece { At = m.BaseAddress, Size = (UIntPtr)(uint)m.ModuleMemorySize } }, 0);
                         }
