@@ -8,6 +8,8 @@ $script:UiAsks = New-Object 'System.Collections.Generic.Queue[object]'
 $script:UiPump = $null
 # made once: PowerShell compiles a script block every time it is turned into a delegate, about a millisecond on the window's thread
 $script:UiCompleteAction = [Action]{ Complete-UiJob }
+# making a runspace loads parts of PowerShell from disk, so not even that happens on the window's thread
+$script:UiMakeRunspace = [Delegate]::CreateDelegate([Func[System.Management.Automation.Runspaces.Runspace]], [runspacefactory].GetMethod('CreateRunspace', [Type[]]@()))
 $script:UiWarming = New-Object 'System.Collections.Generic.Queue[object]'   # workers still loading, that nobody has asked for yet
 
 # runs in the worker. The work arrives as text: a script block keeps belonging to the thread that made it.
@@ -54,7 +56,7 @@ function Initialize-UiWorkers([int]$Count = 1) { for ($i = 0; $i -lt $Count; $i+
 function Start-UiWork([scriptblock]$Work, [hashtable]$With = @{}, [scriptblock]$Then = $null, [scriptblock]$On = $null, [switch]$Log) {
     $job = @{
         Text = "$Work"; With = $With; Then = $Then; On = $On; Log = [bool]$Log; Out = [hashtable]::Synchronized(@{})
-        Q = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'; Result = @(); Error = ''; Rs = $null; Ps = $null; Handle = $null; Next = $null; Started = [datetime]::Now
+        Q = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'; Result = @(); Error = ''; Rs = $null; Making = $null; Ps = $null; Handle = $null; Next = $null; Started = [datetime]::Now
     }
     # a worker that is still loading takes the job as the next thing it does: sooner than a new one could
     if ($Work -and -not $script:UiIdle.Count -and $script:UiWarming.Count) {
@@ -63,20 +65,16 @@ function Start-UiWork([scriptblock]$Work, [hashtable]$With = @{}, [scriptblock]$
     }
     $rs = $null
     while ($script:UiIdle.Count) { $rs = $script:UiIdle.Pop(); if ("$($rs.RunspaceStateInfo.State)" -eq 'Opened') { break }; $rs = $null }
-    if (-not $rs) {
-        $rs = [runspacefactory]::CreateRunspace()
-        $rs.ApartmentState = 'STA'; $rs.ThreadOptions = 'ReuseThread'
-        # opening one takes 30-150 ms: it happens in the background and the job starts when it is ready (Step-UiJobs)
-        $rs.OpenAsync()
-    }
     Invoke-UiJob $job $rs
     return $job
 }
 
 function Invoke-UiJob($job, $rs) {
     $job.Rs = $rs
+    # none free: one is made and opened in the background (30-150 ms) and the job starts when it is ready (Step-UiJobs)
+    if (-not $rs) { $job.Making = [Threading.Tasks.Task[System.Management.Automation.Runspaces.Runspace]]::Factory.StartNew($script:UiMakeRunspace) }
     $script:UiJobs.Add($job)
-    if ("$($rs.RunspaceStateInfo.State)" -eq 'Opened') { Start-UiJobNow $job }
+    if ($rs -and "$($rs.RunspaceStateInfo.State)" -eq 'Opened') { Start-UiJobNow $job }
     if (-not $script:UiPump) {
         $script:UiPump = New-Object System.Windows.Threading.DispatcherTimer
         $script:UiPump.Interval = [TimeSpan]::FromMilliseconds(15)
@@ -100,7 +98,14 @@ function Step-UiJobs {
         $j = $script:UiJobs[$i]
         $m = $null
         if (-not $j.Handle) {
-            $st = "$($j.Rs.RunspaceStateInfo.State)"
+            if (-not $j.Rs -and -not $j.Making.IsCompleted) { continue }
+            if (-not $j.Rs -and -not $j.Making.IsFaulted) {
+                $j.Rs = $j.Making.Result
+                $j.Rs.ApartmentState = 'STA'; $j.Rs.ThreadOptions = 'ReuseThread'
+                $j.Rs.OpenAsync()
+                continue
+            }
+            $st = if ($j.Rs) { "$($j.Rs.RunspaceStateInfo.State)" } else { 'Broken' }
             if ($st -in 'Opened', 'Broken', 'Closed') { try { Start-UiJobNow $j } catch { $j.Error = $_.Exception.Message; $script:UiJobs.RemoveAt($i); $script:UiDone.Enqueue($j); [void]$window.Dispatcher.BeginInvoke($script:UiCompleteAction) } }
             continue
         }
@@ -133,7 +138,7 @@ function Complete-UiJob {
     $rs = $j.Rs
     try { $j.Ps.Dispose() } catch { }
     if ($j.Next -and "$($rs.RunspaceStateInfo.State)" -eq 'Opened') { Invoke-UiJob $j.Next $rs; return }
-    if ($script:UiIdle.Count -lt 4 -and "$($rs.RunspaceStateInfo.State)" -eq 'Opened') { $script:UiIdle.Push($rs) } else { try { $rs.CloseAsync() } catch { } }
+    if ($script:UiIdle.Count -lt 4 -and "$($rs.RunspaceStateInfo.State)" -eq 'Opened') { $script:UiIdle.Push($rs) } elseif ($rs) { try { $rs.CloseAsync() } catch { } }
     if ($script:UiClosed) { return }
     if ($j.Log -and $j.Error) { Add-Log "[!] $($j.Error)" }
     if ($j.Then) { try { & $j.Then $j } catch { Add-Log ('[!] ' + $_.Exception.Message) } }

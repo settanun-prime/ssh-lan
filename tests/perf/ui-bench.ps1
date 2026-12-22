@@ -4,7 +4,7 @@ param([Parameter(Mandatory)][string]$AppRoot, [Parameter(Mandatory)][string]$Out
 $ErrorActionPreference = 'Stop'
 $env:SSH_LAN_DATA_DIR = Join-Path $env:TEMP ('sshlan-perf-' + [guid]::NewGuid().ToString('n'))
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
-Add-Type -ReferencedAssemblies WindowsBase, PresentationCore -TypeDefinition @'
+Add-Type -ReferencedAssemblies WindowsBase, PresentationCore, ([powershell].Assembly.Location) -TypeDefinition @'
 using System; using System.Collections.Generic; using System.Diagnostics; using System.Linq; using System.Threading; using System.Windows.Threading; using System.Windows.Media;
 public static class Heart {
   static readonly Stopwatch W = Stopwatch.StartNew();
@@ -15,18 +15,15 @@ public static class Heart {
   [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool GetThreadTimes(IntPtr h, out long c, out long e, out long k, out long u);
   public static double Cpu { get { long c, e, k, u; GetThreadTimes(GetCurrentThread(), out c, out e, out k, out u); return (k + u) / 10000.0; } }
   public static double Now { get { return W.Elapsed.TotalMilliseconds; } }
-  static double pending; public static readonly List<string> Stacks = new List<string>();
-  // what the window's thread is doing whenever it has not answered for 60 ms
-  public static void Watch(Dispatcher d) {
-    var t = new Thread(() => { while (!d.HasShutdownStarted) { Thread.Sleep(15); double p = pending; if (p == 0 || Now - p < 60) continue;
-      double at = Now; string txt = "?";
-#pragma warning disable 618
-      try { d.Thread.Suspend(); StackTrace st = null; try { st = new StackTrace(d.Thread, false); } finally { d.Thread.Resume(); }
-        txt = string.Join(" < ", st.GetFrames().Take(400).Select(f => { var m = f.GetMethod(); return (m.DeclaringType == null ? "" : m.DeclaringType.Name + ".") + m.Name; }).Where(n => !n.StartsWith("UpdateDelegates") && !n.Contains("Interpre") && !n.StartsWith("Instruction") && !n.Contains("CallSite")).Take(26).ToArray()); } catch (Exception e) { txt = e.GetType().Name; }
-#pragma warning restore 618
-      Stacks.Add(string.Format("{0:0} (waiting {1:0}) {2}", at, at - p, txt)); } });
+  static double pending; static readonly List<string> Stacks = new List<string>();
+  // which script lines the window's thread is in whenever it has not answered for 90 ms (names what to fix, changes no number)
+  public static void Watch(Dispatcher d, System.Management.Automation.Runspaces.Runspace rs) {
+    var t = new Thread(() => { while (!d.HasShutdownStarted) { Thread.Sleep(20); double p = pending; if (p == 0 || Now - p < 90) continue;
+      double at = Now; string txt; try { txt = string.Join(" < ", rs.Debugger.GetCallStack().Take(7).Select(f => f.FunctionName + ":" + f.ScriptLineNumber).ToArray()); } catch (Exception e) { txt = e.GetType().Name; }
+      lock (Stacks) Stacks.Add(string.Format("{0:0} (waiting {1:0}) {2}", at, at - p, txt)); } });
     t.IsBackground = true; t.Priority = ThreadPriority.Highest; t.Start();
   }
+  public static string[] TakeStacks() { lock (Stacks) { var a = Stacks.ToArray(); Stacks.Clear(); return a; } }
   public static void Start(Dispatcher d) {
     var t = new Thread(() => { var ev = new AutoResetEvent(false);
       while (!d.HasShutdownStarted) { if (Paused) { Thread.Sleep(20); continue; } double s = Now; pending = s;
@@ -49,7 +46,11 @@ public static class Heart {
   public static double[] FramesOff() { CompositionTarget.Rendering -= Frame; var a = Frames.OrderBy(x => x).ToArray(); return a.Length == 0 ? new double[] { 0, 0, 0 } : new double[] { a[a.Length / 2], a[(int)((a.Length - 1) * 0.95)], a.Length }; }
 }
 '@
-$R = [ordered]@{ render_tier = [Windows.Media.RenderCapability]::Tier -shr 16 }
+# a server has window animations switched off and a PC has them on: measure what a PC does
+Add-Type -Namespace Perf -Name Spi -MemberDefinition '[DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfo(uint a, uint p, IntPtr v, uint f);'
+$was = [Windows.SystemParameters]::ClientAreaAnimation
+[void][Perf.Spi]::SystemParametersInfo(0x1043, 0, [IntPtr]1, 0)
+$R = [ordered]@{ animations_were_on = $was; render_tier = [Windows.Media.RenderCapability]::Tier -shr 16 }
 $script:Shot = {
     param($Win, $Name)
     if (-not $Shots -or -not $Win) { return }
@@ -107,13 +108,13 @@ $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name;
 & $add 'idle' { $script:Cpu0 = (Get-Process -Id $PID).TotalProcessorTime.TotalMilliseconds; $script:C0 = [Heart]::Now } { ([Heart]::Now - $script:T0) -gt 5000 }
 & $add 'frames' {
     $R['idle_cpu_pct_of_core'] = [Math]::Round(100 * ((Get-Process -Id $PID).TotalProcessorTime.TotalMilliseconds - $script:Cpu0) / ([Heart]::Now - $script:C0), 1)
- [Heart]::FramesOn() } { ([Heart]::Now - $script:T0) -gt 5000 }
+    # how smooth is it while something moves: the app's own progress bar, over the map with its pulses
+    Start-SshLanBusyMotion; [Heart]::FramesOn() } { ([Heart]::Now - $script:T0) -gt 5000 }
 if ($Trace) {
     $keep = @($steps.ToArray() | Where-Object { $_.Name -in 'startup', 'first_scan', 'test_button', 'find_ssh_hosts' }); $steps.Clear(); foreach ($k in $keep) { $steps.Enqueue($k) }
     $say = { param($What) $fr = [Heart]::FramesOff(); $pc = [Heart]::Pictures(); Write-Host ("  frames {0}: arrived p50 {1:0.0} p95 {2:0.0}, pictures p50 {3:0.0} p95 {4:0.0}, {5}" -f $What, $fr[0], $fr[1], $pc[0], $pc[1], $fr[2]) }
     $five = { ([Heart]::Now - $script:T0) -gt 4000 }
-    & $add 'x_busy' { $R.Remove('startup_block_ms'); foreach ($l in [Heart]::Stacks) { $n = 0; if ($l -match '^(\d+) (.*)$') { Write-Host "  at $([int]$Matches[1] - [int]$script:LoadedH) $($Matches[2])" } }
-        [Heart]::Stacks.Clear(); [Heart]::Paused = $true; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(500); Start-SshLanBusyMotion; [Heart]::FramesOn() } $five
+    & $add 'x_busy' { [Heart]::Paused = $true; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(500); Start-SshLanBusyMotion; [Heart]::FramesOn() } $five
     & $add 'x_dot' { & $say 'busy bar'; Stop-SshLanBusyMotion
         $script:XD = New-Object Windows.Shapes.Ellipse; $XD.Width = 9; $XD.Height = 9; $XD.HorizontalAlignment = 'Left'; $XD.VerticalAlignment = 'Top'; $XD.Fill = [Windows.Media.Brushes]::Green; $XD.RenderTransform = New-Object Windows.Media.TranslateTransform
         [void]$window.Content.Children.Add($XD); $XD.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $ea); [Heart]::FramesOn() } $five
@@ -126,7 +127,7 @@ if ($Trace) {
 }
 & $add 'open_scan_window' {
     $fr = [Heart]::FramesOff(); $R['frame_p95_ms'] = [Math]::Round($fr[1], 1); $R['frame_p50_ms'] = [Math]::Round($fr[0], 1); $pc = [Heart]::Pictures(); $R['picture_p50_ms'] = [Math]::Round($pc[0], 1); $R['picture_p95_ms'] = [Math]::Round($pc[1], 1); $R['frame_count'] = $fr[2]
-    & $script:Press (Find 'BtnLanScan')
+    Stop-SshLanBusyMotion; & $script:Press (Find 'BtnLanScan')
 } { $script:ScanWin -and $script:ScanWin.IsLoaded -and $script:ScanWin.Content.ActualWidth -gt 0 }
 & $add 'scan_window_idle' { } { & $script:Idle } 90000
 & $add 'scan_window_rows' { (Find-Scan 'HostGrid').ItemsSource = $script:FakeRows } { ([Heart]::Now - $script:T0) -gt 500 }
@@ -178,7 +179,7 @@ $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20)
 $script:Drive.Add_Tick({
     try {
         if (-not $window -or -not $window.IsLoaded) { return }
-        if (-not $script:LoadedAt) { $script:LoadedAt = [Diagnostics.Stopwatch]::GetTimestamp(); $script:LoadedH = [Heart]::Now; [Heart]::Start($window.Dispatcher); if ($Trace) { [Heart]::Watch($window.Dispatcher) }
+        if (-not $script:LoadedAt) { $script:LoadedAt = [Diagnostics.Stopwatch]::GetTimestamp(); $script:LoadedH = [Heart]::Now; [Heart]::Start($window.Dispatcher); [Heart]::Watch($window.Dispatcher, [runspace]::DefaultRunspace)
         }
         # when the last control of the left panel can be read
         if (-not $R.Contains('controls_ready_ms') -and $script:LoadedAt) {
@@ -201,6 +202,8 @@ $script:Drive.Add_Tick({
         if ($script:Cur.Name -like 'shot_*') { $script:Cur = $null; return }
         $s = [Heart]::Stats($script:T0, $now)
         if ($s[0] -gt 100) { Write-Host "  $($script:Cur.Name): held for $([int]$s[0]) ms, $([int]($s[3] - $script:LoadedH)) ms after the window loaded" }
+        $st = [Heart]::TakeStacks()
+        if ($s[0] -gt 100) { foreach ($l in $st) { if ($l -match '^(\d+) (.*)$') { Write-Host "    at $([int]$Matches[1] - [int]$script:LoadedH) $($Matches[2])" } } }
         $R["$($script:Cur.Name)_block_ms"] = [int]$s[0]
         $R["$($script:Cur.Name)_p95_ms"] = [Math]::Round($s[1], 1)
         $R["$($script:Cur.Name)_total_ms"] = [int]($script:DoneAt - $script:T0)
