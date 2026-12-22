@@ -1152,10 +1152,12 @@ function Start-MapRefresh([object[]]$Devices, [switch]$Keep) {
         Start-MapLoadMotion 'กำลังสแกน...'
     }
     $script:MapQuiet = [bool]$Keep
-    $script:MapStarted = Get-Date
-    $box = [hashtable]::Synchronized(@{ Facts = $null; Ready = New-Object Threading.ManualResetEvent $false })
+    $script:MapStarted = [datetime]::Now
+    # no pipeline and no script block here: the first one the app runs cost 0.1-0.3 s on a slow PC, in the middle of the start
+    $given = @(foreach ($d in $Devices) { if ($d) { $d } })
+    $box = [hashtable]::Synchronized(@{ Facts = $null; Ready = [Threading.ManualResetEvent]::new($false) })
     $script:MapPs = Start-UiWork -Quick:$Keep $script:MapWork @{
-        devices = @($Devices | Where-Object { $_ }); scanRange = $script:MapRange; tableOn = ($script:MapView -eq 'list'); view = (Get-MapPicture); groupBy = $script:MapGroupBy; width = (Get-MapLayoutWidth)
+        devices = $given; scanRange = $script:MapRange; tableOn = ($script:MapView -eq 'list'); view = (Get-MapPicture); groupBy = $script:MapGroupBy; width = (Get-MapLayoutWidth)
         first = -not $script:MapModel; data = $(if ($Keep) { $script:MapData } else { $null }); box = $box
     } {
         param($j)
@@ -1263,7 +1265,7 @@ function Set-MapModel($Ready, [switch]$Early) {
         }
         $st.Inlines.Add((New-Object Windows.Documents.Run $msg))
         # a paired machine that cannot be reached is said here, not left to be found by clicking on it
-        $broken = @(foreach ($n in $nodes) { if ($n.SshState -in 'fail', 'half') { $n.Label } })
+        $broken = @(foreach ($n in $nodes) { if ($n.Paired -and $n.SshState -in 'fail', 'half') { $n.Label } })
         if ($broken.Count) { $r = New-Object Windows.Documents.Run "SSH มีปัญหา: $($broken -join ', ') · "; $r.Foreground = New-MapBrush '#F87171'; $st.Inlines.InsertBefore($st.Inlines.LastInline, $r) }
         if ($warn) { $r = New-Object Windows.Documents.Run "$(if ($msg) { '  ·  ' })$warn"; $r.Foreground = New-MapBrush '#F5C451'; $st.Inlines.Add($r) }
     }
