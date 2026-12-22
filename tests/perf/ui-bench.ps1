@@ -28,11 +28,11 @@ public static class Heart {
       lock (Stacks) Stacks.Add(string.Format("{0:0} (waiting {1:0}) {2}", at, at - p, txt)); } });
     t.IsBackground = true; t.Priority = ThreadPriority.Highest; t.Start();
   }
-  static double opAt; static int og0, og1, og2;
+  static double opAt; static string opName = ""; static int og0, og1, og2;
   public static void Hook(Dispatcher d) {
     var f = typeof(DispatcherOperation).GetField("_method", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-    d.Hooks.OperationStarted += (s, e) => { opAt = Now; og0 = GC.CollectionCount(0); og1 = GC.CollectionCount(1); og2 = GC.CollectionCount(2); };
-    d.Hooks.OperationCompleted += (s, e) => { double t = Now - opAt; if (t > 40) { var m = (Delegate)f.GetValue(e.Operation); lock (Stacks) Stacks.Add(string.Format("{0:0} (operation {1:0} ms) {2}.{3} {4} gc {5}/{6}/{7}", opAt, t, m.Method.DeclaringType.Name, m.Method.Name, e.Operation.Priority, GC.CollectionCount(0) - og0, GC.CollectionCount(1) - og1, GC.CollectionCount(2) - og2)); } };
+    d.Hooks.OperationStarted += (s, e) => { var m = (f == null) ? null : f.GetValue(e.Operation) as Delegate; opName = m == null ? "?" : m.Method.DeclaringType.Name + "." + m.Method.Name; opAt = Now; og0 = GC.CollectionCount(0); og1 = GC.CollectionCount(1); og2 = GC.CollectionCount(2); };
+    d.Hooks.OperationCompleted += (s, e) => { double t = Now - opAt; if (t > 40) { lock (Stacks) Stacks.Add(string.Format("{0:0} (operation {1:0} ms) {2} {3} gc {4}/{5}/{6}", opAt, t, opName, e.Operation.Priority, GC.CollectionCount(0) - og0, GC.CollectionCount(1) - og1, GC.CollectionCount(2) - og2)); } };
   }
   public static void Lay(System.Windows.UIElement w) { w.LayoutUpdated += (s, e) => { double t = Now - opAt; if (t > 40) lock (Stacks) Stacks.Add(string.Format("{0:0} (layout done {1:0} ms into its operation)", Now, t)); }; CompositionTarget.Rendering += (s, e) => { double t = Now - opAt; if (t > 40) lock (Stacks) Stacks.Add(string.Format("{0:0} (rendering event {1:0} ms into its operation)", Now, t)); }; }
   public static string[] TakeStacks() { lock (Stacks) { var a = Stacks.ToArray(); Stacks.Clear(); return a; } }
