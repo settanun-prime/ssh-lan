@@ -91,7 +91,7 @@ public static class SshLanDraw {
                 while (clock.ElapsedMilliseconds < 8000) {
                     using (var me = System.Diagnostics.Process.GetCurrentProcess())
                         foreach (System.Diagnostics.ProcessModule m in me.Modules) {
-                            string file = m.FileName; if (done.ContainsKey(file)) continue; done[file] = true;
+                            string file = m.FileName; if (done.ContainsKey(file)) continue; done[file] = true; Mark("module " + m.ModuleMemorySize / 1024 + "K " + file);
                             if (file.IndexOf("\\assembly\\", StringComparison.OrdinalIgnoreCase) < 0 && file.IndexOf("\\Microsoft.NET\\", StringComparison.OrdinalIgnoreCase) < 0) continue;
                             PrefetchVirtualMemory(me.Handle, (UIntPtr)1, new[] { new Piece { At = m.BaseAddress, Size = (UIntPtr)(uint)m.ModuleMemorySize } }, 0);
                         }
