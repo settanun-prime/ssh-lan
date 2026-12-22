@@ -81,17 +81,21 @@ public static class SshLanDraw {
 
     // .NET has to stop every thread for a moment to tidy up memory, and a thread that is waiting for the disk to bring in a piece of .NET or
     // WPF it has not used yet cannot be stopped until the disk is done. After a fresh start of Windows that was a freeze of 0.3 to 1.5 s, several
-    // times over. So Windows is asked to bring in those files whole, in the background, where nothing has to wait for it
+    // times over. So Windows is asked to bring in those files whole, in the background, where nothing has to wait for it. The fonts as well: each
+    // letter not seen before is a wait of its own
     [StructLayout(LayoutKind.Sequential)] struct Piece { public IntPtr At; public UIntPtr Size; }
     [DllImport("kernel32.dll")] static extern bool PrefetchVirtualMemory(IntPtr process, UIntPtr count, Piece[] pieces, uint flags);
     public static void ReadAhead() {
         var t = new System.Threading.Thread(delegate() {
             try {
+                var some = new byte[65536]; string fonts = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
+                foreach (var font in new[] { "LeelawUI.ttf", "LeelaUIb.ttf", "segoeui.ttf", "seguisb.ttf", "segmdl2.ttf", "consola.ttf" })
+                    try { using (var f = System.IO.File.OpenRead(System.IO.Path.Combine(fonts, font))) while (f.Read(some, 0, some.Length) > 0) { } } catch { }
                 var done = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase); var clock = System.Diagnostics.Stopwatch.StartNew();
                 while (clock.ElapsedMilliseconds < 8000) {
                     using (var me = System.Diagnostics.Process.GetCurrentProcess())
                         foreach (System.Diagnostics.ProcessModule m in me.Modules) {
-                            string file = m.FileName; if (done.ContainsKey(file)) continue; done[file] = true; Mark("module " + m.ModuleMemorySize / 1024 + "K " + file);
+                            string file = m.FileName; if (done.ContainsKey(file)) continue; done[file] = true;
                             if (file.IndexOf("\\assembly\\", StringComparison.OrdinalIgnoreCase) < 0 && file.IndexOf("\\Microsoft.NET\\", StringComparison.OrdinalIgnoreCase) < 0) continue;
                             PrefetchVirtualMemory(me.Handle, (UIntPtr)1, new[] { new Piece { At = m.BaseAddress, Size = (UIntPtr)(uint)m.ModuleMemorySize } }, 0);
                         }
@@ -130,6 +134,7 @@ public static class SshLanDraw {
                 var size = new Size(700, 400); canvas.Measure(size); canvas.Arrange(new Rect(size)); typed.Text = "192.0.2.1"; canvas.UpdateLayout();
                 // one small picture after another: while one is made nothing else of WPF can draw, and all of it in one go was a freeze of up to 0.2 s
                 foreach (UIElement one in canvas.Children) { new System.Windows.Media.Imaging.RenderTargetBitmap(90, 90, 96, 96, PixelFormats.Pbgra32).Render(one); System.Threading.Thread.Sleep(2); }
+                var spare = new TranslateTransform(); Forever(spare, TranslateTransform.XProperty, new DoubleAnimation(0, 1, TimeSpan.FromSeconds(1))); Nudge(spare); End(spare);
             } catch { }
             FontsRead = true; Mark("fonts");
             // the table of machines, once the start is over: the first one that is opened loads 0.3 to 1 s of Windows' own code for tables
@@ -139,7 +144,6 @@ public static class SshLanDraw {
                 for (int i = 0; i < 40; i++) { var row = new PSObject(); foreach (var name in new[] { "Dot", "Name", "Ip", "Mac", "Os", "Services", "Alias", "Note", "Evidence" }) row.Properties.Add(new PSNoteProperty(name, name == "Dot" ? "#4ADE80" : "x")); rows.Add(row); }
                 Mark("parsed"); grid.ItemsSource = rows; grid.Measure(new Size(700, 300)); Mark("measured"); grid.Arrange(new Rect(0, 0, 700, 300)); grid.UpdateLayout(); Mark("laid out");
                 new System.Windows.Media.Imaging.RenderTargetBitmap(90, 90, 96, 96, PixelFormats.Pbgra32).Render(grid);
-                Nudge(new TranslateTransform());
             } catch { }
             settled = true;
             Mark("drawn"); System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown();
