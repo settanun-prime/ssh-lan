@@ -96,6 +96,20 @@ public static class SshLanDraw {
         return t;
     }
 
+    // one row of the device record: its name, a coloured dot when there is one, the value. Answers the row, the box the value is in, and the value
+    static readonly FontFamily mono = new FontFamily("Consolas, Leelawadee UI");
+    public static object[] Row(string name, string value, string dot, string color, bool fixedWidth) {
+        var g = new Grid { Margin = new Thickness(0, 0, 0, 7) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(96) }); g.ColumnDefinitions.Add(new ColumnDefinition()); g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(26) });
+        var k = Text(name, 12, "#8F9BB3", false, false); k.TextWrapping = TextWrapping.Wrap; k.TextTrimming = TextTrimming.None; k.Margin = new Thickness(0, 1, 10, 0); g.Children.Add(k);
+        var line = new StackPanel { Orientation = Orientation.Horizontal };
+        if (!string.IsNullOrEmpty(dot)) line.Children.Add(Dot(8, dot, HorizontalAlignment.Left, VerticalAlignment.Top, new Thickness(0, 6, 8, 0)));
+        var v = Text(string.IsNullOrEmpty(value) ? "ไม่ทราบ" : value, 13, string.IsNullOrEmpty(value) ? "#6B7487" : string.IsNullOrEmpty(color) ? "#E4E9F2" : color, false, false);
+        v.TextWrapping = TextWrapping.Wrap; v.TextTrimming = TextTrimming.None; v.MaxWidth = string.IsNullOrEmpty(dot) ? 210 : 194; if (fixedWidth) v.FontFamily = mono;
+        line.Children.Add(v);
+        return new object[] { g, line, v };
+    }
+
     // one property animation. times: 0 = once, otherwise it swings there and back that many times and stops
     public static void Move(IAnimatable target, DependencyProperty property, double? from, double to, int ms, int begin, int times) {
         var a = new DoubleAnimation { From = from, To = to, Duration = TimeSpan.FromMilliseconds(ms), BeginTime = TimeSpan.FromMilliseconds(begin) };
@@ -120,10 +134,14 @@ public static class SshLanDraw {
 
     // a light that slides along a thin line for as long as something is being worked on
     public static void Slide(TranslateTransform light, double from, double to, double seconds) {
-        End(light);
+        List<AnimationClock> was; if (running.TryGetValue(light, out was)) End(light); else sliding++;
         Forever(light, TranslateTransform.XProperty, new DoubleAnimation(from, to, TimeSpan.FromSeconds(seconds)) { EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } });
+        Pace();
     }
-    public static void StopSlide(TranslateTransform light, double rest) { End(light); light.X = rest; }
+    public static void StopSlide(TranslateTransform light, double rest) {
+        List<AnimationClock> was; if (running.TryGetValue(light, out was)) { End(light); sliding--; Pace(); }
+        light.X = rest;
+    }
 
     public static void Put(Canvas canvas, UIElement el, double x, double y, int z) {
         Canvas.SetLeft(el, x); Canvas.SetTop(el, y); Panel.SetZIndex(el, z);
@@ -304,8 +322,18 @@ public static class SshLanDraw {
             walk = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
             walk.Tick += delegate { long now = watch.ElapsedMilliseconds; foreach (var one in walkers) Step(one, now); };
         }
-        if (!walk.IsEnabled) walk.Start();
+        Pace();
     }
+    // while the progress bar slides WPF draws every picture anyway: then the dots step with the pictures, so the two never drift apart
+    // (stepping between them made 1 picture in 20 late). With the bar gone the timer has them again and WPF rests in between
+    static int sliding; static bool withPictures;
+    static void Pace() {
+        bool on = walkers.Count > 0, pictures = on && sliding > 0;
+        if (pictures != withPictures) { withPictures = pictures; if (pictures) CompositionTarget.Rendering += Picture; else CompositionTarget.Rendering -= Picture; }
+        if (walk == null) return;
+        if (on && !pictures) { if (!walk.IsEnabled) walk.Start(); } else walk.Stop();
+    }
+    static void Picture(object s, EventArgs e) { long now = watch.ElapsedMilliseconds; foreach (var one in walkers) Step(one, now); }
     static void Step(Walker w, long now) {
         double far = (double)((now - w.Since) % w.Ms) / w.Ms * w.At[w.At.Length - 1]; int i = 1;
         while (i < w.At.Length - 1 && w.At[i] < far) i++;
@@ -314,7 +342,7 @@ public static class SshLanDraw {
     }
     public static void StopDot(TranslateTransform tt) {
         walkers.RemoveAll(delegate(Walker w) { return w.On == tt; });
-        if (walkers.Count == 0 && walk != null) walk.Stop();
+        Pace();
     }
     // how many dots are being moved right now, for the tests
     public static int Walking { get { return walkers.Count; } }

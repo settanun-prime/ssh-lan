@@ -26,7 +26,7 @@ function Find-SshLanKeyInText([string]$Text) {
         foreach ($p in ($mm.Groups[1].Value -split '\s+')) {
             if ($p -notmatch '^(user|host|ip|ts)=(\S+)$') { continue }
             $k = $Matches[1]; $v = $Matches[2]
-            if ($k -eq 'user' -and $v -match '^[A-Za-z0-9._-]{1,64}$') { $meta.User = $v }
+            if ($k -eq 'user') { $v = [Uri]::UnescapeDataString($v); if (Test-SshLanUserName $v) { $meta.User = $v } }
             elseif ($k -eq 'host' -and $v -match '^[A-Za-z0-9-]{1,63}$') { $meta.HostName = $v }
             elseif ($k -eq 'ip' -and $v -match '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' -and (Test-SshLanPrivateIp $v)) {
                 $parsed = $null
@@ -41,7 +41,7 @@ function Find-SshLanKeyInText([string]$Text) {
 function Resolve-SshLanKeyTarget([string]$Target, [string]$Comment, [string]$HostHint = '') {
     $Target = "$Target".Trim()
     if (-not $Target) { return $null }
-    if ($Target -notmatch '^(?:([A-Za-z0-9._-]+)@)?([A-Za-z0-9][A-Za-z0-9.-]*)$') { throw 'ผู้ใช้@IP ไม่ถูกต้อง เช่น somchai@192.0.2.10' }
+    if ($Target -notmatch "^(?:($($script:SshLanUserRx))@)?([A-Za-z0-9][A-Za-z0-9.-]*)$") { throw 'ผู้ใช้@IP ไม่ถูกต้อง เช่น somchai@192.0.2.10' }
     $user = $Matches[1]
     $hostName = $Matches[2]
     if (-not $user -and $Comment -match '^([A-Za-z0-9._-]+)@') { $user = $Matches[1] }
@@ -73,6 +73,8 @@ function Update-KeyInfo {
             $box.Text = $script:KeyAutoTarget
         }
     }
+    # another key without an address: the one filled in for the key before it is not this machine's
+    if (-not ($m -and $m.Ip) -and $script:KeyAutoTarget -and (Find-Connect 'TargetBox').Text -eq $script:KeyAutoTarget) { (Find-Connect 'TargetBox').Text = ''; $script:KeyAutoTarget = '' }
     $info.Text = $msg
 }
 
@@ -100,7 +102,7 @@ function Show-OwnKey {
     foreach ($b in 'BtnCopyOwn', 'BtnSaveOwn') { (Find-Connect $b).IsEnabled = $false }
     [void](Start-UiWork {
         $own = Get-SshLanOwnKey
-        $line = (Get-Content -LiteralPath "$own.pub" -TotalCount 1).Trim()
+        $line = Get-SshLanOwnKeyLine
         @{ Path = "$own.pub"; Line = $line; Bundle = (New-SshLanKeyBundle $line); Code = (Get-SshLanConfirmCode $line) }
     } @{} {
         param($j)

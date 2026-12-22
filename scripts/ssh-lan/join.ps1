@@ -24,12 +24,11 @@ function New-SshLanHelloPayload {
     $ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         Where-Object { (Test-SshLanPrivateIp $_.IPAddress) -or $_.IPAddress -match '^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.' } |
         ForEach-Object { $_.IPAddress })
-    $key = Get-SshLanOwnKey
     return [ordered]@{
         hostname = $env:COMPUTERNAME
-        user     = $env:USERNAME
+        user     = Get-SshLanLoginName
         ips      = $ips
-        pubkey   = (Get-Content -LiteralPath "$key.pub" -TotalCount 1).Trim()
+        pubkey   = Get-SshLanOwnKeyLine
         os       = 'Windows'
         chassis  = [string]@((Get-CimInstance Win32_SystemEnclosure -ErrorAction SilentlyContinue).ChassisTypes)[0]
     }
@@ -37,7 +36,7 @@ function New-SshLanHelloPayload {
 
 # installing OpenSSH Server adds a rule open to any address; only the LAN and Tailscale may reach port 22
 function Set-SshLanJoinFirewall {
-    Get-NetFirewallRule -Name '*OpenSSH-Server*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    Disable-SshLanOpenSshRules
     Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     try { New-NetFirewallRule -Name sshd-lan -DisplayName 'OpenSSH LAN' -Protocol TCP -LocalPort 22 -Action Allow -RemoteAddress LocalSubnet, '100.64.0.0/10' -Profile Any | Out-Null }
     catch { Assert-SshLanFirewallService; throw }

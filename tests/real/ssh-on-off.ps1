@@ -18,6 +18,12 @@ $ip = Get-SshLanPrimaryLanIp; $cidr = Get-SshLanLocalCidr
 $ask = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL')
 function Get-Offer { (@(Invoke-SshLanNative $ssh ($ask + @('-o', 'PreferredAuthentications=none', "$env:USERNAME@$ip", 'exit')) 15000 -WithError) -join ' ') -replace '(?s)^.*Permission denied \(([^)]*)\).*$', '$1' }
 Write-Host "before: the server offers $(Get-Offer)"
+# another tool's rule that lets anybody in (OpenSSH from winget or GitHub leaves one like it), and a server that has never run: no
+# settings file, no identity keys
+Remove-NetFirewallRule -Name sshd -ErrorAction SilentlyContinue
+New-NetFirewallRule -Name sshd -DisplayName 'OpenSSH Server (sshd)' -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow | Out-Null
+Stop-Service sshd -Force; Set-Service sshd -StartupType Disabled
+Remove-Item "$env:ProgramData\ssh\ssh_host_*", $conf -Force
 $key = Get-SshLanOwnKey
 $pub = (Get-Content -LiteralPath "$key.pub" -TotalCount 1).Trim()
 
@@ -27,6 +33,8 @@ $rule = @(Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue)
 $from = "$(($rule | Get-NetFirewallAddressFilter).RemoteAddress)"
 Check ($rule.Count -eq 1 -and $from -match [regex]::Escape(($cidr -split '/')[0])) "one firewall rule, only for the chosen network ($(($from -replace '\d+\.\d+\.\d+', 'x.x.x')))"
 Check (-not @(Get-NetFirewallRule -Name '*OpenSSH-Server*' -ErrorAction SilentlyContinue).Count) "Windows' own allow-anyone rule is gone"
+Check (@(Get-NetFirewallRule -Name sshd | Where-Object { "$($_.Enabled)" -eq 'True' }).Count -eq 0) 'and so is the one another tool had made'
+Check (@(Get-ChildItem "$env:ProgramData\ssh\ssh_host_*_key").Count -gt 0) 'a server that had never run made its keys first'
 # what the config means for someone who is not an administrator, and for one who is
 foreach ($who in "user=somebody,host=pc,addr=$ip", "user=$env:USERNAME,host=pc,addr=$ip") {
     $eff = @(Invoke-SshLanNative $sshdExe @('-T', '-C', $who) 15000)
@@ -44,6 +52,18 @@ Check ($global:SshLanNativeExit -eq 0) 'this PC logs in with its own key'
 Invoke-SshLanHarden -SubnetIn $cidr -Line $pub *> $null
 Check (@(Get-NetFirewallRule -Name sshd-lan).Count -eq 1) 'pressed again: still one rule'
 Check (@(Get-Content -LiteralPath $conf | Where-Object { $_ -match '^\s*AllowUsers\s' }).Count -eq 1) 'pressed again: still one AllowUsers line'
+
+# accounts Windows allows and SSH settings trip over: a space, capitals, Thai letters. Administrators, as the first account of a PC is
+foreach ($who in 'Somchai Jaidee', ('\u0e2a\u0e21\u0e0a\u0e32\u0e22 \u0e43\u0e08\u0e14\u0e35' | ForEach-Object { [regex]::Unescape($_) })) {
+    $b = [byte[]]::new(18); [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+    New-LocalUser -Name $who -Password (ConvertTo-SecureString ('Aa1!' + [BitConverter]::ToString($b)) -AsPlainText -Force) | Out-Null
+    Add-LocalGroupMember -SID 'S-1-5-32-544' -Member $who
+    $LoginUser = $who; Invoke-SshLanHarden -SubnetIn $cidr -Line $pub *> $null
+    $said = "$(@(Invoke-SshLanNative $ssh ($ask + @('-o', 'IdentitiesOnly=yes', '-i', $key, "$who@$ip", 'hostname')) 40000 -WithError) -join ' ')"
+    Check ($global:SshLanNativeExit -eq 0) "an account named '$who' logs in with a key ($said)"
+    Remove-LocalUser -Name $who
+}
+$LoginUser = $env:USERNAME; Invoke-SshLanHarden -SubnetIn $cidr -Line $pub *> $null
 
 # the invite link and its rule
 $inv = Start-SshLanInviteServer

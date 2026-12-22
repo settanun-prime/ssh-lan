@@ -73,16 +73,16 @@ check 'หมดเวลาแล้วพอร์ตปิดเอง แล
 # --- ssh-lan.sh ---
 sh="$root/scripts/ssh-lan/ssh-lan.sh"
 check 'ssh-lan.sh help' bash -c "TERM=xterm '$sh' help | grep -q SSH"
-check 'ssh-lan.sh status' bash -c "TERM=xterm '$sh' status | grep -q 'sshd: active'"
+check 'ssh-lan.sh status' bash -c "sudo TERM=xterm '$sh' status | grep -q 'sshd: active'"
 sudo rm -f /etc/ssh/sshd_config.d/10-ssh-lan.conf; sudo systemctl reload ssh
 sudo ufw allow 22/tcp >/dev/null
 [[ -f ~/.ssh/authorized_keys ]] || { mkdir -p ~/.ssh; chmod 700 ~/.ssh; touch ~/.ssh/authorized_keys; }
 echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA already-here' >> ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys
-check 'ssh-lan.sh harden' "$sh" harden --subnet "$lan" --login-user "$USER" --pubkey-path "$w/inviter.pub"
+check 'ssh-lan.sh harden' sudo "$sh" harden --subnet "$lan" --login-user "$USER" --pubkey-path "$w/inviter.pub"
 check 'harden: กุญแจเดิมยังอยู่ กุญแจใหม่เข้าได้' bash -c "grep -q already-here ~/.ssh/authorized_keys && ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$w/kh -i $w/inviter $USER@$me true"
 check 'harden: ปิดรหัสผ่าน และเปิดทั้งวงตามที่เลือก ไม่เหลือกฎที่เปิดให้ทุกคน' bash -c "sudo sshd -T | grep -qi '^passwordauthentication no' && sudo ufw show added | grep -q 'from $lan to any port 22' && ! sudo ufw show added | grep -q 'allow 22/tcp'"
 ssh-keygen -q -t ed25519 -N '' -f "$w/second"
-check 'ssh-lan.sh add-client' "$sh" add-client --login-user "$USER" --pubkey-path "$w/second.pub"
+check 'ssh-lan.sh add-client' sudo "$sh" add-client --login-user "$USER" --pubkey-path "$w/second.pub"
 check 'add-client: เข้าได้ด้วยกุญแจที่เพิ่ม' ssh -o BatchMode=yes -o UserKnownHostsFile="$w/kh" -o IdentitiesOnly=yes -i "$w/second" "$USER@$me" true
 # pairing asks for the other machine's password once: here a small program types it
 pw=$(head -c 12 /dev/urandom | base64 | tr -d '/+='); echo "::add-mask::$pw"; echo "joiner:$pw" | sudo chpasswd
@@ -92,7 +92,7 @@ printf 'Host other\n    HostName 192.0.2.9\n    User x\n' >> ~/.ssh/config
 check 'ssh-lan.sh pair --both' env SSH_ASKPASS="$w/ask" SSH_ASKPASS_REQUIRE=force DISPLAY=:0 "$sh" pair --target "joiner@$me" --alias box --both
 check 'pair: ssh box เข้าได้ และบล็อกเดิมในไฟล์ยังอยู่' bash -c "ssh -o BatchMode=yes box id -un | grep -qx joiner && grep -q 192.0.2.9 ~/.ssh/config"
 check 'pair --both: เครื่องนั้นเข้ากลับมาได้' bash -c "ssh -o BatchMode=yes box \"ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -i ~/.ssh/id_ed25519_lan $USER@$me id -un\" | grep -qx $USER"
-check 'ssh-lan.sh remove' "$sh" remove
+check 'ssh-lan.sh remove' sudo "$sh" remove
 check 'remove: พอร์ต 22 ไม่รับ และกฎของโปรแกรมหายไป' bash -c "! ss -ltn | grep -q ':22 ' && ! sudo ufw show added | grep -q 'port 22'"
 sudo systemctl enable --now ssh >/dev/null 2>&1; sleep 1
 TERM=xterm typed $'1\n1\n\n0' "sudo TERM=xterm bash '$sh'" > "$w/menu1.txt" 2>&1

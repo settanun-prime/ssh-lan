@@ -60,7 +60,8 @@ function ConvertTo-SshLanMapSvg {
         return (Resolve-SshLanSvgAddr $red $Kind ([string]$Value))
     }.GetNewClosure()
     $num = { param($v) ([double]$v).ToString('0.##', [Globalization.CultureInfo]::InvariantCulture) }
-    $cut = { param($s, $n) if (-not $s) { '' } elseif ($s.Length -le $n) { $s } else { $s.Substring(0, [Math]::Max(1, $n - 1)) + '…' } }
+    # an address is never cut: half of one is no longer recognised and replaced below
+    $cut = { param($s, $n) if (-not $s) { '' } elseif ($s.Length -le $n -or $s -match '^(\d{1,3}(\.\d{1,3}){3}|[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5})') { $s } else { $s.Substring(0, [Math]::Max(1, $n - 1)) + '…' } }
     $esc = { param($s) ConvertTo-SshLanSvgText ([string]$s) }
     $statusLine = { param($n)
         if ($n.Color -eq 'red') { '#B91C1C' } elseif ($n.Color -eq 'amber') { '#B45309' } elseif ($n.Color -eq 'green') { '#15803D' } else { '#CBD5E1' }

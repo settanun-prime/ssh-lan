@@ -370,6 +370,17 @@ ufw_delete_ssh() {
   fi
 }
 
+# the same for firewalld: every rule for port 22, except the one for $1
+firewalld_delete_ssh() {
+  local keep="${1:-}" line
+  firewall-cmd --permanent --remove-service=ssh >/dev/null 2>&1 || true
+  while IFS= read -r line; do
+    [[ "$line" == *'port="22"'* ]] || continue
+    if [[ -n "$keep" && "$line" == *"address=\"$keep\""* ]]; then continue; fi
+    firewall-cmd --permanent --remove-rich-rule="$line" >/dev/null 2>&1 || true
+  done < <(firewall-cmd --permanent --list-rich-rules 2>/dev/null)
+}
+
 apply_firewall_subnet() {
   local cidr="$1"
   # the whole network the person chose; one address goes without its /32
@@ -385,7 +396,7 @@ apply_firewall_subnet() {
   fi
 
   if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
-    firewall-cmd --permanent --remove-service=ssh 2>/dev/null || true
+    firewalld_delete_ssh "$from"
     firewall-cmd --permanent --add-rich-rule="rule family=\"ipv4\" source address=\"$from\" port port=\"22\" protocol=\"tcp\" accept" >/dev/null
     firewall-cmd --reload >/dev/null
     _green "  Firewall (firewalld): 22 from $from"
@@ -502,6 +513,7 @@ cmd_remove() {
   assert_root
   rm -f "$SSHD_DROPIN" "$SSHD_DROPIN_OLD"
   if command -v ufw >/dev/null 2>&1; then ufw_delete_ssh; fi
+  if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then firewalld_delete_ssh; firewall-cmd --reload >/dev/null; fi
   if [[ "$UNINSTALL_SERVER" == '1' ]]; then
     if command -v apt-get >/dev/null 2>&1; then apt-get remove -y openssh-server 2>/dev/null || true
     elif command -v dnf >/dev/null 2>&1; then dnf remove -y openssh-server 2>/dev/null || true

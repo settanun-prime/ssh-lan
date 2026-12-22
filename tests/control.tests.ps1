@@ -162,6 +162,8 @@ try {
     $keepScript = Get-SshLanControlScript 'Linux' 'firewall-on' @{ Lan = '192.0.2.0/24'; Keep = [int[]]$plan.Keep }
     Assert-True ($keepScript -match 'port 80' -and $keepScript -match 'port 443' -and $keepScript -match 'port 9') 'firewall-on keeps listening ports, not docker, not 22'
     Assert-True ($keepScript -notmatch '8080' -and $keepScript -notmatch 'sshlan-keep-22') 'firewall-on keeps listening ports, not docker, not 22'
+    $keepWin = Get-SshLanControlScript 'Windows' 'firewall-on' @{ Keep = [int[]]$plan.Keep }
+    Assert-True ($keepWin -match 'sshlan-keep-22' -and $keepWin.IndexOf('sshlan-keep-22') -lt $keepWin.IndexOf('Set-NetFirewallProfile')) 'Windows firewall-on makes the way for SSH before it closes the rest'
 
     $emptyDir = Join-Path $env:TEMP ('ssh-lan-test-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $emptyDir | Out-Null

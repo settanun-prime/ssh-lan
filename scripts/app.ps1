@@ -1,4 +1,5 @@
-﻿param([switch]$Startup)
+﻿param([switch]$Startup, [string]$DataDir = '')
+if ($DataDir) { $env:SSH_LAN_DATA_DIR = $DataDir }
 $ErrorActionPreference = 'Stop'
 $env:SSH_LAN_UI = '1'
 Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase,System.Windows.Forms
@@ -206,8 +207,12 @@ function Show-Chrome($C) {
     Add-UiLater {
         param($C)
         $box = Find 'SubnetBox'
+        # filled at the start, and again when this PC moves to another network: the old choices would let in the wrong machines
         if (-not $box.Items.Count -and $C.Cidr) { [void]$box.Items.Add("$($C.Cidr) (ทั้งวง LAN · แนะนำ)"); $box.SelectedIndex = 0 }
-        if (-not (Find 'StaticIpBox').Text -and $C.Lan -ne '-') { (Find 'StaticIpBox').Text = $C.Lan }
+        elseif ($C.Cidr -and $script:ChromeCidr -and $C.Cidr -ne $script:ChromeCidr) { $box.Items.Clear(); [void]$box.Items.Add("$($C.Cidr) (ทั้งวง LAN · แนะนำ)"); $box.SelectedIndex = 0; Start-SubnetChoices }
+        if ($C.Cidr) { $script:ChromeCidr = $C.Cidr }
+        $ipBox = Find 'StaticIpBox'
+        if ((-not $ipBox.Text -or $ipBox.Text -eq $script:ChromeLan) -and $C.Lan -ne '-') { $ipBox.Text = $C.Lan; $script:ChromeLan = $C.Lan }
     } $C
 }
 
@@ -316,6 +321,7 @@ $script:StartedVersion = Get-SshLanVersion
 function Update-SshLanUpdateButton {
     $disk = Get-SshLanVersion
     $b = Find 'BtnUpdate'
+    if (-not $disk) { return }
     if ($disk -ne $script:StartedVersion) {
         $b.Content = "อัปเดตเป็น v$disk"
         $b.Visibility = 'Visible'
@@ -323,27 +329,32 @@ function Update-SshLanUpdateButton {
     } else { $b.Visibility = 'Collapsed' }
 }
 
+# a new window of this app: the .exe, or the script itself where nobody built one. An administrator's window starts with a clean
+# environment, so a data folder of the person's own is handed over by name
+function Open-SshLanApp([switch]$Admin) {
+    $verb = if ($Admin) { @{ Verb = 'RunAs' } } else { @{} }
+    $exe = @('SSH LAN.exe', 'SSH LAN Prime Studio.exe' | ForEach-Object { Join-Path $root $_ } | Where-Object { Test-Path -LiteralPath $_ })[0]
+    $data = if ($env:SSH_LAN_DATA_DIR) { @(('"' + $env:SSH_LAN_DATA_DIR.TrimEnd('\') + '"')) } else { @() }
+    if ($exe) {
+        if ($data) { Start-Process -FilePath $exe -ArgumentList (@('--data-dir') + $data) @verb } else { Start-Process -FilePath $exe @verb }
+        return
+    }
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $say = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', ('"' + (Join-Path $PSScriptRoot 'app.ps1') + '"'))
+    if ($data) { $say += @('-DataDir') + $data }
+    Start-Process -FilePath $ps -ArgumentList $say @verb
+}
+
 function Restart-SshLanApp {
     if ($script:Busy) { Show-Problem 'รอให้งานที่ทำอยู่เสร็จก่อน แล้วกดอีกครั้ง'; return }
-    $exe = Join-Path $root 'SSH LAN.exe'
     # same rights as now: an admin window comes back as admin (Windows asks once)
-    $verb = if (Test-SshLanUiAdmin) { @{ Verb = 'RunAs' } } else { @{} }
-    try {
-        if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe @verb }
-        else {
-            $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-            Start-Process -FilePath $ps -ArgumentList '-NoProfile', '-STA', '-File', ('"' + (Join-Path $PSScriptRoot 'app.ps1') + '"') @verb
-        }
-    } catch { Add-Log ('[!] เปิดใหม่ไม่ได้: ' + $_.Exception.Message); return }
+    try { Open-SshLanApp -Admin:(Test-SshLanUiAdmin) } catch { Add-Log ('[!] เปิดใหม่ไม่ได้: ' + $_.Exception.Message); return }
     $window.Close()
 }
 
 function Start-ElevatedApp {
-    $exe = Join-Path $root 'SSH LAN.exe'
-    if (-not (Test-Path -LiteralPath $exe)) { $exe = Join-Path $root 'SSH LAN Prime Studio.exe' }
-    if (-not (Test-Path -LiteralPath $exe)) { Show-Problem (Find 'StrNoExe').Text; return }
     # Windows' own question answered with No is not an error: this window simply stays
-    try { Start-Process -FilePath $exe -Verb RunAs } catch { Add-Log '[!] ยังไม่ได้เปิดแบบผู้ดูแล (ยกเลิกในหน้าต่างของ Windows)'; return }
+    try { Open-SshLanApp -Admin } catch { Add-Log '[!] ยังไม่ได้เปิดแบบผู้ดูแล (ยกเลิกในหน้าต่างของ Windows)'; return }
     $window.Close()
 }
 
@@ -410,6 +421,7 @@ $window.Add_StateChanged({
                 if ($single.Count -eq $addrs.Count) {
                     Add-Log "     หมายเหตุ: อนุญาตเฉพาะเครื่อง $($addrs -join ', ') เท่านั้น เครื่องอื่นในบ้านจะต่อไม่ได้ (เลือก 'ทั้งวง LAN' แล้วกด 'เปิดรับ SSH' ถ้าต้องการให้ทุกเครื่องเข้าได้)"
                 }
+                foreach ($wide in @(Get-SshLanOpenSshRules)) { Add-Log " [!] ไฟร์วอลล์: ยังมีกฎ '$($wide.Name)' ที่ให้ทุกคนเข้าพอร์ต 22 (กด 'เปิดรับ SSH' อีกครั้งเพื่อปิดกฎนั้น)"; $bad++ }
             } else {
                 Add-Log " [!] ไฟร์วอลล์: ยังไม่ได้เปิดรับ (กดปุ่ม 'เปิดรับ SSH' เพื่อตั้งค่าไฟร์วอลล์)"; $bad++
             }
@@ -419,16 +431,17 @@ $window.Add_StateChanged({
             $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
             $keys = @(Get-ChildItem -LiteralPath (Join-Path $env:USERPROFILE '.ssh') -Filter '*.pub' -ErrorAction SilentlyContinue |
                     ForEach-Object { $_.FullName.Substring(0, $_.FullName.Length - 4) } | Where-Object { Test-Path -LiteralPath $_ })
+            $me = Get-SshLanLoginName
             if ($lan -and (Test-Path $ssh) -and $keys) {
                 $okKey = $null
                 foreach ($k in $keys) {
-                    [void](Invoke-SshLanNative $ssh @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'LogLevel=ERROR', '-o', 'IdentitiesOnly=yes', '-i', $k, "$env:USERNAME@$lan", 'exit'))
+                    [void](Invoke-SshLanNative $ssh @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'LogLevel=ERROR', '-o', 'IdentitiesOnly=yes', '-i', $k, "$me@$lan", 'exit'))
                     if ($global:SshLanNativeExit -eq 0) { $okKey = $k; break }
                 }
                 if ($okKey) {
-                    Add-Log " [✓] ล็อกอินจริงด้วยกุญแจได้: ssh $env:USERNAME@$lan (กุญแจ $(Split-Path -Leaf $okKey))"
+                    Add-Log " [✓] ล็อกอินจริงด้วยกุญแจได้: ssh $me@$lan (กุญแจ $(Split-Path -Leaf $okKey))"
                 } else {
-                    Add-Log " [!] ล็อกอินเข้า $env:USERNAME@$lan ด้วยกุญแจในเครื่องนี้ไม่ได้ — กด 'เปิดรับ SSH' อีกครั้งเพื่อใส่กุญแจของเครื่องนี้"; $bad++
+                    Add-Log " [!] ล็อกอินเข้า $me@$lan ด้วยกุญแจในเครื่องนี้ไม่ได้ — กด 'เปิดรับ SSH' อีกครั้งเพื่อใส่กุญแจของเครื่องนี้"; $bad++
                 }
             } elseif (-not $keys) {
                 Add-Log " [i] ข้ามการล็อกอินจริง: เครื่องนี้ยังไม่มีกุญแจใน .ssh"
@@ -534,7 +547,7 @@ $window.Add_PreviewKeyDown({ param($s, $e) if ("$($e.Key)" -eq 'F5') { $e.Handle
 # closing in the middle of a change (address, SSH server, firewall) would leave this PC half set up: ask first
 $window.Add_Closing({
     param($s, $e)
-    if (-not (($script:Busy -and -not $script:BusyCanStop) -or $script:MapActPs -or $script:AuditActPs)) { return }
+    if (-not (($script:Busy -and -not $script:BusyCanStop) -or $script:MapActPs -or $script:AuditActPs -or $script:MapSudoProc -or $script:AuditSudoProc -or $script:AuditProbing)) { return }
     if ((Show-AppMessage "กำลังเปลี่ยนการตั้งค่าอยู่ ปิดตอนนี้อาจค้างครึ่งทาง`n`nปิดเลยไหม (แนะนำให้รอจนเสร็จ)" 'YesNo' 'Warning') -ne 'Yes') { $e.Cancel = $true }
 })
 
@@ -574,5 +587,16 @@ $window.Add_Loaded({
     $script:ChromeStarted = $true
     # after the first frame. Not "when idle": the scan's moving bar starts at once, and an app that draws all the time is never idle
     Add-UiLater { Start-VisibleChrome }
+})
+# the last resort: an error nobody expected in a button or a timer is said and the window stays. Without this it would take the app down
+$window.Dispatcher.Add_UnhandledException({
+    param($s, $e)
+    $e.Handled = $true
+    try {
+        $x = $e.Exception; while ($x.InnerException) { $x = $x.InnerException }
+        $at = if ($x.ErrorRecord) { " ($(Split-Path -Leaf "$($x.ErrorRecord.InvocationInfo.ScriptName)"):$($x.ErrorRecord.InvocationInfo.ScriptLineNumber))" } else { '' }
+        Add-Log "[!] เกิดข้อผิดพลาดที่ไม่คาดไว้: $($x.Message)$at"
+        Show-Toast $x.Message $false
+    } catch { }
 })
 $window.ShowDialog() | Out-Null

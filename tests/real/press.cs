@@ -13,11 +13,12 @@ public static class Answer {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, string l);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, StringBuilder l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
-    const uint WM_SETTEXT = 0x0C, WM_GETTEXT = 0x0D, WM_COMMAND = 0x111, BM_CLICK = 0xF5, BFFM_SETSELECTIONW = 0x467;
+    const uint WM_SETTEXT = 0x0C, WM_GETTEXT = 0x0D, WM_COMMAND = 0x111, BM_CLICK = 0xF5, BFFM_SETSELECTIONW = 0x467, WM_CHAR = 0x102, EM_SETSEL = 0xB1;
     public static volatile bool Yes = true;      // how the next question is answered
     public static volatile string Text = "";     // the path or number typed into the next dialog that asks for one
     static readonly List<string> seen = new List<string>();
@@ -45,9 +46,12 @@ public static class Answer {
                 string kind;
                 if (yes != IntPtr.Zero) { kind = "question"; Hit(Yes ? yes : no); }
                 else if (file) {
-                    kind = "file"; Thread.Sleep(700);
-                    var edit = kids.Where(k => cls[k] == "Edit" && IsWindowVisible(k)).OrderBy(k => GetDlgCtrlID(k) == 1001 || GetDlgCtrlID(k) == 1148 ? 0 : 1).FirstOrDefault();
-                    if (Text.Length == 0) Hit(cancel); else { SendMessage(edit, WM_SETTEXT, IntPtr.Zero, Text); Thread.Sleep(300); Hit(ok); }
+                    // the box for the name comes a moment after the window. Typed letter by letter: text put in all at once is not noticed
+                    kind = "file"; IntPtr edit = IntPtr.Zero;
+                    for (int i = 0; i < 40 && edit == IntPtr.Zero; i++) { Thread.Sleep(100); EnumChildWindows(h, (k, l) => { int id = GetDlgCtrlID(k); if ((id == 1001 || id == 1148) && Class(k) == "Edit" && IsWindowVisible(k)) edit = k; return true; }, IntPtr.Zero); }
+                    Thread.Sleep(500);
+                    if (Text.Length == 0 || edit == IntPtr.Zero) Hit(cancel);
+                    else { SendMessage(edit, EM_SETSEL, IntPtr.Zero, (IntPtr)(-1)); foreach (char c in Text) SendMessage(edit, WM_CHAR, (IntPtr)c, IntPtr.Zero); Thread.Sleep(400); words += " typed: " + Read(edit); Hit(ok); }
                 }
                 else if (tree) { kind = "folder"; Thread.Sleep(700); if (Text.Length == 0) Hit(cancel); else { SendMessage(h, BFFM_SETSELECTIONW, (IntPtr)1, Text); Thread.Sleep(700); Hit(ok); } }
                 else {

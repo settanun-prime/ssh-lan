@@ -31,7 +31,7 @@ try {
     $harden = { param($alias, $os, $user) [void]$calls.Add("harden $alias $os $user"); $true }
     $auth = { param($key) [void]$calls.Add("auth $key") }
     $approve = { param($h, $code) [void]$calls.Add("approve $code"); $true }
-    foreach ($bad in @(@{ hostname = 'x;calc' }, @{ user = 'a b' }, @{ remote = '8.8.8.8' }, @{ pubkey = 'ssh-ed25519 AAAA; rm -rf /' }, @{ hostname = '' })) {
+    foreach ($bad in @(@{ hostname = 'x;calc' }, @{ user = 'a;b' }, @{ user = '-oProxyCommand=x' }, @{ remote = '8.8.8.8' }, @{ pubkey = 'ssh-ed25519 AAAA; rm -rf /' }, @{ hostname = '' })) {
         $h = $ok.Clone()
         foreach ($k in $bad.Keys) { $h[$k] = $bad[$k] }
         $calls.Clear()

@@ -11,8 +11,8 @@ function Get-DeviceChosen {
 function Get-DeviceUser {
     $box = Find-Map 'SideUser'
     $user = $box.Text.Trim()
-    if ($user -match '^[A-Za-z0-9._-]+$') { return $user }
-    Show-Problem 'ใส่ชื่อผู้ใช้ของเครื่องนั้นก่อน (ช่อง "ผู้ใช้บนเครื่องนั้น") ใช้ได้เฉพาะ a-z 0-9 . _ -'
+    if (Test-SshLanUserName $user) { return $user }
+    Show-Problem 'ใส่ชื่อผู้ใช้ของเครื่องนั้นก่อน (ช่อง "ผู้ใช้บนเครื่องนั้น") เช่น somchai หรือ โดเมน\ชื่อ สำหรับบัญชีของบริษัท'
     [void]$box.Focus()
     return ''
 }
@@ -59,7 +59,7 @@ function Start-SshSession($Row, [string]$User) {
             `$why = Get-SshLanNoSshReason `$ip
         }
         if (`$why) { Add-Log "[!] `$why"; Add-Log 'กด "ตรวจการเชื่อมต่อ" ในหน้าสั่งงานของเครื่องนี้ เพื่อดูว่าติดตรงไหน'; return }
-        if (`$target -notmatch '^([A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*$') { throw 'ชื่อผู้ใช้ไม่ถูกต้อง' }
+        if (-not (Test-SshLanTargetText `$target)) { throw 'ชื่อผู้ใช้ไม่ถูกต้อง' }
         `$ssh = Join-Path `$env:SystemRoot 'System32\OpenSSH\ssh.exe'
         Start-Process -FilePath (Join-Path `$env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList '-NoExit', '-NoProfile', '-EncodedCommand', (ConvertTo-SshLanEncodedCommand "& '`$ssh' '`$target'")
         Add-Log " [✓] เปิดหน้าต่าง SSH ไปที่ `$target แล้ว"

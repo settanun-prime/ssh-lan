@@ -21,7 +21,8 @@ function Get-SshLanPortExposure([int]$Port, [string]$Program, [object[]]$Rules, 
         if ($prog -and $prog -ne 'Any' -and [IO.Path]::GetFileNameWithoutExtension([Environment]::ExpandEnvironmentVariables($prog)) -ne $Program) { continue }
         $r
     })
-    $block = @($hits | Where-Object { "$($_.action)" -eq 'Block' }) | Select-Object -First 1
+    # a rule that keeps out one address says nothing about everybody else
+    $block = @($hits | Where-Object { "$($_.action)" -eq 'Block' -and (-not $_.remote -or @($_.remote | Where-Object { "$_" -in 'Any', '*' }).Count) }) | Select-Object -First 1
     if ($block) { return @{ exposure = 'blocked'; rule = $block.name } }
     $allow = @($hits | Where-Object { "$($_.action)" -eq 'Allow' })
     if (-not $allow) { return @{ exposure = 'blocked'; rule = $null } }
@@ -74,9 +75,9 @@ $profile = switch ("$($cp.NetworkCategory)") { 'Public' { 'Public' } 'Private' {
 # the firewall COM API: every rule with its ports, addresses and program in one call, readable without admin
 # (Get-NetFirewall*Filter -All is denied to normal users and rule-by-rule takes minutes)
 $fwp = New-Object -ComObject HNetCfg.FwPolicy2
-$bit = @{ Domain = 1; Private = 2; Public = 4 }[[string]$profile]
-if (-not $bit) { $bit = [int]$fwp.CurrentProfileTypes }
-$fwOn = try { [bool]$fwp.FirewallEnabled($bit) } catch { $null }
+# every kind of network this PC is on right now (LAN and Tailscale, cable and Wi-Fi): a door open in one of them is open
+$bit = [int]$fwp.CurrentProfileTypes
+$fwOn = try { -not @(foreach ($b in 1, 2, 4) { if (($bit -band $b) -and -not $fwp.FirewallEnabled($b)) { $b } }).Count } catch { $null }
 $tempPick = New-Object System.Collections.Generic.List[object]
 $rules = @(foreach ($r in $fwp.Rules) {
     [void]$tempPick.Add(@{ name = [string]$r.Name })
@@ -171,7 +172,7 @@ function Get-SshLanWindowsFacts {
 # --- Linux: one sh script prints raw sections; parsing stays here so it can be tested on saved output ---
 function Get-SshLanLinuxFactsScript {
     $sh = @'
-S=''; if sudo -n true 2>/dev/null; then S='sudo -n'; fi
+S=''; if [ "$(id -u)" = 0 ]; then S=env; elif sudo -n true 2>/dev/null; then S='sudo -n'; fi
 echo '### os'; ( . /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-$(uname -s)}" )
 echo '### ss'; $S ss -ltnp 2>/dev/null || ss -ltn
 echo '### ufw'

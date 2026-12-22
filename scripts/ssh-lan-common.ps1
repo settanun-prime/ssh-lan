@@ -115,8 +115,9 @@ function Start-SshLanPowerShell {
 
 function Get-SshLanVersion {
     $file = Join-Path (Get-SshLanPackageRoot) 'VERSION'
-    if (Test-Path -LiteralPath $file) { return (Get-Content -LiteralPath $file -TotalCount 1).Trim() }
-    return 'dev'
+    if (-not (Test-Path -LiteralPath $file)) { return 'dev' }
+    # empty or locked for a moment while a new build is being copied in: no answer, not an error
+    try { return "$(Get-Content -LiteralPath $file -TotalCount 1 -ErrorAction Stop)".Trim() } catch { return '' }
 }
 
 # RFC 1918 ranges: 10.x, 172.16-31.x, 192.168.x
@@ -198,6 +199,8 @@ function Select-SshLanPrimaryIp([object[]]$Candidates) {
             { param($x) (& $lanCard $x) -and -not $x.SkipAsSource -and $x.HasGateway },
             { param($x) (& $lanCard $x) -and -not $x.SkipAsSource },
             { param($x) -not $x.SkipAsSource -and "$($x.InterfaceAlias) $($x.Description)" -notmatch $virtual },
+            # a virtual switch that has taken over the real card (Hyper-V "External") is the one the router serves
+            { param($x) -not $x.SkipAsSource -and $x.HasGateway },
             { param($x) & $lanCard $x },
             { param($x) $true })) {
         $hit = @($c | Where-Object { & $pick $_ })[0]
@@ -209,4 +212,18 @@ function Select-SshLanPrimaryIp([object[]]$Candidates) {
 function Get-SshLanExtraIps {
     return @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         Where-Object { $_.SkipAsSource -and (Test-SshLanPrivateIp $_.IPAddress) } | ForEach-Object { $_.IPAddress })
+}
+
+# an account name on Windows, Linux or macOS. Windows allows spaces and Thai letters, and a company account comes with its domain in
+# front (DOMAIN\name). It never starts like an option of ssh, and holds nothing a shell would act on
+$script:SshLanUserRx = '(?:[A-Za-z0-9][A-Za-z0-9.-]{0,62}\\)?[\p{L}\p{M}\p{Nd}_][\p{L}\p{M}\p{Nd}._ -]{0,63}(?<! )'
+function Test-SshLanUserName([string]$User) { return [bool]($User -match "^(?:$($script:SshLanUserRx))$") }
+# user@machine, or a machine alone
+function Test-SshLanTargetText([string]$Text) { return [bool]($Text -match "^(?:$($script:SshLanUserRx)@)?[A-Za-z0-9][A-Za-z0-9.-]*$") }
+
+# the name other machines log in to this PC with: a company account needs its domain, one of this PC only does not
+function Get-SshLanLoginName {
+    $dom, $name = ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -split '\\', 2
+    if ($name -and $dom -ne $env:COMPUTERNAME -and (Test-SshLanUserName "$dom\$name")) { return "$dom\$name".ToLowerInvariant() }
+    return $env:USERNAME
 }

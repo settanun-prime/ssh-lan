@@ -304,7 +304,6 @@
     <TextBlock x:Name="StrClient" Visibility="Collapsed" Text="ตั้งเครื่องนี้ให้เชื่อมต่อ"/>
     <TextBlock x:Name="StrNoSshd" Visibility="Collapsed" Text="ยังไม่ติดตั้ง"/>
     <TextBlock x:Name="StrReady" Visibility="Collapsed" Text="พร้อมใช้งาน"/>
-    <TextBlock x:Name="StrNoExe" Visibility="Collapsed" Text="ไม่พบไฟล์โปรแกรม"/>
     <TextBlock x:Name="StrNoSsh" Visibility="Collapsed" Text="ไม่พบโปรแกรม ssh"/>
     <TextBlock x:Name="StrAskRemove" Visibility="Collapsed" Text="ปิดการรับ SSH บนเครื่องนี้หรือไม่"/>
 

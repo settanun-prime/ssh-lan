@@ -51,7 +51,7 @@ function New-SshLanJoinPackage([string]$OutDir, [string]$BaseUrl, [switch]$Tails
 
     $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
     $key = Get-SshLanOwnKey
-    $pub = (Get-Content -LiteralPath "$key.pub" -TotalCount 1).Trim()
+    $pub = Get-SshLanOwnKeyLine
     $code = Get-SshLanConfirmCode $pub
     $ascii = New-Object Text.ASCIIEncoding
     [IO.File]::WriteAllText((Join-Path $OutDir 'inviter.pub'), "$pub`n", $ascii)
@@ -208,19 +208,25 @@ function Stop-SshLanInviteServer($Server) {
 function Get-SshLanHardenCommand([string]$Os) {
     if ($Os -eq 'Windows') {
         $remote = @"
-`$env:SSH_LAN_UI='1'; `$r=Join-Path `$env:LOCALAPPDATA 'Programs\SSH LAN\scripts'
+`$ErrorActionPreference='Stop'; `$env:SSH_LAN_UI='1'; `$r=Join-Path `$env:LOCALAPPDATA 'Programs\SSH LAN\scripts'; `$f="`$env:ProgramData\ssh\sshd_config"
+try {
 . "`$r\ssh-lan-common.ps1"; . "`$r\ssh-lan\ssh-lan.ps1"
 Set-SshLanSshdConfig -Settings @{ PasswordAuthentication='no'; KbdInteractiveAuthentication='no'; PubkeyAuthentication='yes'; PermitEmptyPasswords='no'; MaxAuthTries='3' }
 Test-SshLanSshdConfig
-schtasks /Create /TN SshLanRestartSshd /SC ONCE /ST 23:59 /RU SYSTEM /TR "powershell -NoProfile -Command Restart-Service sshd" /F | Out-Null
-schtasks /Run /TN SshLanRestartSshd | Out-Null
+if (@(Get-Content -LiteralPath `$f | Where-Object { `$_ -match '^\s*(PasswordAuthentication|Match)\s' })[0] -notmatch '^\s*PasswordAuthentication\s+no\s*`$') { throw 'still on' }
+`$a=New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -Command "Restart-Service sshd -Force; Unregister-ScheduledTask SshLanRestartSshd -Confirm:`$false"'
+[void](Register-ScheduledTask -TaskName SshLanRestartSshd -Action `$a -User SYSTEM -RunLevel Highest -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) -Force)
+Start-ScheduledTask -TaskName SshLanRestartSshd
+} catch { if (`$script:SshLanConfigBackup) { Copy-Item -LiteralPath `$script:SshLanConfigBackup -Destination `$f -Force }; [Console]::Error.WriteLine(`$_.Exception.Message); exit 1 }
 "@
-        return 'powershell -NoProfile -EncodedCommand ' + (ConvertTo-SshLanEncodedCommand $remote)
+        # Bypass: a Windows that nobody set up does not run script files at all, and said "done" without having done anything
+        return 'powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ' + (ConvertTo-SshLanEncodedCommand $remote)
     }
     $f = '/etc/ssh/sshd_config.d/10-ssh-lan.conf'
-    return "sudo -n mkdir -p /etc/ssh/sshd_config.d && printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo -n tee $f >/dev/null && " +
-        "{ sudo -n sshd -t 2>/dev/null || { printf 'PasswordAuthentication no\n' | sudo -n tee $f >/dev/null; sudo -n sshd -t 2>/dev/null; } || { sudo -n rm -f $f; exit 1; }; } && " +
-        "(sudo -n systemctl reload ssh 2>/dev/null || sudo -n systemctl reload sshd) && sudo -n sshd -T 2>/dev/null | grep -qi '^passwordauthentication no'"
+    # root (Proxmox, a small Debian) may have no sudo
+    return "s() { if [ `$(id -u) = 0 ]; then `"`$@`"; else sudo -n `"`$@`"; fi; }; s mkdir -p /etc/ssh/sshd_config.d && printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | s tee $f >/dev/null && " +
+        "{ s sshd -t 2>/dev/null || { printf 'PasswordAuthentication no\n' | s tee $f >/dev/null; s sshd -t 2>/dev/null; } || { s rm -f $f; exit 1; }; } && " +
+        "(s systemctl reload ssh 2>/dev/null || s systemctl reload sshd) && s sshd -T 2>/dev/null | grep -qi '^passwordauthentication no'"
 }
 
 # a joined machine said hello: check every field, prove our key opens it, pair both ways, then turn its passwords off.
@@ -230,9 +236,10 @@ function Complete-SshLanJoin {
     $h = [pscustomobject]$Hello
     $ip = [string]$h.remote
     if ([string]$h.hostname -notmatch '^[A-Za-z0-9][A-Za-z0-9-]{0,62}$') { throw "ชื่อเครื่องไม่ถูกต้อง: $($h.hostname)" }
-    if ([string]$h.user -notmatch '^[A-Za-z0-9._-]+$') { throw "ชื่อผู้ใช้ไม่ถูกต้อง: $($h.user)" }
+    if (-not (Test-SshLanUserName ([string]$h.user))) { throw "ชื่อผู้ใช้ไม่ถูกต้อง: $($h.user)" }
     $tailnet = $ip -match '^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.'
     if ($ip -notmatch '^\d{1,3}(\.\d{1,3}){3}$' -or -not ((Test-SshLanPrivateIp $ip) -or $tailnet)) { throw "ที่อยู่นอกวง LAN/Tailscale: $ip" }
+    $h.pubkey = ConvertTo-SshLanKeyLine ([string]$h.pubkey)
     if (-not (Test-SshLanPublicKeyLine ([string]$h.pubkey))) { throw 'public key ของเครื่องนั้นผิดรูปแบบ' }
 
     $alias = $h.hostname.ToLower()
@@ -279,12 +286,8 @@ function Complete-SshLanJoin {
     if (-not $Authorize) {
         $Authorize = {
             param($PubKey)
-            if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { Write-Host ' [!] เครื่องนี้ไม่มี OpenSSH Server เครื่องนั้นจึงยังเข้ามาที่เครื่องนี้ไม่ได้'; return }
-            $info = Get-SshLanAdminKeyFile -User $env:USERNAME
-            if ($info.IsAdminUser -and -not (Test-SshLanAdmin)) { Write-Host ' [!] เปิดโปรแกรมแบบผู้ดูแล เพื่อให้เครื่องนั้นเข้ามาที่เครื่องนี้ได้'; return }
-            [void](Add-SshLanKeyLine -Path $info.Path -Key $PubKey)
-            if ($info.IsAdminUser) { Set-SshLanKeyAcl -Path $info.Path }
-        }
+            if (Add-SshLanPeerHere $PubKey $ip) { Write-Host " [✓] $alias เข้าเครื่องนี้ได้แล้ว" }
+        }.GetNewClosure()
     }
     if (-not $Harden) {
         $Harden = {
@@ -318,7 +321,7 @@ function Complete-SshLanJoin {
         $hard = $false
     }
     if ($hard) { Write-Host " [✓] $alias ใช้กุญแจอย่างเดียวแล้ว (ปิดล็อกอินด้วยรหัสผ่าน)" }
-    else { Write-Host " [!] ยังปิดรหัสผ่านบน $alias ไม่ได้ (Linux ต้องใช้ sudo แบบไม่ถามรหัส) — ทำเองบนเครื่องนั้น" }
+    else { Write-Host " [!] ยังปิดรหัสผ่านบน $alias ไม่ได้ เครื่องนั้นยังเข้าด้วยรหัสผ่านได้ (Linux ต้องใช้ sudo แบบไม่ถามรหัส) — ทำเองบนเครื่องนั้น" }
     return [pscustomobject]@{ Alias = $alias; Ip = $ip; Hardened = $hard }
 }
 

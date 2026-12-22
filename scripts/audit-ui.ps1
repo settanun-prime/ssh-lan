@@ -61,6 +61,7 @@ function Show-AuditYesNo([string]$Text) { return ((Show-AppMessage $Text 'YesNo'
 function Start-AuditRun([object[]]$Devices, [string]$ExitNode = '') {
     if (Test-AuditBusy) { return }
     Set-AuditBusy $true
+    $script:AuditProbing = [bool]$ExitNode
     Start-MapLoadMotion 'กำลังตรวจความปลอดภัย...'
     $script:AuditPs = [powershell]::Create()
     $null = $script:AuditPs.AddScript({
@@ -130,6 +131,7 @@ function Start-AuditRun([object[]]$Devices, [string]$ExitNode = '') {
             while ($e.InnerException) { $e = $e.InnerException }
             (Find-Audit 'AuditStatus').Text = '[!] ' + $e.Message
         } finally {
+            $script:AuditProbing = $false
             Stop-MapLoadMotion
             if ($script:AuditPs) {
                 try { $script:AuditPs.Dispose() } catch {}
@@ -323,7 +325,11 @@ function Watch-AuditAct {
         $code = $script:AuditSudoProc.ExitCode
         $script:AuditSudoProc = $null
         $script:AuditActTimer.Stop()
-        if ($code -eq 0) { Add-Log "[✓] $label บน $($who.Machine) ($($who.Ip)): ใส่รหัสแล้ว" }
+        if ($code -eq 0) {
+            # on the list of changes like any other, so it can be undone
+            try { Add-SshLanSudoChange $row.Device $row.Finding (Get-SshLanText $row.Switch 'Action') } catch { Add-Log "[!] จดรายการที่เปลี่ยนไม่ได้: $($_.Exception.Message)" }
+            Add-Log "[✓] $label บน $($who.Machine) ($($who.Ip)): ใส่รหัสแล้ว"
+        }
         else { Add-Log "[!] $label บน $($who.Machine) ($($who.Ip)): หน้าต่างรหัสปิดก่อนเสร็จ" }
         Start-AuditSwitchNext
         return
@@ -370,7 +376,7 @@ function Start-AuditSwitchOnRows($Rows) {
     foreach ($row in @($Rows)) { if ($row -and $row.SwitchEnabled) { [void]$list.Add($row) } }
     if ($list.Count -eq 0) { return }
     $ok = if ($list.Count -eq 1) { Confirm-SshLanSwitch $list[0].Device $list[0].Finding $list[0].Switch }
-          else { Confirm-AuditRiskyRows $list }
+          else { Confirm-AuditRiskyRows $list.ToArray() }   # an array: @() on a list made with New-Object throws
     if (-not $ok) { return }
     $script:AuditQueue = $list
     $script:AuditQueueAt = 0
@@ -500,7 +506,8 @@ function Show-AuditWindow([object[]]$Devices) {
     # a change on its way to a machine is not cut off halfway: the window stays until it is done
     $script:AuditWin.Add_Closing({
         param($s, $e)
-        if ($script:AuditActPs) { $e.Cancel = $true; (Find-Audit 'AuditStatus').Text = 'กำลังเปลี่ยนการตั้งค่าอยู่ รอให้เสร็จก่อนแล้วปิดได้เลย' }
+        if ($script:AuditActPs -or $script:AuditSudoProc) { $e.Cancel = $true; (Find-Audit 'AuditStatus').Text = 'กำลังเปลี่ยนการตั้งค่าอยู่ รอให้เสร็จก่อนแล้วปิดได้เลย' }
+        elseif ($script:AuditProbing) { $e.Cancel = $true; (Find-Audit 'AuditStatus').Text = 'กำลังทดสอบจากข้างนอก รอให้เน็ตของเครื่องนี้กลับมาออกทางเดิมก่อน (ไม่เกินราว 1 นาที)' }
     })
     $script:AuditWin.Add_Closed({
         # the round is given up with the window: its moving bar in the main window goes too

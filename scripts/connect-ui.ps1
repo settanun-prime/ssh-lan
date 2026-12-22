@@ -44,7 +44,7 @@ function Show-PairChoices {
         $b.Add_Click({
             param($s)
             $was = (Find-Connect 'PairBox').Text
-            $user = if ($was -match '^([A-Za-z0-9._-]+)@') { $Matches[1] } elseif ($settings.serverUser) { $settings.serverUser } else { $env:USERNAME }
+            $user = if ($was -match "^($($script:SshLanUserRx))@") { $Matches[1] } elseif ($settings.serverUser) { $settings.serverUser } else { $env:USERNAME }
             (Find-Connect 'PairBox').Text = "$user@$($s.Tag)"
             [void](Find-Connect 'PairBox').Focus()
         })
@@ -60,7 +60,7 @@ function Set-PairNote([string]$Text) {
 function Start-ConnectPair {
     $box = Find-Connect 'PairBox'
     $text = $box.Text.Trim()
-    if ($text -notmatch '^([A-Za-z0-9._-]+)@([A-Za-z0-9][A-Za-z0-9.-]*)$') { $box.Tag = 'invalid'; Set-PairNote 'พิมพ์เป็น ผู้ใช้@IP เช่น somchai@192.0.2.20'; [void]$box.Focus(); return }
+    if ($text -notmatch "^($($script:SshLanUserRx))@([A-Za-z0-9][A-Za-z0-9.-]*)$") { $box.Tag = 'invalid'; Set-PairNote 'พิมพ์เป็น ผู้ใช้@IP เช่น somchai@192.0.2.20'; [void]$box.Focus(); return }
     $user = $Matches[1]; $ip = $Matches[2]
     $box.Tag = $null
     Set-PairNote ''
@@ -93,12 +93,12 @@ function Start-ConnectPair {
         param($j)
         if ($script:ConnectWin -and $j.Out.Why) { Set-PairNote "$($j.Out.Why)`n`nทางอื่น: กด `"เครื่องใหม่`" เพื่อส่งลิงก์ให้เครื่องนั้นติดตั้ง SSH เอง หรือ `"ไม่ใช้รหัสผ่าน`" ถ้าเครื่องนั้นมีโปรแกรมนี้อยู่แล้ว" }
         elseif ($script:ConnectWin -and $j.Error) { Set-PairNote $j.Error }
-        if (-not $j.Error -and -not $j.Out.Why) { Start-MapRefresh @(); if ($script:ConnectWin) { Show-PairChoices } }
+        # also after an error: the way there may work while the way back does not
+        if (-not $j.Out.Why) { Start-MapRefresh @(); if ($script:ConnectWin -and -not $j.Error) { Show-PairChoices } }
     } -CanStop
 }
 
 function Stop-Invite {
-    if ($script:InviteTimer) { $script:InviteTimer.Stop() }
     if ($script:ConnectWin) {
         (Find-Connect 'InvitePanel').Visibility = 'Collapsed'
         (Find-Connect 'BtnInvite').IsEnabled = $true
@@ -107,6 +107,8 @@ function Stop-Invite {
     # the link is dead from this moment; the firewall rule goes a moment later, in a worker
     $script:Invite.State.Stop = $true
     $script:InviteClosing = $script:Invite
+    # machines that joined before the link closed are still asked about, one after the other
+    $script:InviteLate = $script:Invite.Hellos
     $script:Invite = $null
     [void](Start-UiWork { Stop-SshLanInviteServer $server } @{ server = $script:InviteClosing } { param($j) if ($j.Error) { Add-Log "[!] ปิดกฎไฟร์วอลล์ของลิงก์เชิญไม่สำเร็จ: $($j.Error)" }; $script:InviteClosing = $null })
 }
@@ -142,18 +144,21 @@ function Start-Invite {
 }
 
 function Step-Invite {
-    if (-not $script:Invite) { $script:InviteTimer.Stop(); return }
-    $left = $script:Invite.Expires - (Get-Date)
-    if ($left.TotalSeconds -le 0) { Stop-Invite; Add-Log 'หมดเวลาเชิญ ปิดลิงก์และไฟร์วอลล์แล้ว'; return }
-    (Find-Connect 'InviteLeft').Text = 'เหลือ {0:mm\:ss}' -f $left
+    if ($script:Invite) {
+        $left = $script:Invite.Expires - (Get-Date)
+        if ($left.TotalSeconds -le 0) { Stop-Invite; Add-Log 'หมดเวลาเชิญ ปิดลิงก์และไฟร์วอลล์แล้ว' }
+        elseif ($script:ConnectWin) { (Find-Connect 'InviteLeft').Text = 'เหลือ {0:mm\:ss}' -f $left; $script:InviteKeyOnlyWas = [bool](Find-Connect 'InviteKeyOnly').IsChecked }
+    }
+    $queue = if ($script:InviteLate -and -not $script:InviteLate.IsEmpty) { $script:InviteLate } elseif ($script:Invite) { $script:Invite.Hellos }
+    if (-not $queue) { $script:InviteLate = $null; $script:InviteTimer.Stop(); return }
     # a pairing already running keeps the next hello in the queue for the next tick
     if ($script:Busy) { return }
     $hello = $null
-    if ($script:Invite.Hellos.TryDequeue([ref]$hello)) {
+    if ($queue.TryDequeue([ref]$hello)) {
         Invoke-Logged {
             Add-Log "เครื่อง $($hello.hostname) ($($hello.remote)) ติดตั้งเสร็จ กำลังจับคู่..."
             [void](Complete-SshLanJoin $hello -KeyOnly:$keyOnly)
-        } @{ hello = $hello; keyOnly = [bool](Find-Connect 'InviteKeyOnly').IsChecked } { Start-MapRefresh @() }
+        } @{ hello = $hello; keyOnly = [bool]$script:InviteKeyOnlyWas } { Start-MapRefresh @() }
     }
 }
 

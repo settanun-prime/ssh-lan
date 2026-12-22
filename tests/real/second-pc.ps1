@@ -1,5 +1,6 @@
 ﻿# Other Windows machines for buttons.ps1, on a network of their own beside the build machine: Windows Server Core containers, each
 # with its own name, address, disk, users and OpenSSH server. Everything the app does to them goes over the network, as at home.
+# The test looks inside them over SSH with a key of its own (peer has a password, and docker starts nothing as a user with one).
 # A container has no Windows Firewall service, so in there (only there) the firewall commands write down what they were asked for
 param([string]$Work = (Join-Path $env:RUNNER_TEMP "sshlan-pcs"))
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'only for a throw-away build machine' }
@@ -12,7 +13,7 @@ New-Item -ItemType Directory -Force -Path $Work | Out-Null
 $rng = [Security.Cryptography.RandomNumberGenerator]::Create(); $b = [byte[]]::new(12); $rng.GetBytes($b)
 $pw = 'Aa1!' + ([BitConverter]::ToString($b) -replace '-', '')
 Set-Content -LiteralPath (Join-Path $Work 'setup.ps1') -Encoding UTF8 -Value @'
-param([string]$Pw)
+param([string]$Pw, [string]$Key)
 $ErrorActionPreference = 'Stop'
 net user peer $Pw /add /y | Out-Null
 $adm = ([Security.Principal.SecurityIdentifier]'S-1-5-32-544').Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]
@@ -35,14 +36,19 @@ while (`$true) { `$c = `$l.AcceptTcpClient(); try { `$s = `$c.GetStream(); `$s.R
   `$r = [Text.Encoding]::ASCII.GetBytes("HTTP/1.0 200 OK``r``nServer: test-pc``r``nContent-Type: text/html``r``n``r``n<title>`$env:COMPUTERNAME</title>hello"); `$s.Write(`$r, 0, `$r.Length) } catch { } finally { `$c.Close() } }
 "@
 Set-Service sshd -StartupType Automatic; Start-Service sshd
+$k = "$env:ProgramData\ssh\administrators_authorized_keys"; Set-Content $k $Key -Encoding ascii; icacls $k /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
 "$env:COMPUTERNAME sshd $((Get-Service sshd).Status) schedule $((Get-Service schedule -EA SilentlyContinue).Status)"
 '@
+$keyFile = Join-Path $env:RUNNER_TEMP 'sshlan-test-key'
+cmd /c "ssh-keygen -q -t ed25519 -N `"`" -C test-only -f `"$keyFile`""
+icacls $keyFile /inheritance:r /grant "${env:USERNAME}:F" | Out-Null
+$pub = (Get-Content "$keyFile.pub" -TotalCount 1).Trim()
 docker network create -d nat --subnet 10.77.0.0/24 --gateway 10.77.0.1 pcs | Out-Null
 $i = 10
 foreach ($n in 'PC-ONE', 'PC-TWO', 'PC-THREE') {
     $i++
     docker run -d --name $n --hostname $n --network pcs --ip "10.77.0.$i" -v "${Work}:C:\pc-share" $image ping -t localhost | Out-Null
-    docker exec $n powershell -NoProfile -ExecutionPolicy Bypass -Command "New-Item -ItemType Directory -Force C:\pc | Out-Null; & C:\pc-share\setup.ps1 -Pw '$pw'"
+    docker exec $n powershell -NoProfile -ExecutionPolicy Bypass -Command "New-Item -ItemType Directory -Force C:\pc | Out-Null; & C:\pc-share\setup.ps1 -Pw '$pw' -Key '$pub'"
     docker exec -d $n powershell -NoProfile -ExecutionPolicy Bypass -File C:\pc\web.ps1
 }
 Write-Host "three machines up after $([int]$sw.Elapsed.TotalSeconds) s"

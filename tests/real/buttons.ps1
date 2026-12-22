@@ -57,7 +57,11 @@ function Started([string]$Exe) { @(Get-CimInstance Win32_Process -Filter "Name='
 function EndAll([string]$Exe) { Started $Exe | ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force } catch { } } }
 function Decode([string]$Line) { if ($Line -match '-EncodedCommand\s+"?([A-Za-z0-9+/=]+)') { [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1])) } else { $Line } }
 function Ask([string]$Target, [string]$Cmd = 'hostname') { ((Invoke-SshLanNative $ssh @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', $Target, $Cmd) 20000 -WithError) -join ' ').Trim() }
-function OnPc([string]$Pc, [string]$Ps, [string]$User = 'peer') { (docker exec -u $User $Pc powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand (ConvertTo-SshLanEncodedCommand ('$ProgressPreference="SilentlyContinue"; ' + $Ps)) 2>&1 | Out-String).Trim() }
+# looks inside another machine, as the user the app logs in with there
+$script:PcIp = @{ 'PC-ONE' = $one; 'PC-TWO' = $two; 'PC-THREE' = $three }
+$script:PcAsk = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'LogLevel=ERROR', '-o', 'IdentitiesOnly=yes', '-i', (Join-Path $env:RUNNER_TEMP 'sshlan-test-key'))
+function OnPcCall([string]$Ps) { 'powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ' + (ConvertTo-SshLanEncodedCommand ('$ProgressPreference="SilentlyContinue"; [Console]::OutputEncoding=[Text.Encoding]::UTF8; ' + $Ps)) }
+function OnPc([string]$Pc, [string]$Ps, [int]$Ms = 60000) { (@(Invoke-SshLanNative $ssh ($script:PcAsk + @("peer@$($script:PcIp[$Pc])", (OnPcCall $Ps))) $Ms -WithError) -join "`n").Trim() }
 function Control([string]$Text) { ,@(Kids (Find-Map 'SideControl') | Where-Object { $_ -is [Windows.Controls.Button] -and "$($_.Content)" -eq $Text }) }
 function Kids($El) { for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($El); $i++) { $c = [Windows.Media.VisualTreeHelper]::GetChild($El, $i); $c; Kids $c } }
 function Pick([string]$Ip) { $n = @($script:MapModel.Nodes | Where-Object { $_.Ip -eq $Ip })[0]; if (-not $n) { throw "$Ip is not on the map" }; Select-MapNode $n.Key; Show-SideTab 'acts' }
@@ -132,7 +136,7 @@ Step 'เชื่อมเครื่องอื่น' 'BtnPair' 'รหั�
 Step 'เชื่อมเครื่องอื่น' 'BtnPair,PairBoth' 'จับคู่สองทางด้วยรหัสผ่านครั้งเดียว' { & $typed; (Find-Connect 'PairBoth').IsChecked = $true; Btn (Find-Connect 'BtnPair') } {
     & $untyped; Want ((Ask 'pc-one') -eq 'PC-ONE') "ssh pc-one: $(Ask 'pc-one')"
     $me = Get-SshLanPrimaryLanIp; $back = OnPc 'PC-ONE' "& ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new -i `$env:USERPROFILE\.ssh\$($script:SshLanCfg.identityFile) $env:USERNAME@$me hostname"
-    $script:Back = $back; 'ssh pc-one เข้าได้ด้วยกุญแจ' }
+    Said 'เครื่องนั้นเข้าเครื่องนี้ได้แล้ว'; Want ($back -match [regex]::Escape($env:COMPUTERNAME)) "from PC-ONE back into this PC: $back"; 'ssh pc-one เข้าได้ด้วยกุญแจ และเครื่องนั้นเข้ากลับมาได้' }
 Step 'แผงเครื่อง' 'BtnSideSsh' 'เปิด SSH' { Pick $one; Btn (Find-Map 'BtnSideSsh') } {
     $s = @(Started 'ssh.exe' | Where-Object { $_.CommandLine -match 'pc-one' }); $c = @(Get-NetTCPConnection -RemoteAddress $one -RemotePort 22 -State Established -ErrorAction SilentlyContinue); EndAll 'ssh.exe'; Started 'powershell.exe' | Where-Object { (Decode $_.CommandLine) -match 'pc-one' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
     Want ($s.Count -and $c.Count) "windows $($s.Count), connections $($c.Count)"; 'หน้าต่าง SSH เปิดและต่อเข้าเครื่องนั้นอยู่' } { (Quiet) -and ((Get-Date) - $script:StepAt).TotalSeconds -gt 9 }
@@ -151,7 +155,9 @@ Step 'เชื่อมเครื่องอื่น' 'BtnInvite,InviteKeyO
 Step 'เชื่อมเครื่องอื่น' 'BtnCopyInvite' 'คัดลอกลิงก์' { Btn (Find-Connect 'BtnCopyInvite') } { Want ([Windows.Clipboard]::GetText() -eq $script:Link) 'not the link' }
 Step 'เชื่อมเครื่องอื่น' 'BtnCopySh' 'คัดลอกคำสั่งสำหรับ Linux/macOS' { Btn (Find-Connect 'BtnCopySh') } { Want ([Windows.Clipboard]::GetText() -match '^curl -fsS http://\S+join\.sh \| sh$') 'not the command' }
 Step 'เชื่อมเครื่องอื่น' 'BtnInvite' 'เครื่องใหม่เปิดลิงก์แล้วติดตั้งเอง' {
-    $script:Join = Start-Process docker -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $tmp 'join2.txt') -RedirectStandardError (Join-Path $tmp 'join2e.txt') -ArgumentList 'exec', '-u', 'peer', 'PC-TWO', 'cmd', '/c', "`"cd /d %TEMP% && curl -fsS -o join.cmd $($script:Link) && echo y| join.cmd`""
+    # downloaded a second time, so with a space and brackets in its name
+    $go = "Set-Location `$env:TEMP; curl.exe -fsS -o 'join (1).cmd' '$($script:Link)'; 'y' | & `"`$env:TEMP\join (1).cmd`""
+    $script:Join = Start-Process $ssh -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $tmp 'join2.txt') -RedirectStandardError (Join-Path $tmp 'join2e.txt') -ArgumentList (($script:PcAsk + @("peer@$two", (OnPcCall $go))) -join ' ')
 } {
     $said = Get-Content (Join-Path $tmp 'join2.txt') -Raw -Encoding UTF8; Want ((Ask 'pc-two') -eq 'PC-TWO') "ssh pc-two: $(Ask 'pc-two') / join said: $said"
     $offer = (Invoke-SshLanNative $ssh @('-o', 'BatchMode=yes', '-o', 'PreferredAuthentications=none', '-o', 'StrictHostKeyChecking=accept-new', "peer@$two", 'exit') 15000 -WithError) -join ' '
@@ -162,7 +168,7 @@ Step 'เชื่อมเครื่องอื่น' 'InviteTs' 'ติ๊
 # --- connect: a USB package ---
 Step 'เชื่อมเครื่องอื่น' 'BtnInvitePkg' 'กดแล้วยกเลิก' { Btn (Find-Connect 'BtnInvitePkg') } { Want (-not $script:Busy -and -not (LogText)) 'something was made' }
 Step 'เชื่อมเครื่องอื่น' 'BtnInvitePkg' 'สร้างชุดติดตั้ง USB แล้วเปิดที่เครื่องที่สาม' { $script:Usb = Join-Path $env:SSHLAN_TEST_SHARE 'usb'; New-Item -ItemType Directory -Force $script:Usb | Out-Null; [Answer]::Text = $script:Usb; (Find-Connect 'InviteKeyOnly').IsChecked = $false; Btn (Find-Connect 'BtnInvitePkg') } {
-    Want (Test-Path (Join-Path $script:Usb 'SSH LAN join\join.cmd')) 'no package'; docker exec -u peer PC-THREE cmd /c 'echo y| "C:\pc-share\usb\SSH LAN join\join.cmd"' 2>&1 | Out-File (Join-Path $tmp 'join3.txt')
+    Want (Test-Path (Join-Path $script:Usb 'SSH LAN join\join.cmd')) 'no package'; OnPc 'PC-THREE' "'y' | & 'C:\pc-share\usb\SSH LAN join\join.cmd'" 180000 | Out-File (Join-Path $tmp 'join3.txt')
     Want ((OnPc 'PC-THREE' 'Test-Path "$env:LOCALAPPDATA\Ssh-Lan-Prime-Studio\hello.json"') -eq 'True') "join said: $(Get-Content (Join-Path $tmp 'join3.txt') -Raw)"; 'ชุดติดตั้งทำงานจนจบบนเครื่องที่สาม' } -Max 120
 Step 'เชื่อมเครื่องอื่น' 'BtnPair' 'จับคู่เครื่องที่ใช้ชุด USB (ไม่ถามรหัส)' { & $untyped; Btn (Find-Connect 'ConTabPassword'); (Find-Connect 'PairBoth').IsChecked = $false; (Find-Connect 'PairBox').Text = "peer@$three"; Btn (Find-Connect 'BtnPair') } { Want ((Ask 'pc-three') -eq 'PC-THREE') "ssh pc-three: $(Ask 'pc-three')"; 'เข้าได้ด้วยกุญแจโดยไม่ถามรหัส' }
 
@@ -193,18 +199,21 @@ Step 'แผงเครื่อง' '-' 'ปุ่ม ย้อน' { Btn (Con
 
 # --- the security window ---
 Step 'ตรวจความปลอดภัย' 'BtnAudit' 'เปิดหน้าต่าง ตรวจรอบแรกเอง' {
-    $script:Hole = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, 8899); $script:Hole.Start()
-    New-NetFirewallRule -Name 'test-hole' -DisplayName 'test hole' -Protocol TCP -LocalPort 8899 -Action Allow -RemoteAddress Any -Profile Any | Out-Null
-    Btn (Find-Map 'BtnAudit') } { $r = AuditRow 8899; Want ([bool]$r) 'port 8899 is not in the list'; Want ($r.Color -eq 'red' -and $r.SwitchEnabled) "it is $($r.Color), the button: $($r.SwitchLabel)"; "$(@((Find-Audit 'FindingGrid').ItemsSource).Count) แถว พบพอร์ตที่เปิดทิ้งไว้" } { $script:AuditWin -and (Find-Audit 'FindingGrid').ItemsSource -and (Quiet) } 180
-Step 'ตรวจความปลอดภัย' '-' 'ปุ่มปิดพอร์ตในแถว ตอบ ไม่' { PressRow (AuditRow 8899) } { Want ((Rule 'test-hole').Count -eq 1) 'it was closed anyway' } -Yes $false
-Step 'ตรวจความปลอดภัย' '-' 'ปุ่มปิดพอร์ตในแถว' { PressRow (AuditRow 8899) } { Want ((Rule 'test-hole').Count -eq 0) 'the rule still lets everyone in'; 'กฎที่เปิดให้ทุกคนถูกปิด' } -Max 180
-Step 'ตรวจความปลอดภัย' '-' 'ปุ่ม ดูรายการย้อน' { PressRow (AuditRow 8899) } { Want ((Find-Map 'SideActs').IsVisible -and (Control 'ย้อน').Count -ge 1) 'the list of changes is not showing'; 'พาไปหน้าของเครื่องนั้น' }
+    $script:Hole = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, 23); $script:Hole.Start()
+    New-NetFirewallRule -Name 'test-hole' -DisplayName 'test hole' -Protocol TCP -LocalPort 23 -Action Allow -RemoteAddress Any -Profile Any | Out-Null
+    Btn (Find-Map 'BtnAudit') } { $r = AuditRow 23; Want ([bool]$r) 'port 23 is not in the list'; Want ($r.Color -eq 'red' -and $r.SwitchEnabled) "it is $($r.Color), the button: $($r.SwitchLabel)"; "$(@((Find-Audit 'FindingGrid').ItemsSource).Count) แถว พบพอร์ตที่เปิดทิ้งไว้" } { $script:AuditWin -and (Find-Audit 'FindingGrid').ItemsSource -and (Quiet) } 180
+Step 'ตรวจความปลอดภัย' '-' 'ปุ่มปิดพอร์ตในแถว ตอบ ไม่' { PressRow (AuditRow 23) } { Want ((Rule 'test-hole').Count -eq 1) 'it was closed anyway' } -Yes $false
+Step 'ตรวจความปลอดภัย' '-' 'ปุ่มปิดพอร์ตในแถว' { PressRow (AuditRow 23) } { Want ((Rule 'test-hole').Count -eq 0) 'the rule still lets everyone in'; 'กฎที่เปิดให้ทุกคนถูกปิด' } -Max 180
+Step 'ตรวจความปลอดภัย' '-' 'ปุ่ม ดูรายการย้อน' { PressRow (AuditRow 23) } { Want ((Find-Map 'SideActs').IsVisible -and (Control 'ย้อน').Count -ge 1) 'the list of changes is not showing'; 'พาไปหน้าของเครื่องนั้น' }
 Step 'แผงเครื่อง' '-' 'ปุ่ม ย้อน (คืนพอร์ตที่ปิด)' { Btn (Control 'ย้อน')[0] } { Want ((Rule 'test-hole').Count -eq 1) 'the rule did not come back' }
-Step 'ตรวจความปลอดภัย' 'BtnAuditRun' 'ตรวจอีกครั้ง' { Btn (Find-Audit 'BtnAuditRun') } { Want ((AuditRow 8899).Color -eq 'red') 'the port is not red again' } -Max 180
-Step 'ตรวจความปลอดภัย' 'BtnAuditFixAll' 'ปิดทุกพอร์ตที่เสี่ยง' { Btn (Find-Audit 'BtnAuditFixAll') } { Want ((Rule 'test-hole').Count -eq 0) 'still open'; Want ((Find-Audit 'BtnAuditFixAll').Content -match '\(\d+\)') 'no count'; (Find-Audit 'BtnAuditFixAll').Content } -Max 300
+Step 'ตรวจความปลอดภัย' 'BtnAuditRun' 'ตรวจอีกครั้ง' {
+    # two of them this time: "close all" asks about a list
+    $script:Hole2 = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, 21); $script:Hole2.Start(); New-NetFirewallRule -Name 'test-hole2' -DisplayName 'test hole 2' -Protocol TCP -LocalPort 21 -Action Allow -RemoteAddress Any -Profile Any | Out-Null
+    Btn (Find-Audit 'BtnAuditRun') } { Want ((AuditRow 23).Color -eq 'red' -and (AuditRow 21).Color -eq 'red') 'the ports are not red' } -Max 180
+Step 'ตรวจความปลอดภัย' 'BtnAuditFixAll' 'ปิดทุกพอร์ตที่เสี่ยง' { $script:FixAll = "$((Find-Audit 'BtnAuditFixAll').Content)"; Btn (Find-Audit 'BtnAuditFixAll') } { Want ((Rule 'test-hole').Count -eq 0 -and (Rule 'test-hole2').Count -eq 0) 'still open'; Want ($script:FixAll -match '\((\d+)\)' -and [int]$Matches[1] -ge 2) "it said: $($script:FixAll)"; $script:FixAll } -Max 300
 Step 'ตรวจความปลอดภัย' 'BtnAuditFolder' 'เปิดโฟลเดอร์ผล' { Btn (Find-Audit 'BtnAuditFolder') } { $e = @(Started 'explorer.exe'); EndAll 'explorer.exe'; Want ($e.Count -gt 0) 'no window'; Want (@(Get-ChildItem $env:SSH_LAN_DATA_DIR -Filter 'audit-*.json' -Recurse).Count -gt 0) 'no result file' } { (Quiet) -and ((Get-Date) - $script:StepAt).TotalSeconds -gt 3 }
 Step 'ตรวจความปลอดภัย' 'BtnAuditProbe' 'ทดสอบจากข้างนอก (Tailscale จำลอง)' { Btn (Find-Audit 'BtnAuditProbe') } { $t = @(Get-Content $env:SSHLAN_TEST_TS); Want ($t[0] -match 'exit-node=test-phone' -and $t[-1] -match 'exit-node=$') "asked Tailscale: $($t -join ' ; ')"; 'สลับทางออกแล้วคืนค่าเดิม (ยังไม่ได้ลองกับมือถือจริง)' } -Max 240
-Step 'ตรวจความปลอดภัย' '-' 'ปิดหน้าต่าง' { $script:Hole.Stop(); Remove-NetFirewallRule -Name 'test-hole' -ErrorAction SilentlyContinue; $script:AuditWin.Close() } { Want (-not $script:AuditWin -and -not (Find 'BusyBar').IsVisible) 'still open, or the bar still runs' }
+Step 'ตรวจความปลอดภัย' '-' 'ปิดหน้าต่าง' { $script:Hole.Stop(); $script:Hole2.Stop(); Remove-NetFirewallRule -Name 'test-hole', 'test-hole2' -ErrorAction SilentlyContinue; $script:AuditWin.Close() } { Want (-not $script:AuditWin -and -not (Find 'BusyBar').IsVisible) 'still open, or the bar still runs' }
 
 # --- restart and shut down another machine ---
 Step 'แผนผัง' 'BtnMapScan' 'สแกนอีกสามเครื่องอีกครั้ง' { (Find-Map 'RangeBox').Text = '10.77.0.11-13'; Btn (Find-Map 'BtnMapScan') } { Want (@($script:MapDevices | Where-Object { $_.Alias }).Count -eq 3) 'the paired machines are not recognised'; 'จำเครื่องที่จับคู่แล้วได้ครบ 3' }
@@ -271,7 +280,6 @@ Note 'หน้าหลัก' 'BtnUpdate,CloseWindow' 'เปิดใหม�
 $again | ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force } catch { } }
 $script:Known['BtnAdmin'] = $true; Note 'หน้าหลัก' 'BtnAdmin' 'เปิดใหม่แบบผู้ดูแล' 'NOT RUN' 'เครื่องทดสอบเป็นผู้ดูแลอยู่แล้ว ปุ่มจึงไม่ขึ้น และหน้าต่างยืนยันของ Windows ต้องให้คนกด'
 foreach ($n in $script:Controls) { if (-not $script:Known.ContainsKey($n) -and $n -notin 'InviteUrl', 'InviteSh', 'InviteCode', 'ToggleButton') { Note '-' $n 'no step presses this' 'FAILED' } }
-Write-Host "from PC-ONE back into this PC: $($script:Back)"
 $bad = @($script:Rows | Where-Object Result -eq 'FAILED'); $left = $steps.Count
 $md = @("| หน้าจอ | ปุ่ม | ที่ลอง | ผล | รายละเอียด |", '|---|---|---|---|---|') + @($script:Rows | ForEach-Object { "| $($_.Screen) | $($_.Button) | $($_.Did) | $($_.Result) | $("$($_.Detail)" -replace '\|', '/') |" })
 if ($env:GITHUB_STEP_SUMMARY) { $md | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8 }

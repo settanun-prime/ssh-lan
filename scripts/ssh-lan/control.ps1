@@ -293,6 +293,12 @@ function ConvertTo-SshLanControlPort($Value) {
     return $n
 }
 
+# a rule made by Windows or an installer: {GUID}, or TCP Query User{GUID}C:\...\app.exe. Any name on one line, quoted where it is used
+function ConvertTo-SshLanWindowsRule([string]$Value) {
+    if (-not $Value.Trim() -or $Value.Length -gt 1000 -or $Value -match '[\x00-\x1f]') { throw "ชื่อกฎไม่ถูกต้อง: $Value" }
+    return "'" + ($Value -replace "['\u2018\u2019\u201a\u201b]", '$0$0') + "'"
+}
+
 function ConvertTo-SshLanControlRule([string]$Value) {
     if ($Value -notmatch '^[\w .()-]+$') { throw "ชื่อกฎไม่ถูกต้อง: $Value" }
     return $Value
@@ -327,37 +333,31 @@ function Get-SshLanLinuxControlText([string]$Body) {
 }
 
 function Get-SshLanWindowsCloseScript([string]$Rule) {
-    $q = "'" + $Rule + "'"
+    $q = ConvertTo-SshLanWindowsRule $Rule
     $filter = '$_.Enabled -eq ''True'' -and $_.Direction -eq ''Inbound'' -and $_.Action -eq ''Allow'''
     return @(
         '$ErrorActionPreference = ''Stop'''
         ('$rules = @(Get-NetFirewallRule -DisplayName {0} | Where-Object {{ {1} }})' -f $q, $filter)
-        '$rules | ForEach-Object { Disable-NetFirewallRule -Name $_.Name; $_.Name }'
+        '$rules | ForEach-Object { Disable-NetFirewallRule -InputObject $_; ''SSHLAN-RULE '' + $_.Name }'
     ) -join "`n"
 }
 
 function Get-SshLanWindowsReopenScript([string[]]$RuleIds) {
-    $quoted = ($RuleIds | ForEach-Object { "'" + $_ + "'" }) -join ','
+    $quoted = ($RuleIds | ForEach-Object { ConvertTo-SshLanWindowsRule $_ }) -join ','
     return @(
         '$ErrorActionPreference = ''Stop'''
-        "Enable-NetFirewallRule -Name $quoted | Out-Null"
+        # an older version of this app noted the shown name for some rules, not the one Windows keeps
+        "foreach (`$n in $quoted) { `$r = @(Get-NetFirewallRule -Name `$n -ErrorAction SilentlyContinue); if (-not `$r) { `$r = @(Get-NetFirewallRule -DisplayName `$n -ErrorAction SilentlyContinue) }; if (-not `$r) { throw `"no rule: `$n`" }; `$r | Enable-NetFirewallRule }"
     ) -join "`n"
 }
 
+# always a rule of its own, not "is it covered already": a rule for one program or one kind of network looks like cover and is none, and
+# asking Windows for every rule's ports took so long that the call was cut off half way
 function Get-SshLanWindowsKeepLines([int]$Port) {
     $name = "sshlan-keep-$Port"
     return @(
-        ('$named = @(Get-NetFirewallRule -Name ''{0}'' -ErrorAction SilentlyContinue)' -f $name)
-        ('if ($named) {{ ''{0}'' }} else {{' -f $name)
-        '  $covered = @(Get-NetFirewallRule -Enabled True -Direction Inbound -Action Allow -ErrorAction SilentlyContinue | Where-Object {'
-        '    $f = $_ | Get-NetFirewallPortFilter'
-        ('    "$($f.Protocol)" -in @(''TCP'',''Any'') -and (@($f.LocalPort) -contains ''{0}'' -or @($f.LocalPort) -contains ''Any'')' -f $Port)
-        '  })'
-        '  if (-not $covered) {'
-        ('    New-NetFirewallRule -Name ''{0}'' -DisplayName ''{0}'' -Direction Inbound -Protocol TCP -LocalPort {1} -RemoteAddress @(''LocalSubnet'',''100.64.0.0/10'') -Action Allow | Out-Null' -f $name, $Port)
-        ('    ''{0}''' -f $name)
-        '  }'
-        '}'
+        ('if (-not @(Get-NetFirewallRule -Name ''{0}'' -ErrorAction SilentlyContinue)) {{ New-NetFirewallRule -Name ''{0}'' -DisplayName ''{0}'' -Direction Inbound -Protocol TCP -LocalPort {1} -RemoteAddress @(''LocalSubnet'',''100.64.0.0/10'') -Action Allow | Out-Null }}' -f $name, $Port)
+        ('''{0}''' -f $name)
     )
 }
 
@@ -368,7 +368,8 @@ function Get-SshLanWindowsFirewallOnScript([int[]]$Keep) {
     [void]$lines.Add('foreach ($name in ''Domain'',''Private'',''Public'') { $before[$name] = [bool](Get-NetFirewallProfile -Name $name).Enabled }')
     [void]$lines.Add('$pairs = foreach ($name in ''Domain'',''Private'',''Public'') { "$name=$($before[$name])" }')
     [void]$lines.Add("'SSHLAN-BEFORE ' + (`$pairs -join ';')")
-    foreach ($p in @($Keep)) { foreach ($line in (Get-SshLanWindowsKeepLines $p)) { [void]$lines.Add($line) } }
+    # SSH first: with the firewall off it needed no rule, and without one this would be the last thing done to that PC from here
+    foreach ($p in @(@(22) + @($Keep) | Select-Object -Unique)) { foreach ($line in (Get-SshLanWindowsKeepLines $p)) { [void]$lines.Add($line) } }
     [void]$lines.Add('Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True | Out-Null')
     return ($lines.ToArray() -join "`n")
 }
@@ -468,13 +469,13 @@ function Get-SshLanControlScript([string]$Os, [string]$Action, [hashtable]$Arg) 
     if ($portText -and $portText -ne '0') { $port = ConvertTo-SshLanControlPort $portText }
     elseif ($needsPort) { throw 'พอร์ตไม่ถูกต้อง: ' }
     $rule = ''
-    if ($Arg.ContainsKey('Rule') -and "$($Arg['Rule'])") { $rule = ConvertTo-SshLanControlRule ([string]$Arg['Rule']) }
+    if ($Arg.ContainsKey('Rule') -and "$($Arg['Rule'])") { $rule = [string]$Arg['Rule']; if ($Os -eq 'Windows') { [void](ConvertTo-SshLanWindowsRule $rule) } else { $rule = ConvertTo-SshLanControlRule $rule } }
     $lan = ''
     if ($Arg.ContainsKey('Lan') -and "$($Arg['Lan'])") { $lan = ConvertTo-SshLanControlLan ([string]$Arg['Lan']) }
     $keep = [int[]]@()
     if ($Arg.ContainsKey('Keep') -and $null -ne $Arg['Keep']) { $keep = Get-SshLanControlPorts $Arg['Keep'] }
     $ids = [string[]]@()
-    if ($Arg.ContainsKey('RuleIds') -and $null -ne $Arg['RuleIds']) { $ids = Get-SshLanControlRuleIds $Arg['RuleIds'] }
+    if ($Arg.ContainsKey('RuleIds') -and $null -ne $Arg['RuleIds']) { $ids = if ($Os -eq 'Windows' -and $Action -eq 'reopen') { [string[]]@($Arg['RuleIds'] | Where-Object { "$_" }) } else { Get-SshLanControlRuleIds $Arg['RuleIds'] } }
 
     if ($Os -eq 'Windows' -and $Action -eq 'close') {
         if (-not $rule) { throw 'ชื่อกฎไม่ถูกต้อง: ' }
@@ -580,7 +581,7 @@ function Start-SshLanSudoWindow([string]$Alias, [string]$ScriptText) {
 
 function Invoke-SshLanControlLinuxRemote($Device, [string]$Script) {
     $opts = Get-SshLanControlAlias (Get-SshLanText $Device 'Alias')
-    return Invoke-SshLanSshCapture ($opts + 'sh -s') $Script
+    return Invoke-SshLanSshCapture ($opts + 'sh -s') $Script 60
 }
 
 function Invoke-SshLanControlWindowsRemote($Device, [string]$Script) {
@@ -588,7 +589,7 @@ function Invoke-SshLanControlWindowsRemote($Device, [string]$Script) {
     $boot = '$b = [Console]::In.ReadToEnd(); $s = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b.Trim())); $o = & ([scriptblock]::Create($s)) | Out-String; [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($o.Trim()))'
     $command = 'powershell -NoProfile -NonInteractive -EncodedCommand ' + (ConvertTo-SshLanEncodedCommand $boot)
     $stdin = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Script)) + "`n"
-    $ran = Invoke-SshLanSshCapture ($opts + $command) $stdin
+    $ran = Invoke-SshLanSshCapture ($opts + $command) $stdin 90   # each firewall rule takes Windows a second or so
     return @{ Code = $ran.Code; Out = (ConvertFrom-SshLanRemoteEncodedText $ran.Out); Err = $ran.Err }
 }
 
@@ -619,7 +620,7 @@ function Invoke-SshLanControlElevated([string]$Script) {
     $enc = ConvertTo-SshLanEncodedCommand $wrapper
     $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     try {
-        $proc = Start-Process -FilePath $exe -ArgumentList @('-NoProfile', '-EncodedCommand', $enc) -Verb RunAs -Wait -PassThru
+        $proc = Start-Process -FilePath $exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc) -Verb RunAs -Wait -PassThru
         $code = 1
         $out = ''
         $err = ''
@@ -686,7 +687,8 @@ function ConvertFrom-SshLanControlOutput([string]$Out) {
             }
             continue
         }
-        if ($t -match '^[\w .()-]+$') { [void]$rules.Add($t) }
+        if ($t -match '^SSHLAN-RULE (.+)$') { [void]$rules.Add($Matches[1]) }
+        elseif ($t -match '^[\w .()-]+$') { [void]$rules.Add($t) }
     }
     return @{ Rules = (ConvertTo-SshLanRuleList $rules.ToArray()); Before = $before }
 }
@@ -872,6 +874,20 @@ function Invoke-SshLanSwitch($Device, $Finding, $Switch, [scriptblock]$Runner = 
     return @{ Ok = $false; Message = "ยังเปิดอยู่: กฎ $who ยังให้เข้า"; ChangeId = $changeId }
 }
 
+# the same record for a change made in the password window (Linux only), where the answer of the script is not seen
+function Add-SshLanSudoChange($Device, $Finding, [string]$Did) {
+    if ($Did -notin 'close', 'firewall-on') { return }
+    $port = 0; $rules = @(); $before = @{ enabled = $true }
+    if ($Did -eq 'close') { $port = [int](Get-SshLanText $Finding 'Port'); $rules = @("sshlan-close-$port") }
+    else {
+        $before = @{ firewallOn = $false }; $rules = @('sshlan-keep-ssh', 'sshlan-keep-tailscale')
+        foreach ($p in @((Get-SshLanFirewallOnPlan (Get-SshLanSwitchFacts $Device) '').Keep)) { if ($p) { $rules += "sshlan-keep-$p" } }
+    }
+    $machine = Get-SshLanText $Device 'Name'; if (-not $machine) { $machine = Get-SshLanText $Finding 'Machine' }
+    $ip = Get-SshLanText $Device 'ip'; if (-not $ip) { $ip = Get-SshLanText $Finding 'Ip' }
+    [void](Add-SshLanChange @{ machine = $machine; ip = $ip; mac = (Get-SshLanText $Device 'mac'); os = 'Linux'; action = $Did; port = $port; rules = $rules; before = $before; expires = '' })
+}
+
 function Undo-SshLanIgdChange([string]$Id, [scriptblock]$Soap) {
     $row = Get-SshLanChangeById $Id
     if (-not $row) { throw "ไม่พบรายการ $Id" }
@@ -978,7 +994,7 @@ function Get-SshLanWindowsTempOpenScript([string]$Name, [int]$Port, [datetime]$E
     [void]$lines.Add($commandLine)
     [void]$lines.Add('$action = New-ScheduledTaskAction -Execute ''powershell.exe'' -Argument "-NoProfile -Command `"$command`""')
     [void]$lines.Add(('$trigger = New-ScheduledTaskTrigger -Once -At ([datetime]::ParseExact(''{0}'', ''yyyy-MM-dd HH:mm:ss'', [Globalization.CultureInfo]::InvariantCulture, ''AssumeUniversal''))' -f $at))
-    [void]$lines.Add('$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable')
+    [void]$lines.Add('$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries')
     [void]$lines.Add(('Register-ScheduledTask -TaskName ''SSH LAN expire {0}'' -Action $action -Trigger $trigger -Settings $settings -Principal (New-ScheduledTaskPrincipal -UserId SYSTEM -LogonType ServiceAccount -RunLevel Highest) -Force | Out-Null' -f $Name))
     # the port opens only once the task that closes it is in place
     [void]$lines.Add(('Remove-NetFirewallRule -Name ''{0}'' -ErrorAction SilentlyContinue' -f $Name))
