@@ -161,6 +161,7 @@ function Start-SshLanInviteServer {
         $dir = Join-Path $env:TEMP "sshlan-invite-$token"
         $pkg = New-SshLanJoinPackage $dir $url -Tailscale:$Tailscale
         if (-not $NoFirewall) {
+            Assert-SshLanFirewallService
             Get-NetFirewallRule -Name sshlan-invite -ErrorAction SilentlyContinue | Remove-NetFirewallRule
             New-NetFirewallRule -Name sshlan-invite -DisplayName 'SSH LAN invite' -Protocol TCP -LocalPort $Port -Action Allow -RemoteAddress LocalSubnet, '100.64.0.0/10' -Profile Any | Out-Null
         }
@@ -238,9 +239,11 @@ function Complete-SshLanJoin {
     # a hello must never re-point an alias the user already has for another machine
     $cfgPath = Join-Path $env:USERPROFILE '.ssh\config'
     if (Test-Path -LiteralPath $cfgPath) {
-        $m = [regex]::Match([IO.File]::ReadAllText($cfgPath), "(?ms)^Host\s+$([regex]::Escape($alias))\s*\r?\n(.*?)(?=^Host\s|\z)")
-        $was = [regex]::Match($m.Groups[1].Value, '(?m)^\s*HostName\s+(\S+)').Groups[1].Value
-        if ($m.Success -and $was -and $was -ne $ip) { throw "ชื่อ $alias ใช้กับ $was อยู่แล้ว ไม่เปลี่ยนให้เครื่อง $ip — เปลี่ยนชื่อเครื่องนั้นหรือลบ Host $alias ใน ~/.ssh/config ก่อน" }
+        $m = Find-SshLanHostBlock ([IO.File]::ReadAllText($cfgPath)) $alias
+        $was = if ($m) { [regex]::Match($m.Value, '(?m)^\s*HostName\s+(\S+)').Groups[1].Value }
+        # the same machine at a new address (its pinned host key says so) may join again under its own name
+        $pin = if ($m) { (ConvertFrom-SshLanHostMeta $m.Value).HostKey }
+        if ($was -and $was -ne $ip -and -not ($pin -and (Get-SshLanRemoteHostKey $ip 22) -eq $pin)) { throw "ชื่อ $alias ใช้กับ $was อยู่แล้ว ไม่เปลี่ยนให้เครื่อง $ip — เปลี่ยนชื่อเครื่องนั้นหรือลบ Host $alias ใน ~/.ssh/config ก่อน" }
     }
     # anyone holding the link can say hello: a person approves each machine, comparing the code of ITS key on both screens
     if (-not $Approve) {

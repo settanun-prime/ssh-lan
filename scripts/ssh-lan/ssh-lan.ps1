@@ -55,6 +55,12 @@ $script:SshLanNoServer = 'เครื่องนี้ยังไม่มี
 
 # is this account an administrator (whether or not it runs as one now)? sshd reads the keys of those from another file.
 # Asked of the account itself: listing the group fails on a PC that has a deleted account left in it
+# every change to who may come in is a firewall rule: with the service off Windows only says so in a long English error
+function Assert-SshLanFirewallService {
+    $svc = Get-Service mpssvc -ErrorAction SilentlyContinue
+    if (-not $svc -or "$($svc.Status)" -ne 'Running') { throw 'บริการไฟร์วอลล์ของ Windows (Windows Defender Firewall) หยุดอยู่ จึงตั้งไม่ได้ว่าใครเข้าได้ เปิดบริการนี้ที่ services.msc แล้วลองอีกครั้ง' }
+}
+
 function Test-SshLanAdminUser([string]$User) {
     $sid = 'S-1-5-32-544'
     if ($User -eq $env:USERNAME) { return [bool]@([Security.Principal.WindowsIdentity]::GetCurrent().Claims | Where-Object { $_.Value -eq $sid }).Count }
@@ -259,6 +265,7 @@ function Invoke-SshLanHarden {
     param([string]$SubnetIn, [string]$Path = '', [string]$Line = '')
     if (-not $SubnetIn) { throw 'ยังไม่ได้เลือกวง IP ที่อนุญาต เช่น 192.0.2.0/24' }
     Assert-SshLanAdmin
+    Assert-SshLanFirewallService
     if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { throw $script:SshLanNoServer }
     if (-not $Path -and -not $Line) {
         $def = "$env:USERPROFILE\.ssh\$($script:SshLanCfg.identityFile).pub"
@@ -706,6 +713,9 @@ function Test-SshLanIsServer {
 function Backup-SshLanFile([string]$Path) {
     if (Test-Path -LiteralPath $Path) {
         Copy-Item -LiteralPath $Path -Destination ($Path + '.bak-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) -Force
+        # the newest ten are kept: an address that moves every day must not fill the folder
+        Get-ChildItem -LiteralPath (Split-Path -Parent $Path) -Filter ((Split-Path -Leaf $Path) + '.bak-*') -File -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending | Select-Object -Skip 10 | Remove-Item -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -883,17 +893,56 @@ function Invoke-SshLanSshWindow([string[]]$SshArgs) {
     return $p.ExitCode
 }
 
-# one Host block per paired machine in ~/.ssh/config, replaced when it is already there
+# one machine's own block in an ssh config: from its Host line to the next Host or Match (or the end). $null when it has none
+function Find-SshLanHostBlock([string]$Text, [string]$Alias) {
+    # (?=\s|$) so "Host prime" never matches "Host prime-2": a name that starts the same is another machine
+    $rx = '(?ms)^[ \t]*(?i:Host)[ \t]+{0}(?=\s|$).*?(?=^[ \t]*(?i:Host|Match)\s|\z)' -f [regex]::Escape($Alias)
+    $m = [regex]::Match($Text, $rx)
+    if ($m.Success) { return $m }
+}
+
+# the name `ssh <alias>` for a paired machine in ~/.ssh/config. Written again when it is there already: only the lines this app
+# writes are changed, what the person added to that block (ProxyJump, ForwardAgent...) and every other block stay as they are
 function Add-SshLanHostEntry([string]$Alias, [string]$HostName, [string]$User, [string]$Key, [string]$Mac = '', [string]$HostKey = '', [string]$Name = '') {
     $cfg = Join-Path $env:USERPROFILE '.ssh\config'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $cfg) | Out-Null
     $text = if (Test-Path -LiteralPath $cfg) { [IO.File]::ReadAllText($cfg) } else { '' }
     if ($text) { Backup-SshLanFile $cfg }
-    $q = [regex]::Escape($Alias)
-    $text = [regex]::Replace($text, "(?ms)^Host\s+$q\s*\r?\n.*?(?=^Host\s|\z)", '')
-    $block = "Host $Alias`r`n  HostName $HostName`r`n  User $User`r`n  IdentityFile ~/.ssh/$(Split-Path -Leaf $Key)`r`n  IdentitiesOnly yes`r`n  StrictHostKeyChecking accept-new`r`n"
+    $ours = @("  HostName $HostName", "  User $User", "  IdentityFile ~/.ssh/$(Split-Path -Leaf $Key)", '  IdentitiesOnly yes', '  StrictHostKeyChecking accept-new')
     $meta = Format-SshLanHostMeta $Mac $HostKey $Name
-    if ($meta) { $block += "  $meta`r`n" }
-    [IO.File]::WriteAllText($cfg, $text.TrimEnd() + $(if ($text.Trim()) { "`r`n`r`n" } else { '' }) + $block)
+    if ($meta) { $ours += "  $meta" }
+    $was = Find-SshLanHostBlock $text $Alias
+    if ($was) {
+        $lines = @($was.Value.TrimEnd() -split '\r?\n')
+        # a port of an earlier pairing goes too: this one was made on port 22
+        $kept = @($lines | Select-Object -Skip 1 | Where-Object { $_.Trim() -and $_ -notmatch '^\s*(HostName|User|Port|IdentityFile|IdentitiesOnly|StrictHostKeyChecking)\b' -and $_ -notmatch '^\s*#\s*ssh-lan\b' })
+        $block = (@($lines[0]) + $ours + $kept) -join "`r`n"
+        $after = $text.Substring($was.Index + $was.Length)
+        $new = $text.Substring(0, $was.Index) + $block + "`r`n" + $(if ($after) { "`r`n" } else { '' }) + $after
+    } else {
+        $block = (@("Host $Alias") + $ours) -join "`r`n"
+        $new = $text.TrimEnd() + $(if ($text.Trim()) { "`r`n`r`n" } else { '' }) + $block + "`r`n"
+    }
+    [IO.File]::WriteAllText($cfg, $new)
+}
+
+# two machines can carry the same name (every new PC is a DESKTOP-something, every Raspberry a raspberrypi). The name of one that is
+# paired already is never pointed at another: the second one gets its address behind the name. The same machine at a new address,
+# proven by its host key, keeps its name
+function Get-SshLanFreeAlias([string]$Alias, [string]$Ip, [string]$HostKey) {
+    $cfg = Join-Path $env:USERPROFILE '.ssh\config'
+    $text = if (Test-Path -LiteralPath $cfg) { [IO.File]::ReadAllText($cfg) } else { '' }
+    $try = $Alias
+    for ($i = 0; $i -lt 20; $i++) {
+        $m = Find-SshLanHostBlock $text $try
+        if (-not $m) { return $try }
+        $was = [regex]::Match($m.Value, '(?m)^\s*HostName\s+(\S+)').Groups[1].Value
+        $pin = (ConvertFrom-SshLanHostMeta $m.Value).HostKey
+        $keys = @($(if ($pin) { $pin } elseif ($was) { Get-SshLanKnownHostKeys $was }) | Where-Object { $_ })
+        if (-not $was -or $was -eq $Ip -or ($HostKey -and $keys -contains $HostKey)) { return $try }
+        $try = "$Alias-" + $(if ($Ip -match '\.(\d+)$' -and -not $i) { $Matches[1] } else { [string]($i + 2) })
+    }
+    return $try
 }
 
 function Show-SshLanFoundHosts {
@@ -952,10 +1001,11 @@ if(`$adm){icacls `$f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F
     $common = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'IdentitiesOnly=yes', '-i', $key, "$User@$Target")
     $name = @(Invoke-SshLanNative $ssh ($common + 'hostname') 12000)
     if ($global:SshLanNativeExit -ne 0) { throw 'ใส่กุญแจแล้ว แต่ยังเข้าด้วยกุญแจไม่ได้ — เครื่องปลายทางอาจไม่ยอมรับ public key' }
+    $asked = [bool]$Alias
     if (-not $Alias) { $Alias = (("$($name | Select-Object -First 1)").Trim().ToLower() -replace '[^a-z0-9-]', '-').Trim('-') }
-    if (-not $Alias) { $Alias = $Target }
     # pin the machine's identity with the name, so a DHCP move can be detected and repaired without asking
     $hostKey = Get-SshLanRemoteHostKey $Target 22
+    if (-not $asked) { $Alias = Get-SshLanFreeAlias $(if ($Alias) { $Alias } else { $Target }) $Target $hostKey }
     Add-SshLanHostEntry $Alias $Target $User $key $Mac $hostKey $Name
     Write-Host " [✓] จับคู่สำเร็จ: เครื่องนี้เข้า $Target ได้แล้ว ลอง  ssh $Alias"
     if ($hostKey) { Write-Host "     จำเครื่องนี้ด้วยกุญแจ $hostKey (ย้าย IP แล้วตามให้เอง)" }
@@ -1294,10 +1344,8 @@ function Set-SshLanHostAddress([string]$Alias, [string]$Ip, [string]$Mac = '', [
     if (-not $Path) { $Path = Join-Path $env:USERPROFILE '.ssh\config' }
     if (-not (Test-Path -LiteralPath $Path)) { return $false }
     $text = [IO.File]::ReadAllText($Path)
-    # (?=\s|$) so "Host prime" never matches "Host prime-2": a name that starts the same is another machine
-    $rx = '(?ms)^Host\s+' + [regex]::Escape($Alias) + '(?=\s|$)[^\n]*\n(?:(?!^Host\s).)*'
-    $m = [regex]::Match($text, $rx)
-    if (-not $m.Success) { return $false }
+    $m = Find-SshLanHostBlock $text $Alias
+    if (-not $m) { return $false }
     $block = $m.Value
     if ($block -notmatch '(?m)^\s*HostName\s+\S+') { return $false }
     Backup-SshLanFile $Path
@@ -1307,10 +1355,10 @@ function Set-SshLanHostAddress([string]$Alias, [string]$Ip, [string]$Mac = '', [
         if ($new -match '(?m)^\s*#\s*ssh-lan\b.*$') {
             $new = [regex]::Replace($new, '(?m)^\s*#\s*ssh-lan\b.*$', $meta, 1)
         } else {
-            $new = $new.TrimEnd() + "`r`n  $meta`r`n"
+            $new = $new.TrimEnd() + "`r`n  $meta`r`n" + $(if ($m.Index + $m.Length -lt $text.Length) { "`r`n" } else { '' })
         }
     }
-    [IO.File]::WriteAllText($Path, $text.Replace($block, $new))
+    [IO.File]::WriteAllText($Path, $text.Substring(0, $m.Index) + $new + $text.Substring($m.Index + $m.Length))
     return $true
 }
 
@@ -1524,7 +1572,7 @@ function Get-SshLanPairedHosts {
     $map = @{}
     $conf = Join-Path $env:USERPROFILE '.ssh\config'
     if (-not (Test-Path -LiteralPath $conf)) { return $map }
-    foreach ($b in [regex]::Matches([IO.File]::ReadAllText($conf), '(?ms)^Host\s+(\S+)[^\n]*\n(.*?)(?=^Host\s|\z)')) {
+    foreach ($b in [regex]::Matches([IO.File]::ReadAllText($conf), '(?ms)^[ \t]*(?i:Host)[ \t]+(\S+)[^\n]*\n(.*?)(?=^[ \t]*(?i:Host|Match)\s|\z)')) {
         $h = [regex]::Match($b.Groups[2].Value, '(?m)^\s*HostName\s+(\S+)')
         $u = [regex]::Match($b.Groups[2].Value, '(?m)^\s*User\s+(\S+)')
         $pt = [regex]::Match($b.Groups[2].Value, '(?m)^\s*Port\s+(\d+)')
@@ -1669,14 +1717,14 @@ function Get-SshLanScanPlan([string[]]$Ips, [object[]]$Ranges) {
     })
 }
 
-# ping + common ports + ARP table at once, like a classic IP scanner; devices seen before stay listed as offline
-# -Progress is called with rows as they become known (first the machines remembered from earlier scans, then every machine
-# that answers), so a window has something to show at once instead of an empty table until the whole sweep is over
 # how long each part of the last scan took, for the measurements in tests\perf
 $script:SshLanScanMarks = [ordered]@{}
 # the app has compiled this together with its drawing code by now; on the command line it is compiled here, once
-function Initialize-SshLanDial { if (-not ('SshLanDial' -as [type])) { Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dial.cs'))) } }
+function Initialize-SshLanDial { if (-not ('SshLanSweep' -as [type])) { Add-Type -ReferencedAssemblies 'System', 'System.Core' -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dial.cs'))) } }
 
+# ping + common ports + ARP table at once, like a classic IP scanner; devices seen before stay listed as offline
+# -Progress is called with rows as they become known (first the machines remembered from earlier scans, then every machine
+# that answers), so a window has something to show at once instead of an empty table until the whole sweep is over
 function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
     Initialize-SshLanDial
     $total = [Diagnostics.Stopwatch]::StartNew()
@@ -1722,7 +1770,7 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
     & $report
     $marks['plan'] = $total.ElapsedMilliseconds
 
-    $conns = New-Object 'System.Collections.Generic.List[SshLanCall]'
+    $sweep = New-Object SshLanSweep (, [int[]](22, 80, 8080))
     $talk = @{ Wait = New-Object System.Collections.Generic.List[object]; Open = New-Object System.Collections.Generic.List[object]; Said = @{} }
     $dns = @{}
     # one machine answered: ask its ports and its name straight away, while the rest of the sweep is still running
@@ -1732,10 +1780,7 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
         $dns[$ip] = [System.Net.Dns]::GetHostEntryAsync($ip)
         # a safe range (machines on a production line) gets ARP and ping, never a TCP packet
         if (-not $plan[$ip].probePorts) { return }
-        foreach ($j in [SshLanDial]::Start($ip, $ports)) {
-            $conns.Add($j)
-            if ($j.Port -in 22, 80, 8080) { $talk.Wait.Add($j) }
-        }
+        $sweep.Machine($ip, $ports)
     }
     $pinged = @{}
     $waiting = New-Object System.Collections.Generic.List[object]
@@ -1753,6 +1798,7 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
             $w.Pinger.Dispose()
         }
         if ($new) { & $report }
+        foreach ($j in $sweep.Fresh()) { $talk.Wait.Add($j) }
         Step-SshLanGreetings $talk
     }
     # normal addresses first, all together; safe ones after them, one at a time, never more than 20 a second
@@ -1802,19 +1848,22 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
     $marks['dialled'] = $total.ElapsedMilliseconds
     $clock.Restart()
     while ($clock.ElapsedMilliseconds -lt 1500) {
-        $all = [SshLanDial]::Wait($conns, 0, 25)
+        $all = $sweep.Wait(25)
+        # a port has 1.5 s to answer, counted from when the last one was asked
+        if ($sweep.Left) { $clock.Restart() }
+        foreach ($j in $sweep.Fresh()) { $talk.Wait.Add($j) }
         Step-SshLanGreetings $talk
         if ($all) { break }
     }
 
     $open = @{}
-    foreach ($j in [SshLanDial]::Answered($conns)) {
+    foreach ($j in $sweep.Answered()) {
         if (-not $open.ContainsKey($j.Ip)) { $open[$j.Ip] = New-Object System.Collections.Generic.List[int] }
         $open[$j.Ip].Add($j.Port)
         $live[$j.Ip] = $true
     }
     while ($talk.Open.Count) { Step-SshLanGreetings $talk; if ($talk.Open.Count) { Start-Sleep -Milliseconds 20 } }
-    [SshLanDial]::Close($conns)
+    $sweep.Close()
     $marks['ports'] = $total.ElapsedMilliseconds
     $said = $talk.Said
     foreach ($x in $extra) { $live.Remove($x) }

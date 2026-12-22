@@ -13,7 +13,9 @@ set "PSModulePath="
 if "%SSHLAN_DRYRUN%"=="1" (
   set "EXTRA=%EXTRA% -DryRun -NoPrompt"
 ) else (
-  net session >nul 2>&1 || (
+  rem S-1-16-12288 / 16384 = this window already has administrator rights. "net session" also fails when the Server service
+  rem is turned off, and then this file would ask for rights for ever
+  whoami /groups | findstr "S-1-16-12288 S-1-16-16384" >nul || (
     powershell -NoProfile -Command "Start-Process -FilePath $env:ComSpec -ArgumentList '/c','\"%~f0\"' -Verb RunAs"
     exit /b 0
   )

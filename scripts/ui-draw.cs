@@ -79,6 +79,16 @@ public static class SshLanDraw {
         return (int)Math.Floor(left.TotalHours) + " ชม. " + left.Minutes + " นาที";
     }
 
+    // the first text in a font reads it from disk (0.2-0.4 s on a PC that has just started): done on a thread of its own while the
+    // window is still being made, so the window finds the fonts ready
+    public static void ReadFonts() {
+        System.Threading.Tasks.Task.Run(() => {
+            foreach (var f in new[] { "Leelawadee UI, Segoe UI", "Segoe MDL2 Assets", "Consolas, Leelawadee UI" })
+                foreach (var w in new[] { FontWeights.Normal, FontWeights.SemiBold, FontWeights.Bold })
+                    try { double x = new FormattedText("\u0E01\u0E49 aA1", System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface(new FontFamily(f), FontStyles.Normal, w, FontStretches.Normal), 12, Brushes.White, 1.0).Width; } catch { }
+        });
+    }
+
     public static TextBlock Text(string text, double size, string color, bool bold, bool glyph) {
         var t = new TextBlock { Text = text, FontSize = size, Foreground = Brush(color), TextTrimming = TextTrimming.CharacterEllipsis };
         if (bold) t.FontWeight = FontWeights.SemiBold;

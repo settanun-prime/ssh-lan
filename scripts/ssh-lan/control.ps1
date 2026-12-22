@@ -11,7 +11,10 @@ function Read-SshLanJsonArray([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return @() }
     # Windows PowerShell passes a JSON array down the pipeline as one object: unroll it first
     try {
-        $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+        $text = [string](Read-SshLanText $Path)
+        # what a power cut in the middle of a write leaves behind: a file of nothing, or of zeros. That is an empty list, not an error
+        if (-not $text.Trim([char]0, [char]0xFEFF, ' ', "`r", "`n")) { return @() }
+        $raw = $text | ConvertFrom-Json
     } catch {
         throw "อ่าน $Path ไม่ได้: $($_.Exception.Message)"
     }
@@ -30,7 +33,17 @@ function Write-SshLanJsonArray([string]$Path, $Items) {
     $json = if ($list.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject $list.ToArray() -Depth 5 }
     $dir = Split-Path -Parent $Path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    Set-Content -LiteralPath $Path -Value $json -Encoding UTF8
+    Write-SshLanText $Path $json
+}
+
+# read, change and write as one step: the window and its workers (and a second window) keep the same lists
+function Invoke-SshLanLocked([string]$Name, [scriptblock]$Do) {
+    $gate = New-Object Threading.Mutex($false, "Local\SshLan$Name")
+    $held = $false
+    try {
+        try { $held = $gate.WaitOne(5000) } catch [Threading.AbandonedMutexException] { $held = $true }
+        & $Do
+    } finally { if ($held) { $gate.ReleaseMutex() }; $gate.Dispose() }
 }
 
 function ConvertTo-SshLanRuleList($Value) {
@@ -50,18 +63,20 @@ function Get-SshLanProtected {
 
 function Set-SshLanProtected([string]$Mac, [string]$Ip, [string]$Label, [bool]$On) {
     $path = Join-Path (Initialize-SshLanDataDirectory) 'protected.json'
-    $kept = New-Object System.Collections.Generic.List[object]
-    foreach ($p in @(Read-SshLanJsonArray $path)) {
-        if ($null -eq $p) { continue }
-        $same = if ($Mac) {
-            [string]::Equals((Get-SshLanText $p 'mac'), $Mac, [StringComparison]::OrdinalIgnoreCase)
-        } else {
-            (Get-SshLanText $p 'ip') -eq $Ip -and -not (Get-SshLanText $p 'mac')
+    Invoke-SshLanLocked 'Protected' {
+        $kept = New-Object System.Collections.Generic.List[object]
+        foreach ($p in @(Read-SshLanJsonArray $path)) {
+            if ($null -eq $p) { continue }
+            $same = if ($Mac) {
+                [string]::Equals((Get-SshLanText $p 'mac'), $Mac, [StringComparison]::OrdinalIgnoreCase)
+            } else {
+                (Get-SshLanText $p 'ip') -eq $Ip -and -not (Get-SshLanText $p 'mac')
+            }
+            if (-not $same) { [void]$kept.Add($p) }
         }
-        if (-not $same) { [void]$kept.Add($p) }
+        if ($On) { [void]$kept.Add([pscustomobject]@{ mac = $Mac; ip = $Ip; label = $Label }) }
+        Write-SshLanJsonArray $path $kept
     }
-    if ($On) { [void]$kept.Add([pscustomobject]@{ mac = $Mac; ip = $Ip; label = $Label }) }
-    Write-SshLanJsonArray $path $kept
 }
 
 function Test-SshLanProtected($Device, [object[]]$List) {
@@ -121,10 +136,15 @@ function Add-SshLanChange([hashtable]$Entry) {
         undoneAt = ''
     }
     $path = Join-Path (Initialize-SshLanDataDirectory) 'changes.json'
-    $all = New-Object System.Collections.Generic.List[object]
-    foreach ($i in @(Read-SshLanJsonArray $path)) { if ($null -ne $i) { [void]$all.Add($i) } }
-    [void]$all.Add($row)
-    Write-SshLanJsonArray $path $all
+    Invoke-SshLanLocked 'Changes' {
+        $all = New-Object System.Collections.Generic.List[object]
+        # what can still be undone always stays; of what was undone already, the newest 200
+        $old = @(Read-SshLanJsonArray $path | Where-Object { $null -ne $_ })
+        $over = @($old | Where-Object { Get-SshLanText $_ 'undoneAt' }).Count - 200
+        foreach ($i in $old) { if ($over -gt 0 -and (Get-SshLanText $i 'undoneAt')) { $over--; continue }; [void]$all.Add($i) }
+        [void]$all.Add($row)
+        Write-SshLanJsonArray $path $all
+    }
     return $id
 }
 
@@ -141,15 +161,17 @@ function Get-SshLanChanges([string]$Mac = '', [int]$Last = 0) {
 
 function Set-SshLanChangeUndone([string]$Id) {
     $path = Join-Path (Initialize-SshLanDataDirectory) 'changes.json'
-    $items = @(Read-SshLanJsonArray $path)
-    $hit = $null
-    foreach ($e in $items) {
-        if ($e -and [string]$e.id -eq $Id) { $hit = $e; break }
+    Invoke-SshLanLocked 'Changes' {
+        $items = @(Read-SshLanJsonArray $path)
+        $hit = $null
+        foreach ($e in $items) {
+            if ($e -and [string]$e.id -eq $Id) { $hit = $e; break }
+        }
+        if (-not $hit) { throw "ไม่พบรายการ $Id" }
+        if (Get-SshLanText $hit 'undoneAt') { throw 'ย้อนรายการนี้ไปแล้ว' }
+        $hit | Add-Member -NotePropertyName undoneAt -NotePropertyValue (Get-Date).ToString('o') -Force
+        Write-SshLanJsonArray $path $items
     }
-    if (-not $hit) { throw "ไม่พบรายการ $Id" }
-    if (Get-SshLanText $hit 'undoneAt') { throw 'ย้อนรายการนี้ไปแล้ว' }
-    $hit | Add-Member -NotePropertyName undoneAt -NotePropertyValue (Get-Date).ToString('o') -Force
-    Write-SshLanJsonArray $path $items
 }
 
 function Test-SshLanPendingClose($Device, [int]$Port) {

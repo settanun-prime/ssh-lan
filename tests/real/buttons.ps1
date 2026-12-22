@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $env:SSH_LAN_DATA_DIR = Join-Path $env:RUNNER_TEMP 'sshlan-buttons'
 $tmp = Join-Path $env:RUNNER_TEMP 'sshlan-out'; New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 $env:SSHLAN_TEST_TS = Join-Path $tmp 'tailscale.log'
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, UIAutomationProvider, UIAutomationTypes, System.Windows.Forms
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, UIAutomationProvider, UIAutomationTypes, 'System.Windows.Forms'
 Add-Type -ReferencedAssemblies PresentationFramework, PresentationCore, WindowsBase, UIAutomationProvider, UIAutomationTypes, System.Xaml, System.Core -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'press.cs')))
 # the password of the other machines is typed by a small program ssh asks (the app opens a window for it and never sees it)
 $askpass = Join-Path $tmp 'askpass.exe'
