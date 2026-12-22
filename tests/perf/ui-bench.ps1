@@ -34,7 +34,7 @@ public static class Heart {
     d.Hooks.OperationStarted += (s, e) => { opAt = Now; og0 = GC.CollectionCount(0); og1 = GC.CollectionCount(1); og2 = GC.CollectionCount(2); };
     d.Hooks.OperationCompleted += (s, e) => { double t = Now - opAt; if (t > 40) { var m = (Delegate)f.GetValue(e.Operation); lock (Stacks) Stacks.Add(string.Format("{0:0} (operation {1:0} ms) {2}.{3} {4} gc {5}/{6}/{7}", opAt, t, m.Method.DeclaringType.Name, m.Method.Name, e.Operation.Priority, GC.CollectionCount(0) - og0, GC.CollectionCount(1) - og1, GC.CollectionCount(2) - og2)); } };
   }
-  static double renAt; public static void Lay(System.Windows.UIElement w) { w.LayoutUpdated += (s, e) => { double t = Now - opAt; if (t > 40) lock (Stacks) Stacks.Add(string.Format("{0:0} (layout done {1:0} ms into its operation)", Now, t)); }; CompositionTarget.Rendering += (s, e) => { double t = Now - opAt; if (t > 40) lock (Stacks) Stacks.Add(string.Format("{0:0} (rendering event {1:0} ms into its operation)", Now, t)); }; }
+  public static void Lay(System.Windows.UIElement w) { w.LayoutUpdated += (s, e) => { double t = Now - opAt; if (t > 40) lock (Stacks) Stacks.Add(string.Format("{0:0} (layout done {1:0} ms into its operation)", Now, t)); }; CompositionTarget.Rendering += (s, e) => { double t = Now - opAt; if (t > 40) lock (Stacks) Stacks.Add(string.Format("{0:0} (rendering event {1:0} ms into its operation)", Now, t)); }; }
   public static string[] TakeStacks() { lock (Stacks) { var a = Stacks.ToArray(); Stacks.Clear(); return a; } }
   public static void Start(Dispatcher d) {
     var t = new Thread(() => { var ev = new AutoResetEvent(false);
