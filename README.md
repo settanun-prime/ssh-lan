@@ -15,7 +15,7 @@ The window has one place for each thing. This PC is on the left, the other machi
 | Where | Button | Effect |
 |---|---|---|
 | Left: this PC | เปิดรับ SSH / Enable SSH | Starts `sshd`, allows TCP 22 only from the subnet you pick, turns password login off, keeps public-key login only, limits logins to your user |
-| | ทดสอบการเชื่อมต่อ / Test | Checks the service, port 22 and the firewall rule, then really logs in with a key |
+| | ทดสอบการเชื่อมต่อ / Test | Checks what could keep others out of this PC (service, firewall, policy, blocking rules), then really logs in to every paired machine and has it log in back here |
 | | ให้เครื่องอื่นมองเห็น / Discoverable | Private network, Network Discovery, file sharing and ping, for the local subnet only |
 | | ตั้งเลข IP คงที่ / คืนเป็น IP อัตโนมัติ | Pins this PC to the address you type, or hands it back to the router (see below) |
 | | ปิดการรับ SSH / Disable | Stops `sshd` and removes the firewall rules |
@@ -26,7 +26,7 @@ The window has one place for each thing. This PC is on the left, the other machi
 
 **On a PC that connects (a client)** the first button sets VS Code / Cursor to treat the host as Windows, writes the `~/.ssh/config` entry, checks your key and tests the connection.
 
-The app picks the role by itself: a PC with the OpenSSH Server service installed is a server, anything else is a client.
+The app picks the role by itself: a PC with the OpenSSH Server service installed is a server, anything else is a client. On a client the yellow button installs OpenSSH Server from Windows Update and opens it in one go.
 
 ## Requirements
 
@@ -70,7 +70,8 @@ What happens: this PC makes its own key pair if it has none, puts the **public**
 Tick **ให้เครื่องนั้นเข้ามาหาเครื่องนี้ด้วย** (`--both`) to make it two-way: the other machine makes its own key if needed, and its public key is allowed here. This PC must accept SSH for that (and run as administrator on Windows).
 
 - Every machine keeps its own key pair. A private key never leaves the machine that made it.
-- The first contact needs a login: the other machine must still allow password login. Harden turns it off, so **pair first, harden after**, or use a key the machine already trusts.
+- The first contact needs a login: if this PC's key is in already nothing is asked; otherwise the other machine must still allow password login. Opening SSH in the app turns passwords off, and the app says so before asking for one: use an invite link or swap keys then, it works just as well.
+- Both ways means both ways: the other machine gets a name for this PC in its own ssh config (with the right key) and then really logs in here. Only when that login worked does the app say so.
 - A target that already has the key is left as it is (no duplicate line).
 
 ### A name follows the machine, not its address
@@ -93,7 +94,7 @@ Click a device (on the picture or in the list) and its panel offers: an SSH term
 The scan borrows two habits from [REA](https://github.com/morluto/rea), a reverse-engineering tool:
 
 - **Evidence first.** The หลักฐาน column says what proved each finding (`ตอบ: ping + ARP + port 22`, `ชื่อ: NetBIOS`, the SSH banner, the device's web title or `Server` header). Anything that was not proven stays blank, so the table never presents a guess as fact. A MAC with the locally-administered bit set is flagged as random (usually a phone).
-- **Find the blocker, then fix it.** **ตรวจการเชื่อมต่อ** checks one layer at a time (ping, port 22, banner, this PC's key, the login methods the server offers) and stops at the first failure with the fix for that layer.
+- **Check and repair.** Every paired machine is really logged in to after a scan, and over that connection it is asked to log in back here. The map, the list and the panel show that answer, never just that a name was saved. **ตรวจและซ่อม** walks both ways, puts right what can be put right from here (a moved address, the firewall entry for that one machine, the name and key over there), asks before trusting a changed identity or letting a machine in, and otherwise names what is in the way: the key, a firewall here or there, a service that is off, "block all incoming", a company policy, a blocking rule, an antivirus with its own firewall. For a machine that is not paired yet it checks one layer at a time (ping, port 22, banner, the login methods the server offers) and stops at the first failure with the fix for that layer.
 
 **ให้เครื่องอื่นมองเห็น** (left panel, admin) sets the network to Private, turns on Network Discovery, file and printer sharing and ping for the local subnet only, and starts the discovery services.
 
@@ -105,7 +106,7 @@ The map is the first thing the main window shows (tab **เครื่องใ
 
 - **Three views.** The list described above, and two pictures. Up to 12 devices: the router in the middle, the internet top left, Tailscale machines that are not on this LAN top right, and cabling down to each device in rows sorted by IP. More than 12: 80×66 tiles grouped by IP range, name prefix or kind. Switch views yourself; the same data always draws the same picture.
 - **Icons from evidence.** Router = default gateway; desktop / laptop / server = the chassis type the machine reports (this PC reads its own, paired machines through the audit), or a Linux box that boots to `multi-user.target`; printer = ports 631/9100/515; camera = 554; TV = 8008/8009/7000; NAS = 5000/5001 with 445; PLC = 502/102/44818; HMI = a name starting with HMI; phone = Tailscale says android/iOS, or a random MAC with no open port. Anything else is "ไม่ทราบชนิด". Pick a kind yourself in the side panel and it is kept in `devices.json`.
-- **Lines.** Solid = cable, dashed = Wi-Fi, faint dots = not known (only audited machines report it). Green with a running dot = paired over SSH. A purple **TS** mark on a box means that machine is on the tailnet (not that every peer can reach every service — check ports in the side panel). Off-LAN Tailscale peers sit in the top-right group. The corner dot is the device's audit colour. **ความหมายของเส้นและสี** above the map opens this key.
+- **Lines.** Solid = cable, dashed = Wi-Fi, faint dots = not known (only audited machines report it). SSH lines: green = a login got in, red = paired but the login failed (click the machine for the reason), gray = a saved name that has not been tried yet. A purple **TS** mark on a box means that machine is on the tailnet (not that every peer can reach every service — check ports in the side panel). Off-LAN Tailscale peers sit in the top-right group. The corner dot is the device's audit colour. **ความหมายของเส้นและสี** above the map opens this key.
 - **Hover** a device for a card; **click** it for the full record (names and where each came from, kind and its evidence, addresses, ports with their audit colour, SSH pairing) and, on the tab **สั่งงาน**, everything that can be done with it.
 - **F5** scans again.
 - **Motion** has one meaning each: a cable drawing out and a device floating up = found, tiles sliding = regrouped, running dot = bytes really moved (the dots rest while the progress bar moves and while the map is out of sight), three slow blinks as a machine arrives = a risky port. Nothing on the map moves for ever. Known devices do not replay it when the map refreshes (every 30 seconds while the window is in front). With Windows' "show animations" off, the map stays still.
@@ -146,7 +147,7 @@ Bring a new machine in with one touch on that machine. Run the app as administra
 
 **สร้างลิงก์เชิญ (same LAN or Tailscale)** opens a 15-minute invite: a small web server on port 8765, allowed by a temporary firewall rule (`sshlan-invite`) only from the local subnet and `100.64.0.0/10`. The panel shows a link, a Linux/macOS one-liner and a 6-character **confirm code**.
 
-- Windows: open the link on the new PC, run the downloaded `join.cmd` and approve the admin prompt. Linux/macOS: paste the `curl … | sh` line.
+- Windows: press Win + R on the new PC, paste the command from the panel and approve the admin prompt. (Or open the link in a browser and run the downloaded `join.cmd`; browsers may hold such a file back.) Linux/macOS: paste the `curl … | sh` line.
 - The new machine shows the confirm code; check it matches this screen. It is derived from this PC's public key, so it catches a swapped key. It does not stop a machine on the LAN that intercepts the download itself (the link is plain HTTP): for sensitive machines use the USB package.
 - Before anything is trusted, this PC asks you to approve each machine that answers, showing its name, address and the code of **its** key (also printed on that machine). An alias you already use for another address is never re-pointed.
 - It installs OpenSSH Server and SSH LAN (`%LocalAppData%\Programs\SSH LAN`), allows port 22 from the LAN and Tailscale only, trusts this PC's public key, makes its own key and sends its **public** key back. Tick **ติดตั้ง Tailscale ให้เครื่องนั้นด้วย** to install Tailscale as well.
@@ -202,7 +203,7 @@ Nothing about your machines is hard-coded. A client finds the server by itself: 
 
 ## Version
 
-Current version: **0.6.57** (the window no longer freezes while it works, and scans finish in seconds; 0.6.5x a name follows the machine instead of its address; 0.6.46 added the network map, 0.5.0 the security audit, 0.4.0 inviting machines, 0.3.0 the LAN scanner and device control, 0.2.0 pairing and macOS, 0.1.0 was the first release). When `VERSION` in the app's folder is newer than the running window, a yellow button **อัปเดตเป็น vX** appears in the header and reopens the app on the new code (checked every 10 seconds, an admin window comes back as admin). The version lives in [`VERSION`](VERSION) and is shown in the window title, the Linux menu and the built exe's file properties. Change that file (and the version in `scripts/app.manifest`) to release a new one.
+Current version: **0.7.0** (two machines really connect: every link is tested by logging in both ways, one button checks and repairs it; 0.6.57 the window no longer freezes while it works, and scans finish in seconds; 0.6.5x a name follows the machine instead of its address; 0.6.46 added the network map, 0.5.0 the security audit, 0.4.0 inviting machines, 0.3.0 the LAN scanner and device control, 0.2.0 pairing and macOS, 0.1.0 was the first release). When `VERSION` in the app's folder is newer than the running window, a yellow button **อัปเดตเป็น vX** appears in the header and reopens the app on the new code (checked every 10 seconds, an admin window comes back as admin). The version lives in [`VERSION`](VERSION) and is shown in the window title, the Linux menu and the built exe's file properties. Change that file (and the version in `scripts/app.manifest`) to release a new one.
 
 ## Security notes
 

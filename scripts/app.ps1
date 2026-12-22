@@ -181,7 +181,7 @@ function Update-Chrome([scriptblock]$Then = $null) {
         $svc = Get-Service sshd -ErrorAction SilentlyContinue
         @{
             Lan = $(if ($lan) { $lan } else { '-' }); Was = $(if ($lan) { Get-SshLanIpChange $lan }); Mode = $(if ($lan) { Get-SshLanIpMode $lan })
-            OtherAdmin = (-not (Test-SshLanAdminUser $env:USERNAME)); Desk = (Get-SshLanDesktopUser)
+            OtherAdmin = (-not (Test-SshLanAdminUser $env:USERNAME))
             Extras = @(Get-SshLanExtraIps); Svc = $(if ($svc) { "$($svc.Status)" } else { '' }); Cidr = (Get-SshLanLocalCidr)
         }
     } -Then {
@@ -202,10 +202,6 @@ function Show-Chrome($C) {
         $last = ($was -split '\.')[-1]
         Add-Log "[!] เลข IP ของเครื่องนี้เปลี่ยนจาก $was เป็น $lan เครื่องอื่นที่จำ $was ไว้ (ssh config, ไฟร์วอลล์) จะต่อเข้ามาไม่ได้"
         Add-Log "    แก้ง่ายสุด: ใส่ $last ในช่อง 'เลข IP คงที่ใหม่' แล้วกด 'ตั้งเลข IP คงที่' เพื่อใช้เลขเดิมต่อ (เครื่องนั้นไม่ต้องแก้อะไร) หรือแลกกุญแจใหม่ที่ปุ่ม 'เชื่อมเครื่องอื่น' เพื่อให้เขาได้เลขใหม่"
-    }
-    if ($C.Desk -and $C.Desk -ne $env:USERNAME -and -not $script:DeskSaid) {
-        $script:DeskSaid = $true
-        Add-Log "[!] หน้าต่างนี้ทำงานในชื่อบัญชี $env:USERNAME แต่ผู้ที่ใช้เครื่องอยู่คือ $($C.Desk): เครื่องอื่นต้องเข้าด้วยชื่อ $env:USERNAME และเครื่องที่จับคู่ไว้ในบัญชี $($C.Desk) จะไม่แสดงที่นี่"
     }
     $extras = @($C.Extras)
     if ((Find 'IpLine').Text -ne $lan) { (Find 'IpLine').Text = $lan; Start-Fade (Find 'IpLine') 0.35 200 }
@@ -271,7 +267,7 @@ function Start-VisibleChrome {
     Update-Chrome {
         Start-SubnetChoices
         $script:HubJob = Start-UiWork {
-            if (Test-SshLanAdmin) { try { Remove-SshLanStaleInviteRule } catch { } }
+            if (Test-SshLanAdmin) { try { Remove-SshLanStaleInviteRule } catch { }; $Out.Desk = Get-SshLanDesktopUser }
             # the inventory listener (admin or not, it only answers this LAN)
             try { Start-SshLanInventoryHub } catch { }
             . (Join-Path $Root 'scripts\shortcut.ps1')
@@ -279,6 +275,8 @@ function Start-VisibleChrome {
             try { Install-SshLanTaskbarShortcut $Root $Id } catch { }
         } @{ Id = $script:SshLanAppUserModelId } {
             param($j)
+            $desk = [string]$j.Out.Desk
+            if ($desk -and $desk -ne $env:USERNAME) { Add-Log "[!] หน้าต่างนี้ทำงานในชื่อบัญชี $env:USERNAME แต่ผู้ที่ใช้เครื่องอยู่คือ ${desk}: เครื่องอื่นต้องเข้าด้วยชื่อ $env:USERNAME และเครื่องที่จับคู่ไว้ในบัญชี $desk จะไม่แสดงที่นี่" }
             $hub = @($j.Result | Where-Object { $_ -and $_.State })[0]
             if ($hub) { $script:SshLanInventoryHub = $hub }
         }

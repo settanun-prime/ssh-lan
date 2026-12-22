@@ -2,8 +2,8 @@ $d="$env:USERPROFILE\.ssh";$c="$d\config";$k="$d\$i";$s=("$env:SSH_CONNECTION" -
 $e={param($x)[regex]::Escape($x)};$t='';if(Test-Path $c){$t=[IO.File]::ReadAllText($c)}
 $f=[regex]::Match($m,'hostkey=\S+').Value
 function B($x){[regex]::Match($t,'(?ms)^[ \t]*Host[ \t]+'+(&$e $x)+'(?=\s|$).*?(?=^[ \t]*(Host|Match)\s|\z)','IgnoreCase')}
-function H($y){[regex]::Match($y.Value,'(?im)^[ \t]*HostName[ \t]+(\S+)').Groups[1].Value}
-function O($y){$y.Success -and ($y.Value -notmatch (&$e $i) -or ($f -and $y.Value -match 'hostkey=' -and $y.Value -notmatch (&$e $f) -and (H $y) -ne $a))}
+function HN($y){[regex]::Match($y.Value,'(?im)^[ \t]*HostName[ \t]+(\S+)').Groups[1].Value}
+function O($y){$y.Success -and ($y.Value -notmatch (&$e $i) -or ($f -and $y.Value -match 'hostkey=' -and $y.Value -notmatch (&$e $f) -and (HN $y) -ne $a))}
 $o=$n;foreach($x in $o,"$o-lan","$o-$($a.Split('.')[3])"){$n=$x;$b=B $n;if(-not(O $b)){break}}
 $q=New-Object Net.Sockets.UdpClient;$w='';try{$q.Connect($a,22);$w=$q.Client.LocalEndPoint.Address.IPAddressToString}catch{};$q.Close()
 if($set){
@@ -19,6 +19,6 @@ if($g.Success){$t=$t.Insert($g.Index,"$l`r`n")}else{$t=$t.TrimEnd();if($t){$t+="
 [IO.File]::WriteAllText($c,$t)
 if($h){$j="$d\known_hosts";if(Test-Path $j){ssh-keygen -R $a *>$null};Add-Content $j "`r`n$a $h" -Encoding ascii}
 }elseif(-not $b.Success){"SSHLAN name= ip=$a rc=-2 from=$w";exit}
-elseif((H $b) -ne $a -and -not($f -and $b.Value -match (&$e $f))){"SSHLAN name=$n ip=$a rc=-3 from=$w";exit}
+elseif((HN $b) -ne $a -and -not($f -and $b.Value -match (&$e $f))){"SSHLAN name=$n ip=$a rc=-3 from=$w";exit}
 $o=@(ssh -n -o BatchMode=yes -o ConnectTimeout=6 $n exit 2>&1|%{"$_"})
 "SSHLAN name=$n ip=$a rc=$LASTEXITCODE from=$w";$o
