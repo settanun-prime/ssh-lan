@@ -82,6 +82,11 @@ Assert-Equal (Test-Move (New-Pair 'prime' '10.9.8.20' '' $fp) '02-00-00-00-00-0B
 Assert-Equal (Test-Move (New-Pair 'prime' '10.9.8.20' '' '') '02-00-00-00-00-0B' 'OTHER' @() '' $false) $null 'a different name is not adopted'
 $held = @([pscustomobject]@{ Alias = 'prime'; Mac = 'AA-BB-CC-DD-EE-01'; PairAlias = 'prime'; LastSeen = (Get-Date).ToString('o') })
 Assert-Equal (Test-Move (New-Pair 'prime' '10.9.8.20' '') '02-00-00-00-00-0B' 'prime' $held '' $false) $null 'a name already following another MAC is never stolen'
+# a laptop: one MAC for the cable, another for Wi-Fi
+$card = New-Pair 'prime' '10.9.8.20' '02-00-00-00-00-0A' $fp
+Assert-Equal (Test-Move $card '02-00-00-00-00-0B' 'x' $held $fp $false).Pair.Alias 'prime' 'another card of the same machine, proven by its host key: the name goes along'
+Assert-Equal (Test-Move $card '02-00-00-00-00-0B' 'x' @() $fp $true) $null 'the old address still answers: it stays there'
+Assert-Equal (Test-Move $card '02-00-00-00-00-0B' 'prime' @() 'SHA256:other' $false) $null 'another identity: never'
 Assert-Equal (Test-SshLanSameName 'box-a' 'BOX-A') $true 'case does not matter'
 Assert-Equal (Test-SshLanSameName 'box-a' 'BOX-A.local') $true 'mdns suffix ignored'
 Assert-Equal (Test-SshLanSameName 'office-pc' 'OFFICE-PC') $true 'dash names match'

@@ -252,7 +252,7 @@ function Complete-SshLanJoin {
     $cfgPath = Join-Path $env:USERPROFILE '.ssh\config'
     if (Test-Path -LiteralPath $cfgPath) {
         $m = Find-SshLanHostBlock ([IO.File]::ReadAllText($cfgPath)) $alias
-        $was = if ($m) { [regex]::Match($m.Value, '(?m)^\s*HostName\s+(\S+)').Groups[1].Value }
+        $was = if ($m) { [regex]::Match($m.Value, '(?im)^\s*HostName\s+(\S+)').Groups[1].Value }
         # the same machine at a new address (its pinned host key says so) may join again under its own name
         $pin = if ($m) { (ConvertFrom-SshLanHostMeta $m.Value).HostKey }
         if ($was -and $was -ne $ip -and -not ($pin -and (Get-SshLanRemoteHostKey $ip 22) -eq $pin)) { throw "ชื่อ $alias ใช้กับ $was อยู่แล้ว ไม่เปลี่ยนให้เครื่อง $ip — เปลี่ยนชื่อเครื่องนั้นหรือลบ Host $alias ใน ~/.ssh/config ก่อน" }
@@ -275,6 +275,7 @@ function Complete-SshLanJoin {
 
     $key = Get-SshLanOwnKey
     $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+    $TestKeyGiven = [bool]$TestKey
     if (-not $TestKey) {
         $TestKey = {
             param($Target)
@@ -308,6 +309,8 @@ function Complete-SshLanJoin {
     }
 
     $target = "$($h.user)@$ip"
+    # the person has just agreed to this very machine: another one that had this address before is forgotten
+    if (-not $TestKeyGiven) { [void](Confirm-SshLanHostKey $ip $target -Sure) }
     if (-not (& $TestKey $target)) {
         Write-Host " [!] กุญแจของเครื่องนี้ยังเข้า $target ไม่ได้ จึงยังไม่ปิดรหัสผ่านบนเครื่องนั้น — กด 'ตรวจว่าทำไมเข้าไม่ได้'"
         return [pscustomobject]@{ Alias = $alias; Ip = $ip; Hardened = $false }

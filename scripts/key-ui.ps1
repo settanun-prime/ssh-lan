@@ -197,11 +197,12 @@ function Start-KeyExchange {
             if ($hostKey) { Add-Log "     จำเครื่องนี้ด้วยกุญแจ $hostKey (ย้าย IP แล้วตามให้เอง)" }
             Add-Log "ตรวจขาออก (เครื่องนี้ → $($t.Alias)):"
             Test-SshLanReach $t.HostName $t.User $t.Alias
+            [void](Confirm-SshLanHostKey $t.HostName "$($t.User)@$($t.HostName)" -Pin $hostKey)
             $go = Test-SshLanLogin $t.Alias
             Save-SshLanLink $t.Alias @{ Ip = $t.HostName; Out = $(if ($go.Ok) { 'ok' } else { $go.Fault }); In = ''; Said = $go.Said }
             if ($go.Ok) {
                 # their side has this PC's key as well: now the way back can be tried for real, from there
-                $os = if ((Get-SshLanSshBanner $t.HostName) -match '(?i)for_windows') { 'Windows' } else { 'Linux' }
+                $os = Get-SshLanPeerOs $t.HostName
                 $Out.State = $(if (Enable-SshLanBack $t.Alias $t.HostName $os $pick.Line) { 'both' } else { 'out' })
             } else { $Out.State = 'waiting' }
             # a second way in, over Tailscale, when the other PC sent its Tailscale address

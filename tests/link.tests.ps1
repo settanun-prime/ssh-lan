@@ -80,6 +80,29 @@ try {
     [void](Back -Set); $t = [IO.File]::ReadAllText($cfg)
     Assert-True ($t -match '(?s)^Host me\n  HostName 127\.0\.0\.1\n  User amy\n  IdentityFile ~/\.ssh/id_ed25519_lan\n  ForwardAgent yes\n\nHost z\n  User q') "a new address goes into the block it made, the person's own lines stay: $t"
 
+    # two PCs with one name: the second does not take the first one's place, and never answers for it
+    $h1 = 'hostkey=SHA256:' + ('A' * 43); $h2 = 'hostkey=SHA256:' + ('B' * 43)
+    [IO.File]::WriteAllText($cfg, "Host me`n  HostName 192.0.2.77`n  User one`n  IdentityFile ~/.ssh/id_ed25519_lan`n  # ssh-lan $h1`n")
+    function Back2([switch]$Set, $Meta) { $c = Get-SshLanBackCommand -Os 'Windows' -Set:$Set -Name 'me' -User 'amy' -Ip '192.0.2.5' -KeyName 'id_ed25519_lan' -Meta $Meta; $env:SSH_CONNECTION = '127.0.0.1 5000 127.0.0.1 22'; try { ConvertFrom-SshLanBackAnswer @(& powershell.exe -NoProfile -NonInteractive -EncodedCommand ($c -split ' ')[-1]) } finally { $env:SSH_CONNECTION = $null } }
+    Assert-Equal (Back2 -Meta "# ssh-lan $h2").Fault 'none' 'the other PC of that name has no name there yet'
+    Assert-Equal (Back2 -Set -Meta "# ssh-lan $h2").Name 'me-lan' 'it gets one of its own'
+    Assert-True ([IO.File]::ReadAllText($cfg) -match '(?s)^Host me\n  HostName 192\.0\.2\.77\n  User one') 'the first keeps its name'
+    [IO.File]::WriteAllText($cfg, "Host me`n  HostName 192.0.2.77`n  User one`n  IdentityFile ~/.ssh/id_ed25519_lan`n")
+    Assert-Equal (Back2 -Meta "# ssh-lan $h1").Fault 'moved' 'it still points at an old address: not taken for an answer'
+    [IO.File]::WriteAllText($cfg, "ServerAliveInterval 5`n`nHost *`n  User root`n")
+    [void](Back2 -Set -Meta "# ssh-lan $h1")
+    Assert-True ([IO.File]::ReadAllText($cfg) -match '(?s)^ServerAliveInterval 5\s+Host me\r?\n.*Host \*\n  User root') 'in front of the lines about every machine, or their user would win'
+
+    # --- the same here ---
+    Assert-True ((Add-SshLanHostBlock "Host a`n  User x`n`nMatch all`n  User y`n" 'Host new') -match '(?s)^Host a\n  User x\n\nHost new\s+Match all') 'before Match'
+    Assert-True ((Add-SshLanHostBlock "Host a`n  User x`n" 'Host new') -match '(?s)^Host a\n  User x\s+Host new\s*$') 'otherwise at the end'
+    [IO.File]::WriteAllText($cfg, "Host nas vm`n  Hostname 192.0.2.9`n  IdentityFile ~/.ssh/id_rsa`n")
+    Assert-Equal (Get-SshLanFreeAlias 'nas' '192.0.2.30' '') 'nas-30' "a name written with 'Hostname' is taken too"
+    Assert-True ((Get-SshLanFreeAlias 'vm' '192.0.2.30' '') -ne 'vm') 'so is the second name on a Host line'
+    [IO.File]::WriteAllText($cfg, "Host own`n  HostName 192.0.2.20`n  IdentityFile ~/.ssh/id_rsa`n`nHost app`n  HostName 192.0.2.20`n  IdentityFile ~/.ssh/id_ed25519_lan`n")
+    Assert-Equal (Get-SshLanPairedHosts)['192.0.2.20'].Alias 'app' 'of two names for one machine, the one this app made'
+    [IO.File]::WriteAllText($cfg, "Host me`n  HostName 127.0.0.1`n  IdentityFile ~/.ssh/id_ed25519_lan`n")
+
     # --- which names are this app's own ---
     Assert-True (Get-SshLanPairedHosts)['127.0.0.1'].Ours 'made by this app: its own key'
     [IO.File]::WriteAllText($cfg, "Host git`n  HostName 192.0.2.50`n  User git`n  IdentityFile ~/.ssh/id_rsa`n")
@@ -104,6 +127,11 @@ try {
     Assert-Equal ((Get-SshLanAllowAfterMove @('192.0.2.0/255.255.255.0', '100.64.0.5') '100.64.0.5' '100.64.0.9') -join ',') '192.0.2.0/255.255.255.0,100.64.0.9/32' 'the old one goes, the new one comes'
     Assert-True ($null -eq (Get-SshLanAllowAfterMove @('192.0.2.0/24') '192.0.2.5' '192.0.2.9')) 'covered by the range: nothing to do'
     Assert-True ($null -eq (Get-SshLanAllowAfterMove @('192.0.2.0/24') '100.64.0.5' '100.64.0.9')) 'it was never let in on its own: not let in now either'
+
+    $o = Get-SshLanAllowOnReopen @('192.0.2.0/255.255.255.0', '192.0.2.7', '100.64.0.5', '100.64.0.0/255.192.0.0', '10.9.8.0/255.255.255.0') '192.0.2.0/24'
+    Assert-Equal ($o.Kept -join ',') '100.64.0.5/32,100.64.0.0/255.192.0.0' 'opened again for the LAN: a paired machine and Tailscale stay'
+    Assert-Equal ($o.Left -join ',') '10.9.8.0/255.255.255.0' 'another range goes, and is said'
+    Assert-Equal @((Get-SshLanAllowOnReopen @('192.0.2.7', '100.64.0.5') '192.0.2.20/32').Kept).Count 0 'one machine chosen: only that one'
 
     # --- the key file: a line that was switched off does not count as there ---
     $kf = Join-Path $box 'keys'; [IO.File]::WriteAllText($kf, "# ssh-ed25519 AAAA one`n")

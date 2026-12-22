@@ -43,6 +43,7 @@ function Get-SshLanLinkWhy([string]$Way, [string]$Fault) {
             timeout = @('ไฟร์วอลล์ของเครื่องนี้ไม่ให้เครื่องนั้นเข้า', 'กด "ตรวจและซ่อม" เพื่อเพิ่มที่อยู่ของเครื่องนั้น')
             route   = @('เครื่องนั้นหาเส้นทางมาที่เครื่องนี้ไม่เจอ', 'ตรวจว่าทั้งสองเครื่องต่อเราเตอร์ตัวเดียวกัน')
             name    = @('เครื่องนั้นหาที่อยู่ของเครื่องนี้ไม่เจอ', 'กด "ตรวจและซ่อม" เพื่อตั้งชื่อเรียกที่เครื่องนั้นใหม่')
+            moved   = @('เครื่องนั้นยังจำที่อยู่เก่าของเครื่องนี้', 'กด "ตรวจและซ่อม" เพื่อแก้ที่อยู่ให้ที่เครื่องนั้น')
             none    = @('เครื่องนั้นยังไม่ได้ตั้งให้เข้าเครื่องนี้', 'ถ้าต้องการให้เข้ากลับมาได้ กด "ตรวจและซ่อม"')
             closed  = @('เครื่องนี้รับสายแล้ววางทันที (บริการ SSH ของเครื่องนี้มีปัญหา หรือพักการรับชั่วคราว)', 'รอสักครู่แล้วลองใหม่ ถ้ายังเป็นอยู่ ปิดแล้วเปิดการรับ SSH ของเครื่องนี้ใหม่')
             files   = @('ไฟล์ตั้งค่าหรือกุญแจ SSH ของเครื่องนั้นใช้ไม่ได้', 'แก้ไฟล์ใน .ssh ของเครื่องนั้น (ดูข้อความของ ssh ด้านล่าง)')
@@ -69,10 +70,61 @@ function Test-SshLanLogin([string]$Target, [string[]]$Options = @(), [int]$Secon
     return [pscustomobject]@{ Ok = (-not $fault); Fault = $fault; Said = $(if ($fault) { Get-SshLanLinkSaid $said } else { '' }) }
 }
 
+# a yes/no question from the middle of the work: the window asks it on top of itself, the command line at the prompt
+function Confirm-SshLanQuestion([string]$Text) {
+    if (Get-Command Show-SshLanQuestion -ErrorAction SilentlyContinue) { return [bool](Show-SshLanQuestion $Text) }
+    Write-Host $Text
+    return ((Read-Host '  [y/N]') -match '^[yY]')
+}
+
+# is the machine that answers the one remembered for this address? A reinstalled PC, or a new one that was given an old address, is
+# refused by ssh in words that look like a wrong password. $true = go on: nothing remembered, the same one, or the person said yes
+# -Pin = the identity known from elsewhere; -Sure = the person has already agreed to this machine
+function Confirm-SshLanHostKey([string]$Ip, [string]$Target, [int]$Port = 22, [string]$Pin = '', [switch]$Sure, [scriptblock]$Ask = { param($Text) Confirm-SshLanQuestion $Text }) {
+    # nothing remembered about the address: nothing to compare, and a mere check leaves no trace
+    $at = if ($Port -ne 22) { "[$Ip]:$Port" } else { $Ip }
+    if (-not @(Invoke-SshLanNative (Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe') @('-F', $at)).Count) { return $true }
+    $try = Test-SshLanLogin $Target @('-o', 'StrictHostKeyChecking=accept-new', '-o', 'PreferredAuthentications=none', '-p', "$Port")
+    if ($try.Fault -ne 'hostkey') { return $true }
+    $now = Get-SshLanRemoteHostKey $Ip $Port
+    $old = if ($Pin) { $Pin } else { "$(@(Get-SshLanKnownHostKeys $Ip $Port)[0])" }
+    if (-not $Sure -and -not ($now -and $Pin -eq $now)) {
+        if (-not (& $Ask "เครื่องที่ตอบอยู่ที่ $Ip มีรหัสประจำเครื่องไม่ตรงกับที่จำไว้`n`nเดิม: $(if ($old) { $old } else { 'ไม่ได้จดไว้' })`nตอนนี้: $now`n`nถ้าเพิ่งลง Windows หรือ SSH ของเครื่องนั้นใหม่ หรือเปลี่ยนเครื่อง เป็นเรื่องปกติ ตอบใช่เพื่อจำรหัสใหม่`nถ้าไม่ได้ทำอะไรกับเครื่องนั้น ตอบไม่ แล้วตรวจที่เครื่องนั้นก่อน`n`nให้จำรหัสใหม่ไหม")) { return $false }
+    }
+    Remove-SshLanKnownHost $Ip $Port
+    Write-Host "  จำรหัสใหม่ของเครื่องที่ $Ip แล้ว"
+    return $true
+}
+
+function Remove-SshLanKnownHost([string]$Ip, [int]$Port = 22) {
+    [void](Invoke-SshLanNative (Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe') @('-R', $(if ($Port -ne 22) { "[$Ip]:$Port" } else { $Ip })))
+}
+
+# does the machine take a password at all? Asked without trying one. Not known counts as yes: the password window then says it
+function Test-SshLanPasswordOffered([string]$Target) {
+    $said = @(Invoke-SshLanNative (Get-SshLanSshExe) @('-n', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'PreferredAuthentications=none', $Target, 'exit') 15000 -WithError) -join ' '
+    $m = [regex]::Match($said, 'Permission denied \(([^)]*)\)')
+    return (-not $m.Success -or $m.Groups[1].Value -match 'password|keyboard-interactive')
+}
+
+# Windows or not, from the server's own greeting; what the scan knew when it says nothing in time. '' = not known
+function Get-SshLanPeerOs([string]$Ip, [string]$Known = '') {
+    $b = Get-SshLanSshBanner $Ip
+    if (-not $b) { $b = @(Invoke-SshLanNative (Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keyscan.exe') @('-T', '4', $Ip) 12000 -WithError) -join ' ' }
+    if ($b -match '(?i)for_windows') { return 'Windows' }
+    if ($b -match 'SSH-') { return 'Linux' }
+    return $Known
+}
+
 # --- the way back: what runs on the other machine ---
 
 # the name this PC gets on another machine
-function Get-SshLanOwnAlias { (("$env:COMPUTERNAME".ToLower() -replace '[^a-z0-9-]', '-').Trim('-')) }
+function Get-SshLanOwnAlias {
+    $n = ("$env:COMPUTERNAME".ToLower() -replace '[^a-z0-9-]', '-').Trim('-')
+    # a name in Thai letters has none left: the end of the address stands in for it
+    if (-not $n) { $n = 'pc-' + "$(Get-SshLanPrimaryLanIp)".Split('.')[-1]; $n = $n.TrimEnd('-') }
+    return $n
+}
 
 # the identity this PC's SSH server shows, as the line that goes in a known_hosts file ('' when there is none yet)
 function Get-SshLanOwnHostKeyLine {
@@ -111,12 +163,13 @@ function Get-SshLanBackCommand {
 function ConvertFrom-SshLanBackAnswer([string[]]$Lines) {
     $all = @($Lines | ForEach-Object { "$_" })
     for ($i = 0; $i -lt $all.Count; $i++) {
-        if ($all[$i] -notmatch '^SSHLAN name=(\S*) ip=(\S*) rc=(-?\d+)') { continue }
-        $name = $Matches[1]; $ip = $Matches[2]; $rc = [int]$Matches[3]
-        if ($rc -eq -2) { return [pscustomobject]@{ Ok = $false; Fault = 'none'; Name = ''; Ip = $ip; Said = '' } }
+        if ($all[$i] -notmatch '^SSHLAN name=(\S*) ip=(\S*) rc=(-?\d+)(?: from=([0-9.]*))?') { continue }
+        $name = $Matches[1]; $ip = $Matches[2]; $rc = [int]$Matches[3]; $from = "$($Matches[4])"
+        if ($rc -eq -2) { return [pscustomobject]@{ Ok = $false; Fault = 'none'; Name = ''; Ip = $ip; From = $from; Said = '' } }
+        if ($rc -eq -3) { return [pscustomobject]@{ Ok = $false; Fault = 'moved'; Name = $name; Ip = $ip; From = $from; Said = '' } }
         $rest = @($all | Select-Object -Skip ($i + 1))
         $fault = Get-SshLanLinkFault $rc ($rest -join "`n")
-        return [pscustomobject]@{ Ok = (-not $fault); Fault = $fault; Name = $name; Ip = $ip; Said = $(if ($fault) { Get-SshLanLinkSaid $rest } else { '' }) }
+        return [pscustomobject]@{ Ok = (-not $fault); Fault = $fault; Name = $name; Ip = $ip; From = $from; Said = $(if ($fault) { Get-SshLanLinkSaid $rest } else { '' }) }
     }
     # it is a machine that runs neither PowerShell nor a normal shell (a router, a camera): nothing can be said about the way back
     return $null
@@ -125,10 +178,14 @@ function ConvertFrom-SshLanBackAnswer([string[]]$Lines) {
 # over a way out that works (a name in ssh config): the other machine logs in here. $null = it cannot be asked
 function Test-SshLanBack([string]$Alias, [string]$Os, [switch]$Set) {
     $extra = @{}
-    if ($Set) {
+    # who this PC is goes along every time: the name over there may belong to another PC that is called the same
+    $line = Get-SshLanOwnHostKeyLine
+    $id = if ($line) { Get-SshLanKeyFingerprint "x $line" }
+    if (-not $Set) { $extra.Meta = Format-SshLanHostMeta '' $id '' }
+    else {
         $mac = ''; try { $me = Get-SshLanPrimaryLanIp; $ix = (Get-NetIPAddress -AddressFamily IPv4 -IPAddress $me -ErrorAction Stop).InterfaceIndex; $mac = [string](Get-NetAdapter -InterfaceIndex $ix -ErrorAction Stop).MacAddress } catch { }
-        $extra.HostKeyLine = Get-SshLanOwnHostKeyLine
-        $extra.Meta = Format-SshLanHostMeta $mac $(if ($extra.HostKeyLine) { Get-SshLanKeyFingerprint "x $($extra.HostKeyLine)" }) (Get-SshLanOwnAlias)
+        $extra.HostKeyLine = $line
+        $extra.Meta = Format-SshLanHostMeta $mac $id (Get-SshLanOwnAlias)
     }
     $cmd = Get-SshLanBackCommand -Os $Os -Set:$Set @extra
     return ConvertFrom-SshLanBackAnswer @(Invoke-SshLanNative (Get-SshLanSshExe) @('-n', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', $Alias, $cmd) 40000 -WithError)
@@ -227,7 +284,8 @@ function Enable-SshLanBack([string]$Alias, [string]$Ip, [string]$Os, [string]$Pu
     if (-not $in -and -not (Get-Service sshd -ErrorAction SilentlyContinue)) { Save-SshLanLink $Alias @{ Ip = $Ip; Out = 'ok'; In = 'none' }; return $false }
     Write-Host 'กำลังให้เครื่องนั้นลองเข้าเครื่องนี้จริง...'
     $b = Test-SshLanBack $Alias $Os -Set
-    # behind a router of its own (a virtual machine) it comes in from another address than the one it is reached at
+    # a PC on cable and Wi-Fi at once is reached at one address and comes in from the other: that one is let in as well, nothing wider
+    if ($b -and $b.Fault -eq 'timeout' -and $b.From -and $b.From -ne $Ip -and (Add-SshLanFirewallPeer $b.From)) { $b = Test-SshLanBack $Alias $Os -Set }
     return (Write-SshLanBackResult $Alias $Ip $b)
 }
 
@@ -310,7 +368,9 @@ function Test-SshLanLink($Pair, [string]$Ip, [string]$Os, $Was = $null, [switch]
     try {
         $out = Test-SshLanLogin $Pair.Alias
         $link = @{ Ip = $Ip; Out = $(if ($out.Ok) { 'ok' } else { $out.Fault }); In = ''; Name = ''; Said = $out.Said }
-        if ($out.Ok -and $Pair.Ours -and -not $OutOnly) {
+        # kept now: whatever happens to the way back, this much is known
+        Save-SshLanLink $Pair.Alias $link
+        if ($out.Ok -and $Pair.Ours -and $Os -and -not $OutOnly) {
             $b = Test-SshLanBack $Pair.Alias $Os
             # it came in before and does not now: most often one of the two has a new address from the router. Both ends are told, once
             if ($b -and -not $b.Ok -and $Was -and $Was.In -eq 'ok') {
@@ -322,6 +382,20 @@ function Test-SshLanLink($Pair, [string]$Ip, [string]$Os, $Was = $null, [switch]
         Save-SshLanLink $Pair.Alias $link
         return $link
     } finally { Set-SshLanProbing '' }
+}
+
+# one more address of a machine that was let in; $true when the rule changed
+function Add-SshLanFirewallPeer([string]$Ip) {
+    if (-not (Test-SshLanAdmin) -or -not ((Test-SshLanPrivateIp $Ip) -or (Test-SshLanTailscaleAddress $Ip))) { return $false }
+    try {
+        $rule = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
+        if (-not $rule) { return $false }
+        $new = Get-SshLanAllowAfterAdd @(($rule | Get-NetFirewallAddressFilter).RemoteAddress | ForEach-Object { "$_" }) $Ip
+        if (-not $new) { return $false }
+        Set-NetFirewallRule -Name sshd-lan -RemoteAddress $new
+        Write-Host "  ไฟร์วอลล์: เครื่องนั้นเข้ามาจากอีกที่อยู่หนึ่ง เพิ่ม $Ip ให้เข้าได้แล้ว"
+        return $true
+    } catch { return $false }
 }
 
 # a machine proven to be the same one has moved: the firewall lets in its new address instead of the old one, nothing wider
@@ -353,7 +427,8 @@ function Update-SshLanLinks([object[]]$Devices, [scriptblock]$Each = $null) {
         # ranges the person marked "leave alone" are left alone here too
         if (-not @(Select-SshLanMayKnock @([string]$d.Ip)).Count) { continue }
         $was = Get-SshLanLinkState $known[$p.Alias]
-        $now = Get-SshLanLinkState (Test-SshLanLink $p ([string]$d.Ip) ([string]$d.Os) $known[$p.Alias])
+        # one machine that cannot be tried must not keep the others from being tried
+        try { $now = Get-SshLanLinkState (Test-SshLanLink $p ([string]$d.Ip) $(if ($d.Os) { [string]$d.Os } else { Get-SshLanPeerOs ([string]$d.Ip) }) $known[$p.Alias]) } catch { continue }
         if ($Each -and ($was.State -ne $now.State -or $was.Why -ne $now.Why)) { & $Each $p.Alias }
     }
 }
@@ -364,7 +439,12 @@ function Repair-SshLanLink {
     param([string]$Alias, [string]$Ip, [string]$User, [string]$Os, [string]$Mac = '', [string]$HostKey = '', [string]$Name = '', [scriptblock]$Ask = { param($Text) $false })
     $global:SshLanNeedAdmin = $false
     $pair = if ($Alias) { @((Get-SshLanPairedHosts).Values | Where-Object { $_.Alias -eq $Alias })[0] }
-    if (-not $pair) { Test-SshLanReach $Ip $User ''; return }
+    if (-not $pair) {
+        # nothing paired: still say it when the address belonged to another machine, or a pairing would be refused for no visible reason
+        [void](Confirm-SshLanHostKey $Ip "$User@$Ip" -Ask $Ask)
+        Test-SshLanReach $Ip $User ''
+        return
+    }
     Set-SshLanProbing $Ip
     try {
         Write-Host "1. ขาไป (เครื่องนี้ → $Alias)"
@@ -372,18 +452,21 @@ function Repair-SshLanLink {
         if ($pair.HostName -ne $Ip -and $HostKey -and (Get-SshLanRemoteHostKey $Ip $pair.Port) -eq $HostKey) {
             if (Set-SshLanHostAddress $Alias $Ip $Mac $HostKey $Name) { Write-Host "     $Alias ย้ายจาก $($pair.HostName) มาที่ $Ip แก้ชื่อเรียกให้แล้ว" }
         }
+        $live = if ($HostKey -or $pair.HostKey) { Get-SshLanRemoteHostKey $Ip $pair.Port }
+        $pin = if ($pair.HostKey) { $pair.HostKey } else { $HostKey }
         $out = Test-SshLanLogin $Alias
-        if ($out.Fault -eq 'hostkey') {
-            $now = Get-SshLanRemoteHostKey $Ip $pair.Port
-            $w = Get-SshLanLinkWhy 'out' 'hostkey'
-            Write-Host " [!] $($w.Why)"
-            if ($now -and (& $Ask "เครื่องที่ตอบอยู่ที่ $Ip มีรหัสประจำเครื่องไม่ตรงกับที่จำไว้`n`nเดิม: $(if ($pair.HostKey) { $pair.HostKey } else { 'ไม่ได้จดไว้' })`nตอนนี้: $now`n`nถ้าเพิ่งลง Windows หรือ SSH ของเครื่องนั้นใหม่ เป็นเรื่องปกติ ตอบใช่เพื่อจำรหัสใหม่`nถ้าไม่ได้ทำอะไรกับเครื่องนั้น ตอบไม่ แล้วตรวจที่เครื่องนั้นก่อน`n`nเป็นเครื่องเดิมใช่ไหม")) {
-                $keygen = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe'
-                foreach ($h in @($pair.HostName, $Ip) | Select-Object -Unique) { [void](Invoke-SshLanNative $keygen @('-R', $(if ($pair.Port -ne 22) { "[$h]:$($pair.Port)" } else { $h }))) }
-                [void](Set-SshLanHostAddress $Alias $Ip $Mac $now $Name)
-                Write-Host '     จำรหัสใหม่ของเครื่องนั้นแล้ว'
-                $out = Test-SshLanLogin $Alias
+        if ($out.Fault -eq 'hostkey' -or ($live -and $pin -and $live -ne $pin)) {
+            Write-Host " [!] $((Get-SshLanLinkWhy 'out' 'hostkey').Why)"
+            if ($live -and $live -eq $pin) { foreach ($h in @($pair.HostName, $Ip) | Select-Object -Unique) { Remove-SshLanKnownHost $h $pair.Port }; $yes = $true; Write-Host '     รหัสประจำเครื่องตรงกับตอนจับคู่ ที่ไม่ตรงคือของเครื่องเก่าที่เคยใช้ที่อยู่นี้ ลบให้แล้ว' }
+            else {
+                $yes = [bool](& $Ask "เครื่องที่ตอบอยู่ที่ $Ip มีรหัสประจำเครื่องไม่ตรงกับที่จำไว้`n`nเดิม: $(if ($pin) { $pin } else { 'ไม่ได้จดไว้' })`nตอนนี้: $live`n`nถ้าเพิ่งลง Windows หรือ SSH ของเครื่องนั้นใหม่ เป็นเรื่องปกติ ตอบใช่เพื่อจำรหัสใหม่`nถ้าไม่ได้ทำอะไรกับเครื่องนั้น ตอบไม่ แล้วตรวจที่เครื่องนั้นก่อน`n`nเป็นเครื่องเดิมใช่ไหม")
+                if ($yes) {
+                    foreach ($h in @($pair.HostName, $Ip) | Select-Object -Unique) { Remove-SshLanKnownHost $h $pair.Port }
+                    [void](Set-SshLanHostAddress $Alias $Ip $Mac $live $Name)
+                    Write-Host '     จำรหัสใหม่ของเครื่องนั้นแล้ว'
+                } else { $out = [pscustomobject]@{ Ok = $false; Fault = 'hostkey'; Said = $out.Said } }
             }
+            if ($yes) { $out = Test-SshLanLogin $Alias }
         }
         if (-not $out.Ok) {
             $w = Get-SshLanLinkWhy 'out' $out.Fault
@@ -397,11 +480,14 @@ function Repair-SshLanLink {
         }
         Write-Host " [✓] เข้าได้จริงด้วยกุญแจ: ssh $Alias"
         Write-Host "2. ขากลับ ($Alias → เครื่องนี้)"
+        if (-not $Os) { $Os = Get-SshLanPeerOs $Ip }
         $b = Test-SshLanBack $Alias $Os
         if ($b -and $b.Ok) { [void](Write-SshLanBackResult $Alias $Ip $b); return }
         if (-not $b) { [void](Write-SshLanBackResult $Alias $Ip $b); return }
         $w = Get-SshLanLinkWhy 'in' $b.Fault
         Write-Host " [!] $($w.Why)"
+        # it was let in before and only has an old address or an old identity of this PC: put right over there, nothing changes here
+        if ($b.Fault -in 'moved', 'hostkey', 'name') { $b = Test-SshLanBack $Alias $Os -Set; if ($b -and $b.Ok) { [void](Write-SshLanBackResult $Alias $Ip $b); return } }
         $here = Get-SshLanInboundFacts $Ip
         if ($here.Service -ne 'Running') { Save-SshLanLink $Alias @{ Ip = $Ip; Out = 'ok'; In = $b.Fault; Name = $b.Name }; foreach ($x in @(Get-SshLanInboundWhy $here)) { Write-Host "     $x" }; return }
         # keys of an administrator's account and the firewall can only be changed with administrator rights
@@ -435,8 +521,11 @@ function Test-SshLanEverything {
             $from = "$(Get-SshLanRuleFrom sshd-lan)"
             if ($in.RuleOn) { Write-Host " [✓] เปิดรับ SSH อยู่ ไฟร์วอลล์ให้เข้าจาก: $from" }
             # this PC's own key through its own front door: the service and its settings work (the firewall is not on that way)
+            # (only where that key was let in: a PC that joined by a link lets in the inviting PC, not itself, and that is no fault)
             $me = Get-SshLanPrimaryLanIp; $key = Get-SshLanOwnKey
-            if ($me) {
+            $blob = (Get-SshLanOwnKeyLine).Split(' ')[1]; $file = (Get-SshLanAdminKeyFile).Path; $mine = $false
+            try { $mine = [bool]@([IO.File]::ReadAllLines($file) | Where-Object { $_ -notmatch '^\s*#' -and $_.Contains($blob) }).Count } catch { }
+            if ($me -and $mine) {
                 $own = Test-SshLanLogin "$(Get-SshLanLoginName)@$me" @('-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'LogLevel=ERROR', '-o', 'IdentitiesOnly=yes', '-i', $key)
                 if ($own.Ok) { Write-Host " [✓] ตัวรับ SSH ของเครื่องนี้ล็อกอินด้วยกุญแจได้จริง (ลองจากเครื่องนี้เอง)" }
                 else { Write-Host " [!] ตัวรับ SSH ของเครื่องนี้ไม่ให้ล็อกอินด้วยกุญแจ — กด 'เปิดรับ SSH' อีกครั้ง $($own.Said)"; $bad++ }
@@ -451,13 +540,13 @@ function Test-SshLanEverything {
         Write-Host "$($p.Alias) ($($p.HostName)):"
         if (-not @(Select-SshLanMayKnock @($p.HostName)).Count) { Write-Host '  อยู่ในช่วงที่ตั้งไว้ว่าห้ามแตะ จึงไม่ได้ลอง'; continue }
         # asked of the machine itself: the scan may not have run yet
-        $os = if ((Get-SshLanSshBanner $p.HostName) -match '(?i)for_windows') { 'Windows' } else { 'Linux' }
-        $l = Test-SshLanLink $p $p.HostName $os $known[$p.Alias]
+        try { $l = Test-SshLanLink $p $p.HostName (Get-SshLanPeerOs $p.HostName) $known[$p.Alias] } catch { Write-Host " [!] ทดสอบไม่สำเร็จ: $($_.Exception.Message)"; $bad++; continue }
         $s = Get-SshLanLinkState $l
         if ($l.Out -eq 'ok') { Write-Host " [✓] ขาไป: ลองเข้าจริงแล้ว ใช้ได้ (ssh $($p.Alias))"; $good++ }
         switch ($l.In) {
             'ok' { Write-Host " [✓] ขากลับ: ลองเข้าจริงแล้ว ใช้ได้ (ที่เครื่องนั้นพิมพ์ ssh $($l.Name))" }
             'none' { Write-Host '  ขากลับ: ยังไม่ได้ตั้งให้เครื่องนั้นเข้ามา' }
+            '' { if ($l.Out -eq 'ok') { Write-Host '  ขากลับ: เครื่องนั้นตอบแบบที่ทดสอบขากลับให้ไม่ได้' } }
         }
         if ($s.State -in 'fail', 'half') {
             $bad++

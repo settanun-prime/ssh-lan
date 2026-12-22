@@ -11,7 +11,8 @@ export LANG="${LANG:-en_US.UTF-8}"
 export LC_ALL="${LC_ALL:-en_US.UTF-8}"
 
 ACTION="${ACTION:-}"
-LOGIN_USER="${LOGIN_USER:-${USER:-root}}"
+# started with sudo, the person is SUDO_USER: opening SSH for root instead would lock their own account out
+LOGIN_USER="${LOGIN_USER:-${SUDO_USER:-${USER:-root}}}"
 SUBNET="${SUBNET:-}"
 MY_PUB_KEY_PATH="${MY_PUB_KEY_PATH:-}"
 MY_PUB_KEY="${MY_PUB_KEY:-}"
@@ -144,7 +145,8 @@ resolve_host() {
 is_server() {
   if [[ "${SSH_LAN_SERVER:-}" == '1' ]]; then return 0; fi
   if [[ "$OS_KIND" == 'Darwin' ]]; then nc -z -w1 127.0.0.1 22 >/dev/null 2>&1; return; fi
-  systemctl is-active sshd >/dev/null 2>&1 || systemctl is-active ssh >/dev/null 2>&1 || return 1
+  # (Ubuntu waits in ssh.socket and starts the service with the first visitor)
+  local u on=0; for u in sshd ssh ssh.socket; do systemctl is-active "$u" >/dev/null 2>&1 && on=1; done; [[ $on == 1 ]] || return 1
   ss -ltn 2>/dev/null | grep -q ':22 ' && return 0
   return 1
 }
@@ -482,7 +484,7 @@ cmd_harden() {
   if [[ "$OS_KIND" == 'Darwin' ]]; then _yellow '  macOS: เปิดที่ การตั้งค่าระบบ > ทั่วไป > การแชร์ > การเข้าสู่ระบบจากระยะไกล แล้วใช้เมนูจับคู่'; return 1; fi
   assert_root
   need_cmd ssh-keygen
-  systemctl is-active ssh >/dev/null 2>&1 || systemctl is-active sshd >/dev/null 2>&1 || {
+  systemctl is-active ssh >/dev/null 2>&1 || systemctl is-active sshd >/dev/null 2>&1 || systemctl is-active ssh.socket >/dev/null 2>&1 || {
     _yellow '  ติดตั้ง openssh-server ก่อน (เช่น apt install openssh-server)'
     return 1
   }
@@ -498,6 +500,12 @@ cmd_harden() {
   # added, never replaced: running this again must not lock out the machines that were given a key before
   add_key_line "$kf" "$pub" || true
   chown "${LOGIN_USER}:" "$(dirname "$kf")" "$kf" 2>/dev/null || true
+  # passwords go off below: with no key of another machine nobody could come in any more
+  if [[ -t 0 ]] && [[ "$(grep -cE '^(ssh-|ecdsa-|sk-)' "$kf" 2>/dev/null)" -le 1 ]] && [[ -f "${HOME}/.ssh/${SSH_IDENTITY}.pub" ]] && grep -qF "$(awk '{print $2; exit}' "${HOME}/.ssh/${SSH_IDENTITY}.pub")" "$kf"; then
+    _yellow "  ยังไม่มีกุญแจของเครื่องอื่นสำหรับ $LOGIN_USER และขั้นนี้จะปิดการเข้าด้วยรหัสผ่าน เครื่องอื่นจะเข้าไม่ได้จนกว่าจะเพิ่มกุญแจ (เมนู [2])"
+    local r; read -r -p '  ทำต่อไหม [y/N] ' r
+    [[ "$r" =~ ^[yY] ]] || { _yellow '  ยกเลิก ไม่ได้เปลี่ยนการตั้งค่า SSH'; return 1; }
+  fi
   apply_firewall_subnet "$sn" || return 1
   if [[ -f /etc/ssh/sshd_config ]]; then
     cp -a /etc/ssh/sshd_config "/etc/ssh/sshd_config.bak-$(date +%Y%m%d-%H%M%S)"
@@ -856,8 +864,15 @@ add_host_entry() {
     /^Match[ \t]/ { inb = 0 }
     /^Host[ \t]/ { inb = ($2 == a); if (inb) { print; ours(); done = 1; next } }
     inb && tolower($1) ~ /^(hostname|user|port|identityfile|identitiesonly|stricthostkeychecking)$/ { next }
-    { print; any = 1 }
-    END { if (!done) { if (any) print ""; print "Host " a; ours() } }' "$cfg" >"$tmp"
+    { print }
+    END { if (!done) exit 3 }' "$cfg" >"$tmp" || {
+    # a new name goes in front of the first line about every machine (Host *, Match): ssh takes the first value it reads
+    awk -v a="$alias" -v host="$host" -v user="$user" -v key="$(basename "$key")" '
+      function ours() { print "Host " a; print "  HostName " host; print "  User " user; print "  IdentityFile ~/.ssh/" key; print "  IdentitiesOnly yes"; print "  StrictHostKeyChecking accept-new" }
+      !d && (tolower($1) == "match" || (tolower($1) == "host" && $0 ~ /[*?]/)) { ours(); print ""; d = 1 }
+      { print; any = 1 }
+      END { if (!d) { if (any) print ""; ours() } }' "$cfg" >"$tmp"
+  }
   cat "$tmp" >"$cfg"
   rm -f "$tmp"; chmod 600 "$cfg"
 }
@@ -906,8 +921,15 @@ cmd_pair() {
     remote="umask 077; mkdir -p ~/.ssh; chmod 700 ~/.ssh; touch ~/.ssh/authorized_keys; tail -c1 ~/.ssh/authorized_keys | grep -q . && echo >> ~/.ssh/authorized_keys; { grep -qxF '$pub' ~/.ssh/authorized_keys || echo '$pub' >> ~/.ssh/authorized_keys; } && chmod 600 ~/.ssh/authorized_keys"
   fi
 
-  echo '  ใส่รหัสผ่านของเครื่องปลายทางเมื่อถูกถาม (สคริปต์นี้ไม่เห็นรหัสผ่าน)'
-  if ! ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "$user@$target" "$remote"; then
+  # this machine's key may be there already: then no password is needed, and none may be taken any more
+  local first; first=$(ssh -n -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -i "$key" "$user@$target" exit 2>&1) && first=in
+  if [[ "$first" == *'Host key verification failed'* ]]; then
+    _red "  $target ไม่ใช่เครื่องเดิมที่จำไว้ (ลงเครื่องใหม่ หรือที่อยู่นี้เป็นเครื่องอื่นแล้ว) ถ้าแน่ใจว่าถูกเครื่อง: ssh-keygen -R $target แล้วจับคู่อีกครั้ง"
+    return 1
+  fi
+  if [[ "$first" == in ]]; then echo '  เครื่องนั้นรับกุญแจของเครื่องนี้อยู่แล้ว ไม่ต้องใส่รหัสผ่าน'
+  else echo '  ใส่รหัสผ่านของเครื่องปลายทางเมื่อถูกถาม (สคริปต์นี้ไม่เห็นรหัสผ่าน)'; fi
+  if [[ "$first" != in ]] && ! ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "$user@$target" "$remote"; then
     _red '  ใส่กุญแจที่เครื่องปลายทางไม่สำเร็จ — ตรวจชื่อผู้ใช้/รหัสผ่าน และดูว่าเครื่องนั้นยังเปิดให้ล็อกอินด้วยรหัสผ่านอยู่'
     return 1
   fi
@@ -923,13 +945,19 @@ cmd_pair() {
   [[ -n "$alias" ]] || alias="$target"
   # two machines can carry the same name: the name of one that is paired already is never pointed at another
   if [[ -z "$PAIR_ALIAS" ]]; then
-    local was; was=$(alias_host "$alias")
+    local was; was=$(alias_host "$alias") || true
     if [[ -n "$was" && "$was" != "$target" ]]; then
       if [[ "$(ssh-keygen -F "$was" 2>/dev/null | awk '/^[^#]/ {print $3; exit}')" != "$(ssh-keygen -F "$target" 2>/dev/null | awk '/^[^#]/ {print $3; exit}')" ]]; then alias="$alias-${target##*.}"; fi
     fi
   fi
   add_host_entry "$alias" "$target" "$user" "$key"
-  _green "  [✓] จับคู่สำเร็จ: เครื่องนี้เข้า $target ได้แล้ว ลอง  ssh $alias"
+  # once more by that name, the way a person will type it: a line of their own in ssh config can still stand in the way
+  local said
+  if ! said=$(ssh -n -o BatchMode=yes -o ConnectTimeout=8 "$alias" exit 2>&1); then
+    _red "  กุญแจเข้า $target ได้แล้ว แต่ ssh $alias ยังเข้าไม่ได้: $(tail -n 1 <<<"$said")"
+    return 1
+  fi
+  _green "  [✓] ขาไป: ลองเข้าจริงแล้ว ใช้ได้ พิมพ์  ssh $alias"
 
   [[ "$PAIR_BOTH" == '1' ]] || return 0
 
@@ -950,7 +978,7 @@ cmd_pair() {
   # and then it really comes in: that machine gets a name for this one, with the right key, and tries it. Said only when it worked
   local me back; me=$(hostname -s 2>/dev/null || hostname); me=$(printf '%s' "$me" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n-' '-' | sed 's/^-*//;s/-*$//')
   echo '  กำลังให้เครื่องนั้นลองเข้าเครื่องนี้จริง...'
-  back=$(ssh -n -o BatchMode=yes -o ConnectTimeout=8 "$alias" "$(back_command "$windows" "$me" "$leaf")" 2>&1 | tr -d '\r')
+  back=$(ssh -n -o BatchMode=yes -o ConnectTimeout=8 "$alias" "$(back_command "$windows" "$me" "$leaf")" 2>&1 | tr -d '\r') || true
   if [[ "$back" =~ SSHLAN\ name=([^ ]*)\ ip=([^ ]*)\ rc=0 ]]; then
     _green "  [✓] ขากลับ: ลองเข้าจริงแล้ว ใช้ได้ ที่เครื่องนั้นพิมพ์  ssh ${BASH_REMATCH[1]}"
   else
