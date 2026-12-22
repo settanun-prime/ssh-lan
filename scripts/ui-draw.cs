@@ -79,6 +79,33 @@ public static class SshLanDraw {
         return (int)Math.Floor(left.TotalHours) + " ชม. " + left.Minutes + " นาที";
     }
 
+    // .NET has to stop every thread for a moment to tidy up memory, and a thread that is waiting for the disk to bring in a piece of .NET or
+    // WPF it has not used yet cannot be stopped until the disk is done. After a fresh start of Windows that was a freeze of 0.3 to 1.5 s, several
+    // times over. So Windows is asked to bring in those files whole, in the background, where nothing has to wait for it. The fonts as well: each
+    // letter not seen before is a wait of its own
+    [StructLayout(LayoutKind.Sequential)] struct Piece { public IntPtr At; public UIntPtr Size; }
+    [DllImport("kernel32.dll")] static extern bool PrefetchVirtualMemory(IntPtr process, UIntPtr count, Piece[] pieces, uint flags);
+    public static void ReadAhead() {
+        var t = new System.Threading.Thread(delegate() {
+            try {
+                var some = new byte[65536]; string fonts = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
+                foreach (var font in new[] { "LeelawUI.ttf", "LeelaUIb.ttf", "segoeui.ttf", "seguisb.ttf", "segmdl2.ttf", "consola.ttf" })
+                    try { using (var f = System.IO.File.OpenRead(System.IO.Path.Combine(fonts, font))) while (f.Read(some, 0, some.Length) > 0) { } } catch { }
+                var done = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase); var clock = System.Diagnostics.Stopwatch.StartNew();
+                while (clock.ElapsedMilliseconds < 8000) {
+                    using (var me = System.Diagnostics.Process.GetCurrentProcess())
+                        foreach (System.Diagnostics.ProcessModule m in me.Modules) {
+                            string file = m.FileName; if (done.ContainsKey(file)) continue; done[file] = true;
+                            if (file.IndexOf("\\assembly\\", StringComparison.OrdinalIgnoreCase) < 0 && file.IndexOf("\\Microsoft.NET\\", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                            PrefetchVirtualMemory(me.Handle, (UIntPtr)1, new[] { new Piece { At = m.BaseAddress, Size = (UIntPtr)(uint)m.ModuleMemorySize } }, 0);
+                        }
+                    System.Threading.Thread.Sleep(200);
+                }
+            } catch { }   // not there before Windows 8: then it starts as it always did
+        });
+        t.IsBackground = true; t.Start();
+    }
+
     // What a window draws with is loaded the first time it is used: fonts, the text engine, animations. After a fresh start of Windows that
     // was a freeze of half a second to two, just as the first machines came up. So it is all used once, on a picture nobody sees and on a
     // thread of its own, while the window is still being made
@@ -107,6 +134,7 @@ public static class SshLanDraw {
                 var size = new Size(700, 400); canvas.Measure(size); canvas.Arrange(new Rect(size)); typed.Text = "192.0.2.1"; canvas.UpdateLayout();
                 // one small picture after another: while one is made nothing else of WPF can draw, and all of it in one go was a freeze of up to 0.2 s
                 foreach (UIElement one in canvas.Children) { new System.Windows.Media.Imaging.RenderTargetBitmap(90, 90, 96, 96, PixelFormats.Pbgra32).Render(one); System.Threading.Thread.Sleep(2); }
+                var spare = new TranslateTransform(); Forever(spare, TranslateTransform.XProperty, new DoubleAnimation(0, 1, TimeSpan.FromSeconds(1))); Nudge(spare); End(spare);
             } catch { }
             FontsRead = true;
             // the table of machines, once the start is over: the first one that is opened loads 0.3 to 1 s of Windows' own code for tables
@@ -117,6 +145,7 @@ public static class SshLanDraw {
                 grid.ItemsSource = rows; grid.Measure(new Size(700, 300)); grid.Arrange(new Rect(0, 0, 700, 300)); grid.UpdateLayout();
                 new System.Windows.Media.Imaging.RenderTargetBitmap(90, 90, 96, 96, PixelFormats.Pbgra32).Render(grid);
             } catch { }
+            settled = true;
             System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown();
         });
         t.SetApartmentState(System.Threading.ApartmentState.STA); t.IsBackground = true; t.Priority = System.Threading.ThreadPriority.BelowNormal; t.Start();
@@ -380,12 +409,14 @@ public static class SshLanDraw {
     static readonly long due = System.Diagnostics.Stopwatch.Frequency * 156 / 10000;
     static void Seen(object s, EventArgs e) { System.Threading.Interlocked.Exchange(ref seen, watch.ElapsedTicks); }
     // not in the first seconds of the app: Windows is still setting up what it draws with, for 0.1 to 0.4 s, and asking for a picture then
-    // makes the window wait for all of that
-    const long SettledMs = 5000;
-    static bool Late() { return watch.ElapsedMilliseconds > SettledMs && watch.ElapsedTicks - System.Threading.Interlocked.Read(ref seen) >= due; }
+    // makes the window wait for all of that. Not before the table is loaded either (ReadFonts): the first time this ran beside that, the window
+    // waited until the table was done, 0.7 to 4 s on a slow disk
+    const long SettledMs = 5000; static volatile bool settled;
+    static void Nudge(TranslateTransform light) { light.Y = light.Y == 0 ? 0.01 : 0; }   // too small to see, enough to have a picture made
+    static bool Late() { return settled && watch.ElapsedMilliseconds > SettledMs && watch.ElapsedTicks - System.Threading.Interlocked.Read(ref seen) >= due; }
     static void Ask() {
         System.Threading.Interlocked.Exchange(ref asked, 0);
-        if (Late()) foreach (var light in sliding) light.Y = light.Y == 0 ? 0.01 : 0;   // too small to see, enough to have a picture made
+        if (Late()) foreach (var light in sliding) Nudge(light);
     }
     static void KeepPace(System.Windows.Threading.Dispatcher ui) {
         LetGo(); var me = watcher = new Watcher(); Seen(null, null); CompositionTarget.Rendering += Seen; System.Threading.Interlocked.Exchange(ref asked, 0);
