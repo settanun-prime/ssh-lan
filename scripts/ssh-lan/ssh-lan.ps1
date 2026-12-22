@@ -1642,16 +1642,21 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
     $knownPath = Get-SshLanKnownDevicesPath
     $known = @(Read-SshLanKnownDevices)
     # looked up once per machine: searching the list each time costs machines x machines
-    $knownByIp = @{}; $knownByMac = @{}
+    $knownByIp = @{}; $knownByMac = @{}; $knownAt = @{}
+    $knownPaired = @($known | Where-Object { $_.PairAlias })
     foreach ($k in $known) {
+        if ($k.Ip) { $knownAt[[string]$k.Ip] = @($knownAt[[string]$k.Ip]) + $k }
         if ($k.Ip -and -not $knownByIp.ContainsKey([string]$k.Ip)) { $knownByIp[[string]$k.Ip] = $k }
         if ($k.Mac -and -not $knownByMac.ContainsKey([string]$k.Mac)) { $knownByMac[[string]$k.Mac] = $k }
     }
     # an ssh-config name may listen on a port the sweep does not try (Termux 8021): ask for it too
     $ports = @(@($script:SshLanScanPorts.Keys) + @($paired.Values | ForEach-Object { [int]$_.Port }) | Sort-Object -Unique)
     $live = [ordered]@{}
+    # building the early list takes longer the more machines there are: never more than about a sixth of the scan's time
+    $told = @{ Clock = [Diagnostics.Stopwatch]::StartNew(); Next = 0 }
     $report = {
-        if (-not $Progress) { return }
+        if (-not $Progress -or $told.Clock.ElapsedMilliseconds -lt $told.Next) { return }
+        $began = $told.Clock.ElapsedMilliseconds
         $now = New-Object System.Collections.Generic.List[object]
         foreach ($k in $known) {
             if (-not $k.Ip -or $live.Contains([string]$k.Ip) -or -not $inRange.Contains([string]$k.Ip) -or -not (Test-SshLanRecentlySeen ([string]$k.LastSeen))) { continue }
@@ -1662,6 +1667,7 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
             $now.Add((New-SshLanEarlyRow $(if ($k) { $k } else { [pscustomobject]@{ Ip = $ip } }) $paired $true))
         }
         try { & $Progress @($now | Sort-Object { ConvertTo-SshLanUInt32 $_.Ip }) } catch { }
+        $told.Next = $told.Clock.ElapsedMilliseconds + 5 * ($told.Clock.ElapsedMilliseconds - $began)
     }
     & $report
 
@@ -1812,12 +1818,12 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
         $mac = [string]$macs[$ip]
         $note = if ($own.ContainsKey($ip)) { 'เครื่องนี้' } elseif ($gateways -contains $ip) { 'เราเตอร์' } elseif (Test-SshLanRandomMac $mac) { 'MAC สุ่ม (มือถือ?)' } else { '' }
         $cp = $paired[$ip]
-        $hit = Resolve-SshLanPair $ip $p $mac $known $paired
+        $hit = Resolve-SshLanPair $ip $p $mac $knownPaired $paired
         $pair = if ($hit) { $hit.Pair }
         $movedFrom = ''
         if ($pair -and $hit.Moved) { $movedFrom = [string]$pair.HostName }
         if (-not $pair -and $plan[$ip].probePorts -ne $false) {
-            $move = Find-SshLanAliasMove $ip $mac $name $known $paired $moveProbe
+            $move = Find-SshLanAliasMove $ip $mac $name $knownPaired $paired $moveProbe
             if ($move) {
                 $pair = $move.Pair; $movedFrom = [string]$pair.HostName
                 $proof.Add("เจอชื่อ $($pair.Alias): $($move.Why)")
@@ -1852,7 +1858,7 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
             $stale = Get-SshLanAliasBlocked $ip $name $paired $moveProbe
             if ($stale) { $proof.Add($stale) }
         }
-        $other = if (-not $own.ContainsKey($ip)) { Get-SshLanIpClash $ip $mac $known }
+        $other = if (-not $own.ContainsKey($ip)) { Get-SshLanIpClash $ip $mac @($knownAt[[string]$ip] | Where-Object { $_ }) }
         $clash = if ($other) { Get-SshLanIpClashText $other } else { '' }
         if ($clash) { $proof.Add($clash) }
         $rows.Add([pscustomobject]@{
