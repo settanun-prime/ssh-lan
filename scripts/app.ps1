@@ -166,7 +166,7 @@ function Set-ChromeRole {
     $server = Test-UiServer
     (Find 'RoleLine').Text = (Find $(if ($server) { 'StrRoleServer' } else { 'StrRoleClient' })).Text
     (Find 'BtnPrimary').Content = (Find $(if ($server) { 'StrHarden' } else { 'StrClient' })).Text
-    foreach ($name in @('BtnRemove', 'IpPanel', 'SubnetBox', 'SubnetLabel')) { (Find $name).Visibility = $(if ($server) { 'Visible' } else { 'Collapsed' }) }
+    foreach ($name in @('BtnRemove', 'IpPanel')) { (Find $name).Visibility = $(if ($server) { 'Visible' } else { 'Collapsed' }) }
 }
 
 function Update-Chrome([scriptblock]$Then = $null) {
@@ -384,99 +384,22 @@ $window.Add_StateChanged({
 (Find 'BtnUpdate').Add_Click({ Restart-SshLanApp })
 (Find 'BtnStop').Add_Click({ (Find 'BtnStop').IsEnabled = $false; Add-Log 'กำลังหยุดงานที่ทำอยู่...'; Stop-UiWork $script:BusyJob })
 (Find 'BtnPrimary').Add_Click({
-    if (Test-UiServer) {
-        if (-not (Test-AdminOrOffer 'เปิดรับ SSH')) { return }
-        $raw = [string](Find 'SubnetBox').SelectedItem
-        $sn = if ($raw -match '^(\d+\.\d+\.\d+\.\d+(?:/\d+)?)') { $Matches[1] } else { $null }
-        if (-not $sn) { Show-Problem 'เลือกวง IP ที่อนุญาตก่อน'; return }
-        Invoke-Logged {
-            Add-Log "กำลังเปิดรับ SSH (อนุญาต: $sn)..."
-            Invoke-SshLanHarden -SubnetIn $sn
-        } @{ sn = $sn }
-    } else {
-        Invoke-Logged {
-            Add-Log "กำลังตั้งค่าเครื่องนี้เพื่อเชื่อมต่อไปยังเซิร์ฟเวอร์..."
-            Repair-ThisClient
-        }
-    }
-})
-
-(Find 'BtnTest').Add_Click({
+    if (-not (Test-AdminOrOffer 'เปิดรับ SSH')) { return }
+    $raw = [string](Find 'SubnetBox').SelectedItem
+    $sn = if ($raw -match '^(\d+\.\d+\.\d+\.\d+(?:/\d+)?)') { $Matches[1] } else { $null }
+    if (-not $sn) { Show-Problem 'เลือกวง IP ที่อนุญาตก่อน'; return }
+    # a PC without the SSH server gets it from Windows first: one button, not a trip through Windows' settings
+    if (-not (Test-UiServer) -and (Show-AppMessage "เครื่องนี้ยังไม่มีตัวรับ SSH (OpenSSH Server ของ Windows)`n`nให้โปรแกรมติดตั้งจาก Windows แล้วเปิดรับให้เลยไหม ต้องต่ออินเทอร์เน็ต ใช้เวลาไม่กี่นาที" 'YesNo' 'Question') -ne 'Yes') { return }
     Invoke-Logged {
-        if (Test-SshLanIsServer) {
-            Add-Log "กำลังตรวจสอบความพร้อมของเซิร์ฟเวอร์ SSH..."
-            $svc = Get-Service sshd -ErrorAction SilentlyContinue
-            if (-not $svc) {
-                Add-Log " [!] ไม่พบบริการ OpenSSH Server (sshd)"
-                return
-            }
-            if ($svc.Status -ne 'Running') {
-                Add-Log " [!] บริการ sshd มีสถานะ: $($svc.Status) (กดปุ่ม 'เปิดรับ SSH' เพื่อเริ่มบริการ)"
-                return
-            }
-            Add-Log " [✓] บริการ sshd: กำลังทำงานปกติ (Running)"
-            $bad = 0
-
-            $listen = Get-NetTCPConnection -LocalPort 22 -State Listen -ErrorAction SilentlyContinue
-            if ($listen) {
-                Add-Log " [✓] พอร์ต 22: เปิดรับการเชื่อมต่อแล้ว (Listening)"
-            } else {
-                Add-Log " [!] พอร์ต 22: ยังไม่พบการรับฟังการเชื่อมต่อ"; $bad++
-            }
-
-            $rule = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
-            if ($rule -and $rule.Enabled -eq 'True') {
-                $addrs = @(($rule | Get-NetFirewallAddressFilter).RemoteAddress | ForEach-Object {
-                        "$_" -replace '/255\.255\.255\.0$', '/24' -replace '/255\.255\.255\.255$', '/32' })
-                Add-Log " [✓] ไฟร์วอลล์ (sshd-lan): อนุญาตการเชื่อมต่อจาก $($addrs -join ', ')"
-                $single = @($addrs | Where-Object { $_ -match '/32$' -or $_ -notmatch '/' })
-                if ($single.Count -eq $addrs.Count) {
-                    Add-Log "     หมายเหตุ: อนุญาตเฉพาะเครื่อง $($addrs -join ', ') เท่านั้น เครื่องอื่นในบ้านจะต่อไม่ได้ (เลือก 'ทั้งวง LAN' แล้วกด 'เปิดรับ SSH' ถ้าต้องการให้ทุกเครื่องเข้าได้)"
-                }
-                foreach ($wide in @(Get-SshLanOpenSshRules)) { Add-Log " [!] ไฟร์วอลล์: ยังมีกฎ '$($wide.Name)' ที่ให้ทุกคนเข้าพอร์ต 22 (กด 'เปิดรับ SSH' อีกครั้งเพื่อปิดกฎนั้น)"; $bad++ }
-            } else {
-                Add-Log " [!] ไฟร์วอลล์: ยังไม่ได้เปิดรับ (กดปุ่ม 'เปิดรับ SSH' เพื่อตั้งค่าไฟร์วอลล์)"; $bad++
-            }
-
-            # prove it end to end: log in to this PC's LAN address with a key from this PC, the way another machine would
-            $lan = Get-SshLanPrimaryLanIp
-            $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
-            $keys = @(Get-ChildItem -LiteralPath (Join-Path $env:USERPROFILE '.ssh') -Filter '*.pub' -ErrorAction SilentlyContinue |
-                    ForEach-Object { $_.FullName.Substring(0, $_.FullName.Length - 4) } | Where-Object { Test-Path -LiteralPath $_ })
-            $me = Get-SshLanLoginName
-            if ($lan -and (Test-Path $ssh) -and $keys) {
-                $okKey = $null
-                foreach ($k in $keys) {
-                    [void](Invoke-SshLanNative $ssh @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'LogLevel=ERROR', '-o', 'IdentitiesOnly=yes', '-i', $k, "$me@$lan", 'exit'))
-                    if ($global:SshLanNativeExit -eq 0) { $okKey = $k; break }
-                }
-                if ($okKey) {
-                    Add-Log " [✓] ล็อกอินจริงด้วยกุญแจได้: ssh $me@$lan (กุญแจ $(Split-Path -Leaf $okKey))"
-                } else {
-                    Add-Log " [!] ล็อกอินเข้า $me@$lan ด้วยกุญแจในเครื่องนี้ไม่ได้ — กด 'เปิดรับ SSH' อีกครั้งเพื่อใส่กุญแจของเครื่องนี้"; $bad++
-                }
-            } elseif (-not $keys) {
-                Add-Log " [i] ข้ามการล็อกอินจริง: เครื่องนี้ยังไม่มีกุญแจใน .ssh"
-            }
-
-            Add-Log " ฝั่งเครื่องอื่น: ใช้ IP $lan (ไม่ใช่ IP ของการ์ด VirtualBox/VMware) และกุญแจของเครื่องนั้นต้องถูกเพิ่มที่ปุ่ม 'เชื่อมเครื่องอื่น' (แลกกุญแจ)"
-            if ($bad) { Add-Log " สรุป: ยังมี $bad จุดต้องแก้ (ดูบรรทัด [!] ด้านบน)" }
-            else { Add-Log " สรุป: เซิร์ฟเวอร์พร้อมให้เครื่องอื่นในบ้านเชื่อมต่อเข้ามาได้แล้ว" }
-        } else {
-            $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
-            if (-not (Test-Path $ssh)) { throw $noSsh }
-            $alias = (Get-SshLanSettings).hostAlias
-            Add-Log "กำลังทดสอบเชื่อมต่อไปยังเซิร์ฟเวอร์ SSH ($alias)..."
-            $out = @(Invoke-SshLanNative $ssh @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', $alias, 'hostname') 12000 -WithError)
-            if ($global:SshLanNativeExit -eq 0) {
-                Add-Log " [✓] เชื่อมต่อสำเร็จ! เซิร์ฟเวอร์ตอบกลับ: $(($out | Out-String).Trim())"
-            } else {
-                Add-Log " [!] เชื่อมต่อไม่สำเร็จ: $(($out | Out-String).Trim())"
-                Add-Log " คำแนะนำ: ตรวจสอบว่าเปิดเครื่องเซิร์ฟเวอร์และกดปุ่ม 'เปิดรับ SSH' แล้วหรือยัง"
-            }
-        }
-    } @{ noSsh = (Find 'StrNoSsh').Text }
+        Install-SshLanServer
+        Add-Log "กำลังเปิดรับ SSH (อนุญาต: $sn)..."
+        Invoke-SshLanHarden -SubnetIn $sn
+        Add-Log 'ต่อไป: ให้เครื่องอื่นเข้ามาได้ กด "เชื่อมเครื่องอื่น" (เครื่องที่ยังไม่ได้ส่งกุญแจมาจะยังเข้าไม่ได้)'
+    } @{ sn = $sn }
 })
+
+# both directions, for this PC and every machine paired with it: what it says works has just been tried
+(Find 'BtnTest').Add_Click({ Invoke-Logged { Test-SshLanEverything } @{} { Update-MapModel } -CanStop })
 
 (Find 'StaticIpBox').Add_TextChanged({
     $box = Find 'StaticIpBox'

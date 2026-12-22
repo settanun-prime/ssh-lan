@@ -106,7 +106,8 @@ function Add-SshLanKeyLine {
     param([string]$Path, [string]$Key)
     $dir = Split-Path -Parent $Path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    if ((Test-Path -LiteralPath $Path) -and (Select-String -LiteralPath $Path -SimpleMatch $Key -Quiet)) { return $false }
+    # a line that was switched off with # lets nobody in: only a live one counts as "there already"
+    if ((Test-Path -LiteralPath $Path) -and @(Select-String -LiteralPath $Path -SimpleMatch $Key | Where-Object { $_.Line -notmatch '^\s*#' }).Count) { return $false }
     # a file someone edited by hand may end without a line break: two keys on one line let nobody in
     $was = if (Test-Path -LiteralPath $Path) { [IO.File]::ReadAllText($Path) } else { '' }
     if ($was -and -not $was.EndsWith("`n")) { $Key = "`r`n$Key" }
@@ -323,6 +324,29 @@ function Invoke-SshLanAddPeer {
     }
 }
 
+# the SSH server that belongs to Windows, fetched by Windows itself. Nothing to do when it is there
+function Install-SshLanServer {
+    if (Get-Service sshd -ErrorAction SilentlyContinue) { return }
+    Assert-SshLanAdmin
+    Write-Host 'กำลังติดตั้ง OpenSSH Server จาก Windows (ดาวน์โหลดจาก Windows Update ใช้เวลาไม่กี่นาที)...'
+    $said = ''
+    try { $r = Add-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0' -ErrorAction Stop } catch { $said = "$($_.Exception.Message) $('0x{0:X8}' -f $_.Exception.HResult)" }
+    if (Get-Service sshd -ErrorAction SilentlyContinue) {
+        # Windows opens port 22 to every address when it installs the server: not before the person has chosen who may come in
+        Disable-SshLanOpenSshRules
+        Write-Host ' [✓] ติดตั้ง OpenSSH Server แล้ว'
+        return
+    }
+    throw (Get-SshLanInstallWhy $said ([bool]($r -and $r.RestartNeeded)))
+}
+
+function Get-SshLanInstallWhy([string]$Said, [bool]$Restart) {
+    if ($Restart) { return 'ติดตั้ง OpenSSH Server แล้ว แต่ Windows ต้องรีสตาร์ทก่อนจึงจะใช้ได้ รีสตาร์ทแล้วกด "เปิดรับ SSH" อีกครั้ง' }
+    if ($Said -match '(?i)0x800f0954|0x8024500c|0x80240438') { return 'ติดตั้งไม่ได้: Windows ของเครื่องนี้รับอัปเดตจากเซิร์ฟเวอร์ของบริษัท ซึ่งไม่มี OpenSSH Server ให้ ให้ผู้ดูแลระบบติดตั้ง หรือใช้ตัวติดตั้งจากหน้า Win32-OpenSSH บน GitHub' }
+    if ($Said -match '(?i)0x8024402c|0x80072ee7|0x80072efd|0x80072ee2|0x80240437|0x8024401c') { return 'ติดตั้งไม่ได้: ต่อ Windows Update ไม่ติด ตรวจอินเทอร์เน็ตของเครื่องนี้ แล้วกดอีกครั้ง' }
+    return "ติดตั้ง OpenSSH Server ไม่สำเร็จ $Said — ลองที่ การตั้งค่า > ระบบ > ฟีเจอร์เสริม > ดูฟีเจอร์ > OpenSSH Server แล้วกดอีกครั้ง".Replace('  ', ' ')
+}
+
 function Invoke-SshLanHarden {
     param([string]$SubnetIn, [string]$Path = '', [string]$Line = '')
     if (-not $SubnetIn) { throw 'ยังไม่ได้เลือกวง IP ที่อนุญาต เช่น 192.0.2.0/24' }
@@ -345,8 +369,18 @@ function Invoke-SshLanHarden {
     [void](Add-SshLanKeyLine -Path $info.Path -Key $pub)
     if ($info.IsAdminUser) { Set-SshLanKeyAcl -Path $info.Path }
     Disable-SshLanOpenSshRules
+    # machines let in one by one (a pairing, a Tailscale address) stay let in when a whole range is opened: opening again must not lock
+    # them out. Choosing one single machine does mean only that one, and then it is said who is left out
+    $kept = @(); $left = @()
+    try {
+        $old = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
+        $ones = @(if ($old) { ($old | Get-NetFirewallAddressFilter).RemoteAddress | ForEach-Object { "$_" -replace '/(32|255\.255\.255\.255)$', '' } | Where-Object { $_ -match '^\d{1,3}(\.\d{1,3}){3}$' -and -not (Test-SshLanIpInCidr $_ $SubnetIn) } })
+        if ($SubnetIn -match '/(?!32$)\d+$') { $kept = $ones } else { $left = $ones }
+    } catch { }
     Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    New-NetFirewallRule -Name sshd-lan -DisplayName 'OpenSSH LAN' -Protocol TCP -LocalPort 22 -Action Allow -RemoteAddress $SubnetIn -Profile Any | Out-Null
+    New-NetFirewallRule -Name sshd-lan -DisplayName 'OpenSSH LAN' -Protocol TCP -LocalPort 22 -Action Allow -RemoteAddress (@($SubnetIn) + @($kept | ForEach-Object { "$_/32" })) -Profile Any | Out-Null
+    if ($kept.Count) { Write-Host "  เครื่องที่จับคู่ไว้นอกวงนี้ยังเข้าได้เหมือนเดิม: $($kept -join ', ')" }
+    if ($left.Count) { Write-Host " [!] เลือกให้เข้าได้เครื่องเดียว เครื่องที่เคยอนุญาตไว้จะเข้าไม่ได้แล้ว: $($left -join ', ')" }
     # a server that has never run has no identity keys yet, and refuses every settings file until it has: it makes them at its first start
     $first = $false
     if (-not @(Get-ChildItem -Path "$env:ProgramData\ssh\ssh_host_*_key" -ErrorAction SilentlyContinue).Count) {
@@ -1044,7 +1078,8 @@ function Invoke-SshLanPair {
     # the version string is what says Windows (OpenSSH_for_Windows), and it can arrive on either stream
     $banner = (@(Invoke-SshLanNative (Join-Path $sys32 'ssh-keyscan.exe') @('-T', '3', $Target) 12000 -WithError) -join "`n")
     $isWindows = $banner -match '(?i)for_windows'
-    Write-Host ('เครื่องปลายทาง: ' + $(if ($isWindows) { 'Windows' } else { 'Linux / macOS' }))
+    $os = if ($isWindows) { 'Windows' } else { 'Linux / macOS' }
+    Write-Host "เครื่องปลายทาง: $os"
 
     if ($isWindows) {
         $remote = 'powershell -NoProfile -EncodedCommand ' + (ConvertTo-SshLanEncodedCommand @"
@@ -1072,36 +1107,17 @@ if(`$adm){icacls `$f /setowner '*S-1-5-32-544'|Out-Null; icacls `$f /inheritance
     $hostKey = Get-SshLanRemoteHostKey $Target 22
     if (-not $asked) { $Alias = Get-SshLanFreeAlias $(if ($Alias) { $Alias } else { $Target }) $Target $hostKey }
     Add-SshLanHostEntry $Alias $Target $User $key $Mac $hostKey $Name
-    Write-Host " [✓] จับคู่สำเร็จ: เครื่องนี้เข้า $Target ได้แล้ว ลอง  ssh $Alias"
+    # and once more by that name, the way a person will type it: a line of someone's own in ssh config can still stand in the way
+    $try = Test-SshLanLogin $Alias
+    Save-SshLanLink $Alias @{ Ip = $Target; Out = $(if ($try.Ok) { 'ok' } else { $try.Fault }); In = ''; Said = $try.Said }
+    if (-not $try.Ok) { throw "กุญแจเข้า $Target ได้แล้ว แต่ ssh $Alias ยังเข้าไม่ได้: $((Get-SshLanLinkWhy 'out' $try.Fault).Why) $($try.Said)" }
+    Write-Host " [✓] ขาไป (เครื่องนี้ → เครื่องนั้น): ลองเข้าจริงแล้ว ใช้ได้ พิมพ์  ssh $Alias"
     if ($hostKey) { Write-Host "     จำเครื่องนี้ด้วยกุญแจ $hostKey (ย้าย IP แล้วตามให้เอง)" }
 
     if (-not $Both) { return }
 
-    # the other way round: take the target's PUBLIC key (made there if it has none) and allow it here
-    $leaf = Split-Path -Leaf $key
-    if ($isWindows) {
-        $fetch = 'powershell -NoProfile -EncodedCommand ' + (ConvertTo-SshLanEncodedCommand @"
-`$ProgressPreference='SilentlyContinue'; `$k=Join-Path `$env:USERPROFILE '.ssh\$leaf'
-if(-not(Test-Path "`$k.pub")){New-Item -Force -ItemType Directory (Split-Path `$k)|Out-Null; Start-Process ssh-keygen -ArgumentList '-q','-t','ed25519','-N','""','-f',('"'+`$k+'"') -NoNewWindow -Wait}
-Get-Content "`$k.pub" -TotalCount 1
-"@)
-    } else {
-        # chmod: a home folder that hands its own access list down (a NAS, a shared machine) leaves a new key readable, and ssh then refuses it
-        $fetch = "mkdir -p ~/.ssh; test -f ~/.ssh/$leaf.pub || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/$leaf; chmod 600 ~/.ssh/$leaf; head -n1 ~/.ssh/$leaf.pub"
-    }
-    # the target may have to make its first key here, which takes a moment
-    $theirs = ConvertTo-SshLanKeyLine "$(@(Invoke-SshLanNative $ssh ($common + $fetch) 20000) | Select-Object -First 1)"
-    if (-not (Test-SshLanPublicKeyLine $theirs)) { throw 'ดึง public key ของเครื่องปลายทางไม่สำเร็จ' }
-    if (Add-SshLanPeerHere $theirs $Target) { Write-Host " [✓] เครื่องนั้นเข้าเครื่องนี้ได้แล้ว: ที่เครื่องนั้นพิมพ์  ssh $(Get-SshLanLoginName)@$(Get-SshLanPrimaryLanIp)" }
-}
-
-# --- LAN scanner: every device on the router's network, what it answers on, and how to reach it ---
-
-$script:SshLanScanPorts = @{
-    5001 = 'NAS-HTTPS'; 7000 = 'AirPlay'; 8009 = 'Chromecast'
-    21 = 'FTP'; 22 = 'SSH'; 23 = 'Telnet'; 80 = 'HTTP'; 102 = 'S7'; 443 = 'HTTPS'; 445 = 'SMB'; 502 = 'Modbus'; 515 = 'LPD'; 554 = 'RTSP'
-    631 = 'IPP'; 1883 = 'MQTT'; 3389 = 'RDP'; 4840 = 'OPC-UA'; 5000 = 'UPnP/NAS'; 5900 = 'VNC'; 8008 = 'Chromecast'; 8080 = 'HTTP-8080'
-    9100 = 'Printer'; 44818 = 'EtherNet/IP'; 47808 = 'BACnet'
+    # the other way round: that machine's PUBLIC key goes in here, it gets a name for this PC, and then it really comes in
+    [void](Enable-SshLanBack $Alias $Target $os)
 }
 
 function ConvertTo-SshLanUInt32([string]$Ip) {
@@ -1643,6 +1659,8 @@ function Get-SshLanPairedHosts {
                 Alias = $b.Groups[1].Value; User = $u.Groups[1].Value; HostName = $h.Groups[1].Value
                 Port = $(if ($pt.Success) { [int]$pt.Groups[1].Value } else { 22 })
                 Mac = $meta.Mac; HostKey = $meta.HostKey; MetaName = $meta.Name
+                # written by this app (its own key), not a name the person made for something else
+                Ours = [bool]($b.Groups[2].Value -match "(?im)^\s*IdentityFile\s+\S*$([regex]::Escape($script:SshLanCfg.identityFile))\s*$")
             }
         }
     }
@@ -2293,6 +2311,7 @@ function Start-SshLanTui {
 . (Join-Path $PSScriptRoot 'audit.ps1')
 . (Join-Path $PSScriptRoot 'topology.ps1')
 . (Join-Path $PSScriptRoot 'path.ps1')
+. (Join-Path $PSScriptRoot 'link.ps1')
 . (Join-Path $PSScriptRoot 'map-svg.ps1')
 . (Join-Path $PSScriptRoot 'traffic.ps1')
 . (Join-Path $PSScriptRoot 'control.ps1')

@@ -947,7 +947,34 @@ cmd_pair() {
     return 0
   fi
   add_key_line "${HOME}/.ssh/authorized_keys" "$theirs" || true
-  _green "  [✓] เครื่องนั้นเข้าเครื่องนี้ได้แล้ว: ที่เครื่องนั้นพิมพ์  ssh ${USER}@$(lan_ips | head -n1)"
+  # and then it really comes in: that machine gets a name for this one, with the right key, and tries it. Said only when it worked
+  local me back; me=$(hostname -s 2>/dev/null || hostname); me=$(printf '%s' "$me" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n-' '-' | sed 's/^-*//;s/-*$//')
+  echo '  กำลังให้เครื่องนั้นลองเข้าเครื่องนี้จริง...'
+  back=$(ssh -n -o BatchMode=yes -o ConnectTimeout=8 "$alias" "$(back_command "$windows" "$me" "$leaf")" 2>&1 | tr -d '\r')
+  if [[ "$back" =~ SSHLAN\ name=([^ ]*)\ ip=([^ ]*)\ rc=0 ]]; then
+    _green "  [✓] ขากลับ: ลองเข้าจริงแล้ว ใช้ได้ ที่เครื่องนั้นพิมพ์  ssh ${BASH_REMATCH[1]}"
+  else
+    _yellow '  [!] เพิ่มกุญแจของเครื่องนั้นแล้ว แต่ลองให้เครื่องนั้นเข้ามาแล้วยังไม่ได้:'
+    printf '%s\n' "$back" | grep -v '^SSHLAN' | tail -n 2 | sed 's/^/      /'
+    case "$back" in
+      *'Permission denied'*) _yellow '      เครื่องนี้ไม่รับกุญแจ: ตรวจสิทธิ์ของ ~/.ssh (700) และ authorized_keys (600) และ AllowUsers ใน sshd_config' ;;
+      *'timed out'*|*'No route'*) _yellow '      ไฟร์วอลล์ของเครื่องนี้ไม่ให้เข้า: อนุญาตพอร์ต 22 จากวง LAN (เมนูเปิดรับ SSH ทำให้)' ;;
+    esac
+  fi
+}
+
+# what the other machine runs for the way back; the Windows app sends the same two files (link.ps1)
+back_command() {
+  local windows="$1" name="$2" leaf="$3" here hk='' ip; here=$(dirname "${BASH_SOURCE[0]}"); ip=$(lan_ips | head -n1)
+  [[ -r /etc/ssh/ssh_host_ed25519_key.pub ]] && hk=$(awk '{print $1" "$2; exit}' /etc/ssh/ssh_host_ed25519_key.pub)
+  if [[ "$windows" == '1' ]]; then
+    printf 'powershell -NoProfile -NonInteractive -EncodedCommand %s' "$(b64_utf16 "\$ProgressPreference='SilentlyContinue';\$n='$name';\$u='$USER';\$a='$ip';\$i='$leaf';\$h='$hk';\$m='';\$set=1
+$(tr -d '\r' <"$here/back.win.template")")"
+  else
+    local body; body="n='$name'; U='$USER'; A='$ip'; i='$leaf'; h='$hk'; M=''; set=1
+$(tr -d '\r' <"$here/back.sh.template")"
+    printf "sh -c '%s'" "$(printf '%s' "$body" | sed "s/'/'\\\\''/g")"
+  fi
 }
 
 repair_client() {

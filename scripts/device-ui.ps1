@@ -28,6 +28,7 @@ function Get-DeviceTarget($Node) {
 function Update-DeviceActions($Node) {
     $set = { param($Name, $On, $Tip) $b = Find-Map $Name; $b.IsEnabled = [bool]$On; if ($Tip) { $b.ToolTip = $Tip } }
     & $set 'BtnSidePair' (-not $Node.IsSelf) $(if ($Node.IsSelf) { 'นี่คือเครื่องนี้เอง' } else { 'ใส่กุญแจของเครื่องนี้ลงเครื่องนั้น ใช้รหัสผ่านครั้งเดียว ครั้งต่อไปเข้าได้เลย' })
+    & $set 'BtnSideDiagnose' (-not $Node.IsSelf) $(if ($Node.IsSelf) { 'นี่คือเครื่องนี้เอง ใช้ปุ่ม "ทดสอบการเชื่อมต่อ" ที่หน้าหลัก' } elseif ($Node.Paired) { 'ลองเข้าจริงทั้งขาไปและขากลับ ซ่อมสิ่งที่ซ่อมจากเครื่องนี้ได้ แล้วบอกสิ่งที่เหลือ' } else { 'ไล่ดูทีละชั้นว่าติดตรงไหน ก่อนจับคู่' })
     & $set 'BtnWake' ($Node.Mac -and -not $Node.IsSelf) $(if (-not $Node.Mac) { 'ไม่รู้ MAC ของเครื่องนี้ (สแกนตอนเครื่องเปิดอยู่หนึ่งครั้งก่อน)' } else { 'ส่งสัญญาณ Wake-on-LAN ไปที่ MAC ของเครื่องนี้' })
     foreach ($b in 'BtnRestart', 'BtnShutdown', 'BtnRun', 'CmdBox') { (Find-Map $b).IsEnabled = -not $Node.IsSelf }
 }
@@ -58,7 +59,7 @@ function Start-SshSession($Row, [string]$User) {
             `$target = "`$user@`$ip"
             `$why = Get-SshLanNoSshReason `$ip
         }
-        if (`$why) { Add-Log "[!] `$why"; Add-Log 'กด "ตรวจการเชื่อมต่อ" ในหน้าสั่งงานของเครื่องนี้ เพื่อดูว่าติดตรงไหน'; return }
+        if (`$why) { Add-Log "[!] `$why"; Add-Log 'กด "ตรวจและซ่อม" ในหน้าของเครื่องนี้ เพื่อดูว่าติดตรงไหน'; return }
         if (-not (Test-SshLanTargetText `$target)) { throw 'ชื่อผู้ใช้ไม่ถูกต้อง' }
         `$ssh = Join-Path `$env:SystemRoot 'System32\OpenSSH\ssh.exe'
         Start-Process -FilePath (Join-Path `$env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList '-NoExit', '-NoProfile', '-EncodedCommand', (ConvertTo-SshLanEncodedCommand "& '`$ssh' '`$target'")
@@ -66,14 +67,27 @@ function Start-SshSession($Row, [string]$User) {
 "@)) @{ alias = [string]$Row.Alias; mac = [string]$Row.Mac; name = [string]$Row.Name; lastIp = [string]$Row.Ip; hostKey = [string]$Row.HostKey; user = $User } -CanStop
 }
 
-# why can't I get in: walk the path to the machine, one layer at a time
-function Start-ReachCheck($Row, [string]$User) {
+# check and repair: both ways are really tried, what can be put right from here is, the rest is said in words (link.ps1).
+# A machine that is not paired gets the walk along the path instead: what is missing before a pairing can work
+function Start-LinkRepair($Row, [string]$User) {
     Invoke-Logged ([scriptblock]::Create(@"
-        Add-Log "ตรวจเส้นทางไปที่ `$lastIp ..."
+        Add-Log "ตรวจการเชื่อมต่อกับ `$(if (`$name) { `$name } else { `$lastIp })..."
         $($script:UiResolve)
         if (-not `$ip) { `$ip = `$lastIp }
-        Test-SshLanReach `$ip `$user `$alias
-"@)) @{ alias = [string]$Row.Alias; mac = [string]$Row.Mac; name = [string]$Row.Name; lastIp = [string]$Row.Ip; hostKey = [string]$Row.HostKey; user = $User } -CanStop
+        Repair-SshLanLink -Alias `$alias -Ip `$ip -User `$user -Os `$os -Mac `$mac -HostKey `$hostKey -Name `$name -Ask { param(`$Text) Show-SshLanQuestion `$Text }
+        `$Out.NeedAdmin = [bool]`$global:SshLanNeedAdmin
+"@)) @{ alias = [string]$Row.Alias; mac = [string]$Row.Mac; name = [string]$Row.Name; lastIp = [string]$Row.Ip; hostKey = [string]$Row.HostKey; os = [string]$Row.Os; user = $User } {
+        param($j)
+        Update-MapModel
+        if ($j.Out.NeedAdmin) { [void](Test-AdminOrOffer 'ซ่อมให้เครื่องนั้นเข้าเครื่องนี้ได้') }
+    } -CanStop
+}
+
+# after every scan: do the paired machines really connect? In a worker of its own, so the map is there at once and each answer
+# is put on it as it comes in
+function Start-LinkCheck {
+    if ($script:LinkJob -or -not @($script:MapDevices | Where-Object { $_.Alias -and $_.Online }).Count) { return }
+    $script:LinkJob = Start-UiWork { Update-SshLanLinks $devices { param($Alias) Send-Ui 'link' $Alias } } @{ devices = @($script:MapDevices) } { $script:LinkJob = $null } { if ($script:MapWin) { Update-MapModel } }
 }
 
 function Open-DeviceSsh {
@@ -162,7 +176,7 @@ function Export-DeviceCsv {
 function Initialize-DeviceActions {
     (Find-Map 'BtnSideSsh').Add_Click({ Open-DeviceSsh })
     (Find-Map 'BtnSidePair').Add_Click({ $n = Get-DeviceChosen; if ($n) { $u = Get-DeviceUser; if ($u) { Show-ConnectWindow 'password' $n $u } } })
-    (Find-Map 'BtnSideDiagnose').Add_Click({ $n = Get-DeviceChosen; if ($n) { $u = Get-DeviceUser; if ($u) { Start-ReachCheck (ConvertTo-MapRow $n) $u } } })
+    (Find-Map 'BtnSideDiagnose').Add_Click({ $n = Get-DeviceChosen; if ($n) { $u = Get-DeviceUser; if ($u) { Start-LinkRepair (ConvertTo-MapRow $n) $u } } })
     (Find-Map 'BtnRdp').Add_Click({ Open-DeviceThing 'rdp' })
     (Find-Map 'BtnWeb').Add_Click({ Open-DeviceThing 'web' })
     (Find-Map 'BtnShare').Add_Click({ Open-DeviceThing 'share' })

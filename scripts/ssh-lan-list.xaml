@@ -47,6 +47,7 @@
     <DataGridTextColumn Header="ระบบ" Binding="{Binding Os}" Width="110" MinWidth="80"/>
     <DataGridTextColumn Header="บริการที่เปิด" Binding="{Binding Services}" Width="*" MinWidth="200"/>
     <DataGridTextColumn Header="ชื่อใน ssh" Binding="{Binding Alias}" Width="130" MinWidth="110"/>
+    <DataGridTextColumn Header="SSH ต่อได้จริงไหม" Binding="{Binding SshText}" Width="170" MinWidth="130"/>
     <DataGridTextColumn Header="หมายเหตุ" Binding="{Binding Note}" Width="120" MinWidth="100"/>
     <DataGridTextColumn Header="หลักฐาน" Binding="{Binding Evidence}" Width="260" MinWidth="200"/>
   </DataGrid.Columns>

@@ -92,7 +92,12 @@ printf 'Host other\n    HostName 192.0.2.9\n    User x\n' >> ~/.ssh/config
 check 'ssh-lan.sh pair --both' env SSH_ASKPASS="$w/ask" SSH_ASKPASS_REQUIRE=force DISPLAY=:0 "$sh" pair --target "joiner@$me" --alias box --both
 check 'pair: ssh box เข้าได้ และบล็อกเดิมในไฟล์ยังอยู่' bash -c "ssh -o BatchMode=yes box id -un | grep -qx joiner && grep -q 192.0.2.9 ~/.ssh/config"
 check 'กุญแจส่วนตัวของเครื่องที่เชิญ คนอื่นอ่านไม่ได้' bash -c "test \$(sudo stat -c %a /home/joiner/.ssh/id_ed25519_lan) = 600"
-check 'pair --both: เครื่องนั้นเข้ากลับมาได้' bash -c "ssh -o BatchMode=yes box \"ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -i ~/.ssh/id_ed25519_lan $USER@$me id -un\" | grep -qx $USER"
+host=$(hostname -s | tr 'A-Z' 'a-z')
+check 'pair --both: เครื่องนั้นเข้ากลับมาได้ด้วยชื่อ' bash -c "ssh -o BatchMode=yes box 'ssh -n -o BatchMode=yes $host id -un' | grep -qx $USER"
+# what the app sends for the way back, run on this machine
+check 'ขากลับจากแอป: ตั้งชื่อเรียก แล้วเข้ากลับมาได้' bash -c "ssh -o BatchMode=yes box \"\$(cat $w/s/back.txt)\" | grep -q 'name=app-pc .* rc=0' && ssh -o BatchMode=yes box 'ssh -n -o BatchMode=yes app-pc id -un' | grep -qx $USER"
+sed -i "/$(sudo awk '{print $2}' /home/joiner/.ssh/id_ed25519_lan.pub | cut -c30-60 | sed 's#[/+]#.#g')/d" ~/.ssh/authorized_keys
+check 'ขากลับ: กุญแจถูกลบ ต้องรายงานว่าเข้าไม่ได้' bash -c "ssh -o BatchMode=yes box \"\$(cat $w/s/back-check.txt)\" | tr '\n' ' ' | grep -q 'rc=255.*Permission denied'"
 check 'ssh-lan.sh remove' sudo "$sh" remove
 check 'remove: พอร์ต 22 ไม่รับ และกฎของโปรแกรมหายไป' bash -c "! ss -ltn | grep -q ':22 ' && ! sudo ufw show added | grep -q 'port 22'"
 sudo systemctl enable --now ssh >/dev/null 2>&1; sleep 1

@@ -181,6 +181,21 @@ Assert-equal $e4.From $devs[4].Mac 'login-only: line drawn from the guest'
 Assert-equal $e4.To $devs[1].Mac 'login-only: arrow into this PC'
 Assert-equal $e4.Dir 'out' 'one-way hop toward the host'
 Assert-True (-not $e4.Live) 'no session now: not live'
+# the colour of a line is what the last real login said, never the name in a config file
+$to = { param($Key) @($se | Where-Object { $_.From -eq $Key -or $_.To -eq $Key })[0] }
+Assert-Equal (& $to $devs[3].Mac).Proof '' 'paired only, never tried: nothing is claimed'
+Assert-Equal @($m.Nodes | Where-Object { $_.Key -eq $devs[3].Mac })[0].SshState 'unknown' 'and the machine says so too'
+Assert-Equal $e4.Proof 'ok' 'it logged in here: proven'
+foreach ($c in @(@{ Out = 'key'; In = ''; State = 'fail'; Proof = 'fail'; Dir = 'out' }, @{ Out = 'ok'; In = 'ok'; State = 'both'; Proof = 'ok'; Dir = 'both' }, @{ Out = 'ok'; In = 'timeout'; State = 'half'; Proof = 'ok'; Dir = 'out' })) {
+    $tried = @{ pc5 = @{ Ip = $devs[3].Ip; Out = $c.Out; In = $c.In; At = (Get-Date) } }
+    $mt = Get-SshLanTopologyModel $devs $null @() @{} $null $ssh $null $tried
+    $n = @($mt.Nodes | Where-Object { $_.Key -eq $devs[3].Mac })[0]
+    Assert-Equal $n.SshState $c.State "tried: $($c.Out)/$($c.In)"
+    $edge = @((Get-SshLanTopologyLayout $mt 'link').Edges | Where-Object { $_.Style -eq 'ssh' -and ($_.From -eq $devs[3].Mac -or $_.To -eq $devs[3].Mac) })[0]
+    Assert-Equal $edge.Proof $c.Proof "line for $($c.State)"; Assert-Equal $edge.Dir $c.Dir "arrows for $($c.State)"
+}
+$tried.pc5.Ip = '192.0.2.250'
+Assert-Equal @((Get-SshLanTopologyModel $devs $null @() @{} $null $ssh $null $tried).Nodes | Where-Object { $_.Key -eq $devs[3].Mac })[0].SshState 'unknown' 'an answer about its old address says nothing about this one'
 Assert-True (-not @($l.Edges | Where-Object { $_.Ssh -and $_.Style -ne 'ssh' })) 'with this PC on the map the router cable stays a plain cable'
 Assert-True (-not @($se | ForEach-Object { $_.Points } | Where-Object { $_[1] -gt $l.Height })) 'SSH lines stay inside the map'
 # every edge says what measures it: a key, whether both ends are up, and (for SSH with this PC) the address on the other end

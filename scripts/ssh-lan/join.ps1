@@ -89,9 +89,7 @@ function Invoke-SshLanJoin {
         }
     }
     Step 'openssh' 'ติดตั้งและเปิด OpenSSH Server' {
-        if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
-            Add-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0' | Out-Null
-        }
+        Install-SshLanServer
         Set-Service sshd -StartupType Automatic
         Start-Service sshd
     }

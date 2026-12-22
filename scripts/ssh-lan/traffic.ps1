@@ -98,6 +98,7 @@ function Get-SshLanTsRate([hashtable]$Prev, [hashtable]$Cur, [string]$Name, [dou
 # addresses on the other end of an established connection on one of the SSH ports (either end), this PC and loopback left out
 function Get-SshLanLivePeers([object[]]$Connections, [int[]]$Ports, [string[]]$SelfIps) {
     $self = @{}; foreach ($a in $SelfIps) { if ($a) { $self[[string]$a] = $true } }
+    if ($env:SSH_LAN_PROBING) { $self[$env:SSH_LAN_PROBING] = $true }   # this app's own test login (link.ps1)
     $peers = New-Object System.Collections.Generic.List[string]
     foreach ($c in $Connections) {
         $ip = [string]$c.RemoteAddress

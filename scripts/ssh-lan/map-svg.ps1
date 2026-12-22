@@ -34,7 +34,8 @@ function Resolve-SshLanSvgAddr([hashtable]$Map, [string]$Kind, [string]$Value) {
 function Get-SshLanSvgCable($Edge, $NodesByKey) {
     $style = [string]$Edge.Style
     if ($style -eq 'internet') { return @{ Width = 2.2; Color = '#94A3B8'; Dash = '7 5'; Kind = 'internet' } }
-    if ($style -eq 'ssh') { return @{ Width = 2.2; Color = '#2563EB'; Dash = '2 4'; Kind = 'ssh' } }
+    # blue = a login got in; red = tried, did not; gray = only a name, not tried
+    if ($style -eq 'ssh') { return @{ Width = 2.2; Color = $(switch ("$($Edge.Proof)") { 'ok' { '#2563EB' } 'fail' { '#DC2626' } default { '#94A3B8' } }); Dash = '2 4'; Kind = 'ssh' } }
     $sp = 0
     foreach ($k in @([string]$Edge.From, [string]$Edge.To)) {
         $n = $NodesByKey[$k]
@@ -185,7 +186,7 @@ function ConvertTo-SshLanMapSvg {
         if ($n.IsSelf) { $flags += 'เครื่องนี้' }
         if ([int]$n.Red -gt 0) { $flags += "$([int]$n.Red) สูง" }
         elseif ([int]$n.Amber -gt 0) { $flags += "$([int]$n.Amber) กลาง" }
-        if ($n.Paired) { $flags += 'มีกุญแจ' }
+        if ($n.SshState) { $flags += @{ both = 'SSH 2 ทาง'; out = 'SSH ได้'; half = 'SSH ทางเดียว'; fail = 'SSH ต่อไม่ได้'; unknown = 'SSH ยังไม่ลอง' }[[string]$n.SshState] }
         $flagText = $flags -join ' · '
         $flagColor = if ([int]$n.Red -gt 0) { '#B91C1C' } elseif ([int]$n.Amber -gt 0) { '#B45309' } else { '#6B7280' }
         if ($flagText) {

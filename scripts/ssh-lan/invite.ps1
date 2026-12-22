@@ -10,6 +10,10 @@ function New-SshLanInviteToken {
     return (($b | ForEach-Object { $_.ToString('x2') }) -join '')
 }
 
+# one line for Win + R on the new Windows machine. A browser holds back a .cmd file that came over http, or hides it behind a warning;
+# fetched this way it simply runs (and asks for administrator rights and the code itself)
+function Get-SshLanInviteCommand([string]$Url) { return "cmd /c curl -fsSo `"%TEMP%\sshlan-join.cmd`" ${Url}join.cmd && `"%TEMP%\sshlan-join.cmd`" || pause" }
+
 # both screens show it, so the person can see the joining PC talks to the real inviter and not an impostor on the LAN
 function Get-SshLanConfirmCode([string]$PubKeyLine) {
     $blob = [Convert]::FromBase64String(($PubKeyLine.Trim() -split '\s+')[1])
@@ -287,7 +291,7 @@ function Complete-SshLanJoin {
     if (-not $Authorize) {
         $Authorize = {
             param($PubKey)
-            if (Add-SshLanPeerHere $PubKey $ip) { Write-Host " [✓] $alias เข้าเครื่องนี้ได้แล้ว" }
+            [void](Enable-SshLanBack $alias $ip ([string]$h.os) $PubKey)
         }.GetNewClosure()
     }
     if (-not $Harden) {
@@ -308,7 +312,8 @@ function Complete-SshLanJoin {
         Write-Host " [!] กุญแจของเครื่องนี้ยังเข้า $target ไม่ได้ จึงยังไม่ปิดรหัสผ่านบนเครื่องนั้น — กด 'ตรวจว่าทำไมเข้าไม่ได้'"
         return [pscustomobject]@{ Alias = $alias; Ip = $ip; Hardened = $false }
     }
-    Add-SshLanHostEntry $alias $ip $h.user $key
+    # with the machine's identity, so the name can follow it when the router gives it another address
+    Add-SshLanHostEntry $alias $ip $h.user $key '' (Get-SshLanRemoteHostKey $ip 22) $h.hostname
     Write-Host " [✓] เครื่องนี้เข้า $alias ($ip) ด้วยกุญแจได้แล้ว"
     & $Authorize ([string]$h.pubkey)
     # password login stays unless the person asked for key-only
