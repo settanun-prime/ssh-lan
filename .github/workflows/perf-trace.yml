@@ -1,0 +1,12 @@
+name: perf-trace
+on: { push: { branches: [fix/smooth-low-latency] } }
+permissions: { contents: read }
+jobs:
+  trace:
+    runs-on: windows-latest
+    strategy: { fail-fast: false, matrix: { n: [1, 2] } }
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: powershell -NoProfile -STA -ExecutionPolicy Bypass -File tests\perf\ui-bench.ps1 -AppRoot "$PWD" -Out "$PWD\out.json" -Trace

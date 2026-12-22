@@ -1,6 +1,6 @@
 ﻿# Drives the real window (scripts\app.ps1) the way a person would and measures how long the window's thread is stuck.
 # A second thread knocks on the window's input queue every few milliseconds: the wait it sees is the wait a click would see.
-param([Parameter(Mandatory)][string]$AppRoot, [Parameter(Mandatory)][string]$Out, [string]$Shots = '', [int]$Devices = 30)
+param([Parameter(Mandatory)][string]$AppRoot, [Parameter(Mandatory)][string]$Out, [string]$Shots = '', [int]$Devices = 30, [switch]$Trace)
 $ErrorActionPreference = 'Stop'
 $env:SSH_LAN_DATA_DIR = Join-Path $env:TEMP ('sshlan-perf-' + [guid]::NewGuid().ToString('n'))
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
@@ -10,10 +10,11 @@ public static class Heart {
   static readonly Stopwatch W = Stopwatch.StartNew();
   static readonly List<double[]> Log = new List<double[]>();
   static readonly List<double> Frames = new List<double>();
+  public static volatile bool Paused;
   public static double Now { get { return W.Elapsed.TotalMilliseconds; } }
   public static void Start(Dispatcher d) {
     var t = new Thread(() => { var ev = new AutoResetEvent(false);
-      while (!d.HasShutdownStarted) { double s = Now;
+      while (!d.HasShutdownStarted) { if (Paused) { Thread.Sleep(20); continue; } double s = Now;
         d.BeginInvoke(DispatcherPriority.Input, (Action)(() => { lock (Log) Log.Add(new double[] { s, Now - s }); ev.Set(); }));
         if (!ev.WaitOne(120000)) return; Thread.Sleep(4); } });
     t.IsBackground = true; t.Priority = ThreadPriority.AboveNormal; t.Start();
@@ -92,6 +93,25 @@ $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name;
 & $add 'frames' {
     $R['idle_cpu_pct_of_core'] = [Math]::Round(100 * ((Get-Process -Id $PID).TotalProcessorTime.TotalMilliseconds - $script:Cpu0) / ([Heart]::Now - $script:C0), 1)
  [Heart]::FramesOn() } { ([Heart]::Now - $script:T0) -gt 5000 }
+if ($Trace) {
+    $say = { param($What) $fr = [Heart]::FramesOff(); $pc = [Heart]::Pictures(); Write-Host ("  frames {0}: arrived p50 {1:0.0} p95 {2:0.0}, pictures p50 {3:0.0} p95 {4:0.0}, {5}" -f $What, $fr[0], $fr[1], $pc[0], $pc[1], $fr[2]) }
+    $five = { ([Heart]::Now - $script:T0) -gt 4000 }
+    & $add 'x_noheart' { & $say 'as measured'; [Heart]::Paused = $true; [Heart]::FramesOn() } $five
+    & $add 'x_nodrive' { & $say 'without the knocking'; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(1000); [Heart]::FramesOn() } $five
+    & $add 'x_nopulse' { & $say 'and the bench asleep'
+        $still = { param($el) if ($el -is [Windows.UIElement] -and $el.HasAnimatedProperties) { $el.BeginAnimation([Windows.UIElement]::OpacityProperty, $null) }; for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($el); $i++) { & $still ([Windows.Media.VisualTreeHelper]::GetChild($el, $i)) } }
+        & $still $window; [Heart]::FramesOn() } $five
+    & $add 'x_nomap' { & $say 'and no pulses'; Show-MainTab 'log'; [Heart]::FramesOn() } $five
+    & $add 'x_model' { & $say 'and no map'; [Heart]::Paused = $false; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20)
+        $script:TraceJob = Start-UiWork {
+            foreach ($i in 1..3) {
+                $w = [Diagnostics.Stopwatch]::StartNew(); $k = Get-SshLanDeviceKinds; $a = $w.ElapsedMilliseconds; $l = Get-SshLanTsLinks; $b = $w.ElapsedMilliseconds
+                $m = Get-SshLanTopologyModel $rows $null @() $k $null $null $l; $c = $w.ElapsedMilliseconds; $y = Get-SshLanTopologyLayout $m 'link' '' 900; $d = $w.ElapsedMilliseconds; $s = Get-SshLanMapSignature $m
+                "kinds $a links $b model $c layout $d signature $($w.ElapsedMilliseconds)"
+            }
+        } @{ rows = $script:FakeRows } { param($j) $j.Result | ForEach-Object { Write-Host "  $_" }; Write-Host "  $($j.Error)"; $script:TraceJob = $null } } { -not $script:TraceJob }
+    & $add 'x_end' { $script:Finish.Invoke() } { $true }
+}
 & $add 'open_scan_window' {
     $fr = [Heart]::FramesOff(); $R['frame_p95_ms'] = [Math]::Round($fr[1], 1); $R['frame_p50_ms'] = [Math]::Round($fr[0], 1); $pc = [Heart]::Pictures(); $R['picture_p50_ms'] = [Math]::Round($pc[0], 1); $R['picture_p95_ms'] = [Math]::Round($pc[1], 1); $R['frame_count'] = $fr[2]
     & $script:Press (Find 'BtnLanScan')
@@ -146,7 +166,17 @@ $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20)
 $script:Drive.Add_Tick({
     try {
         if (-not $window -or -not $window.IsLoaded) { return }
-        if (-not $script:LoadedAt) { $script:LoadedAt = [Diagnostics.Stopwatch]::GetTimestamp(); $script:LoadedH = [Heart]::Now; [Heart]::Start($window.Dispatcher) }
+        if (-not $script:LoadedAt) { $script:LoadedAt = [Diagnostics.Stopwatch]::GetTimestamp(); $script:LoadedH = [Heart]::Now; [Heart]::Start($window.Dispatcher)
+            if ($Trace) {
+                $script:Orig = @{}
+                foreach ($n in 'Set-MapModel', 'Show-MapLayout', 'Step-MapDraw', 'Complete-UiJob', 'Step-UiJobs', 'Update-MapFlow', 'Start-UiWork', 'Invoke-UiJob', 'Start-UiJobNow', 'Start-MapRefresh', 'Show-Chrome', 'Set-ChromeRole', 'Start-VisibleChrome', 'Add-Log', 'Show-MainTab', 'Start-MapLoadMotion', 'Stop-MapLoadMotion', 'Update-SshLanUpdateButton', 'Get-SshLanTopologyLayout', 'Add-MapFlowSample', 'Set-MapEdgeFlow', 'Select-MapNode', 'Invoke-Logged', 'Start-SubnetChoices', 'Update-MapFlowStates') {
+                    $c = Get-Command $n -CommandType Function -ErrorAction SilentlyContinue
+                    if (-not $c) { Write-Host "no $n"; continue }
+                    $script:Orig[$n] = $c.ScriptBlock
+                    Set-Item "function:script:$n" ([scriptblock]::Create("`$xs = [Heart]::Now; try { & `$script:Orig['$n'] @args } finally { `$xd = [Heart]::Now - `$xs; if (`$xd -gt 20 -or '$n' -in 'Set-MapModel', 'Start-MapRefresh', 'Start-UiJobNow', 'Step-MapDraw') { Write-Host ('  {0,7:0} {1} took {2:0}' -f (`$xs - `$script:LoadedH), '$n', `$xd) } }"))
+                }
+            }
+        }
         # when the last control of the left panel can be read
         if (-not $R.Contains('controls_ready_ms') -and $script:LoadedAt) {
             $vis = @((Find 'LeftPanel').Children | Where-Object { $_.Visibility -eq 'Visible' })

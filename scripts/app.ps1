@@ -27,8 +27,6 @@ $reader = [Xml.XmlReader]::Create([IO.StringReader]::new($markup))
 try { $window = [Windows.Markup.XamlReader]::Load($reader) } finally { $reader.Dispose() }
 function Find([string]$Name) { $window.FindName($Name) }
 . (Join-Path $PSScriptRoot 'job-ui.ps1')
-# two workers start loading the app's functions now, while the window is still being built: opening them later would hold it up
-Initialize-UiWorkers 2
 
 $logoPath = Join-Path $root 'assets\ssh-lan-logo.png'
 $icoPath = Join-Path $root 'assets\ssh-lan.ico'
