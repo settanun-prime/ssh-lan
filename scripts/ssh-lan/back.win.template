@@ -1,5 +1,5 @@
 $d="$env:USERPROFILE\.ssh";$c="$d\config";$k="$d\$i";$s=("$env:SSH_CONNECTION" -split ' ')[0];if($s -match '^\d+(\.\d+){3}$'){$a=$s}
-$e={param($x)[regex]::Escape($x)};$t='';if(Test-Path $c){$t=[IO.File]::ReadAllText($c)}
+$g="$env:TEMP\ssh-lan-$PID";$e={param($x)[regex]::Escape($x)};$t='';if(Test-Path $c){$t=[IO.File]::ReadAllText($c)}
 $f=[regex]::Match($m,'hostkey=\S+').Value
 function B($x){[regex]::Match($t,'(?ms)^\s*Host\s+'+(&$e $x)+'(?=\s|$).*?(?=^\s*(Host|Match)\s|\z)','IgnoreCase')}
 function HN($y){[regex]::Match($y.Value,'(?im)^\s*HostName\s+(\S+)').Groups[1].Value}
@@ -14,14 +14,14 @@ if($b.Success){$v=$b.Value;foreach($r in @('HostName',$a),@('User',$u)){$y=$r[1]
 if($m){$v=[regex]::Replace($v,'(?im)^\s*# ssh-lan[^\r\n]*',"  $m")}
 $t=$t.Remove($b.Index,$b.Length).Insert($b.Index,$v)}
 else{$l=@("Host $n","  HostName $a","  User $u","  IdentityFile ~/.ssh/$i",'  IdentitiesOnly yes','  StrictHostKeyChecking accept-new');if($m){$l+="  $m"}
-$l=($l -join "`r`n")+"`r`n";$g=[regex]::Match($t,'(?im)^\s*(Host\s[^\r\n]*[*?]|Match\s)')
-if($g.Success){$t=$t.Insert($g.Index,"$l`r`n")}else{$t=$t.TrimEnd();if($t){$t+="`r`n`r`n"};$t+=$l}}
+$l=($l -join "`r`n")+"`r`n";$y=[regex]::Match($t,'(?im)^\s*(Host\s[^\r\n]*[*?]|Match\s)')
+if($y.Success){$t=$t.Insert($y.Index,"$l`r`n")}else{$t=$t.TrimEnd();if($t){$t+="`r`n`r`n"};$t+=$l}}
 [IO.File]::WriteAllText($c,$t);$b=B $n
-if($h){$j="$d\known_hosts";if(Test-Path $j){ssh-keygen -R $a *>$null};Add-Content $j "`r`n$a $h"}
+if($h){$j="$d\known_hosts";if(Test-Path $j){saps ssh-keygen "-R $a" -NoNewWindow -Wait -RedirectStandardOutput "$g.1" -RedirectStandardError "$g.2"};Add-Content $j "`r`n$a $h"}
 }elseif(-not $b.Success){"SSHLAN name= ip=$a rc=-2 from=$w";exit}
 elseif((HN $b) -ne $a -and -not($f -and $b.Value -match (&$e $f))){"SSHLAN name=$n ip=$a rc=-3 from=$w";exit}
 $q=New-Object Net.Sockets.TcpClient;$z='';try{if(-not $q.ConnectAsync((HN $b),22).Wait(6000)){$z='TimedOut'}}catch{$z="$($_.Exception.GetBaseException().SocketErrorCode)"};$q.Close()
 if($z){"SSHLAN name=$n ip=$a rc=255 from=$w",$z;exit}
-$r=255;$j="$env:TEMP\ssh-lan-$PID";$y=saps ssh "-n -oBatchMode=yes -oConnectTimeout=6 $n exit" -NoNewWindow -PassThru -RedirectStandardOutput "$j.1" -RedirectStandardError "$j.2";$null=$y.Handle
+$r=255;$y=saps ssh "-n -oBatchMode=yes -oConnectTimeout=6 $n exit" -NoNewWindow -PassThru -RedirectStandardOutput "$g.1" -RedirectStandardError "$g.2";$null=$y.Handle
 if($y.WaitForExit(15000)){$r=$y.ExitCode}else{$y.Kill();$z='TimedOut'}
-"SSHLAN name=$n ip=$a rc=$r from=$w",$z;gc "$j.2";ri "$j.?"
+"SSHLAN name=$n ip=$a rc=$r from=$w",$z;gc "$g.2";ri "$g.?"
