@@ -158,8 +158,10 @@ Step 'เชื่อมเครื่องอื่น' 'BtnPair,PairBoth' '�
     $back = Back 'PC-ONE'; Want ((LinkOf $one).SshState -eq 'both') "the map says: $((LinkOf $one).SshText) $((LinkOf $one).SshWhy)"
     Want ($back -match [regex]::Escape($env:COMPUTERNAME)) "from PC-ONE back into this PC: $back"; 'ssh pc-one เข้าได้ด้วยกุญแจ และเครื่องนั้นเข้ากลับมาได้' }
 Step 'แผงเครื่อง' 'BtnSideSsh' 'เปิด SSH' { Pick $one; Btn (Find-Map 'BtnSideSsh') } {
-    $s = @(Started 'ssh.exe' | Where-Object { $_.CommandLine -match 'pc-one' }); $c = @(Get-NetTCPConnection -RemoteAddress $one -RemotePort 22 -State Established -ErrorAction SilentlyContinue); EndAll 'ssh.exe'; Started 'powershell.exe' | Where-Object { (Decode $_.CommandLine) -match 'pc-one' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-    Want ($s.Count -and $c.Count) "windows $($s.Count), connections $($c.Count)"; 'หน้าต่าง SSH เปิดและต่อเข้าเครื่องนั้นอยู่' } { (Quiet) -and ((Get-Date) - $script:StepAt).TotalSeconds -gt 9 }
+    $s = @(Started 'ssh.exe' | Where-Object { $_.CommandLine -match 'pc-one' }); $c = @(Get-NetTCPConnection -RemoteAddress $one -RemotePort 22 -State Established -ErrorAction SilentlyContinue); $script:Shells = @(Started 'powershell.exe' | ForEach-Object { "$((Decode $_.CommandLine))".Split("`n")[0] }) -join ' ; '; EndAll 'ssh.exe'; Started 'powershell.exe' | Where-Object { (Decode $_.CommandLine) -match 'pc-one' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+    Want ($s.Count -and $c.Count) "windows $($s.Count), connections $($c.Count), looked after $([int]$script:SshLook) s, shells: $($script:Shells)"; 'หน้าต่าง SSH เปิดและต่อเข้าเครื่องนั้นอยู่' } {
+    # a new PowerShell window takes a while on a busy machine: looked at until it is in, a minute at most
+    $script:SshLook = ((Get-Date) - $script:StepAt).TotalSeconds; (Quiet) -and $script:SshLook -gt 9 -and ($script:SshLook -gt 60 -or @(Get-NetTCPConnection -RemoteAddress $one -RemotePort 22 -State Established -ErrorAction SilentlyContinue).Count) }
 Step 'แผงเครื่อง' 'BtnSideDiagnose' 'ตรวจและซ่อม: ต่อกันได้อยู่แล้ว' { Btn (Find-Map 'BtnSideDiagnose') } { Said 'เข้าได้จริงด้วยกุญแจ'; Said 'ขากลับ.*ใช้ได้' }
 
 # --- the ways two machines stop reaching each other: the app must say so, say why, and put right what it can ---
