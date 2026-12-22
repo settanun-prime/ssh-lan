@@ -239,6 +239,7 @@ function Complete-SshLanJoin {
     if (-not (Test-SshLanUserName ([string]$h.user))) { throw "ชื่อผู้ใช้ไม่ถูกต้อง: $($h.user)" }
     $tailnet = $ip -match '^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.'
     if ($ip -notmatch '^\d{1,3}(\.\d{1,3}){3}$' -or -not ((Test-SshLanPrivateIp $ip) -or $tailnet)) { throw "ที่อยู่นอกวง LAN/Tailscale: $ip" }
+    if ($ip -eq (Get-SshLanPrimaryLanIp)) { throw "เครื่อง $($h.hostname) อยู่หลังเครื่องนี้เอง (เช่นเครื่องจำลองที่ใช้เน็ตแบบ NAT) เครื่องนี้จึงต่อกลับไปหาไม่ได้ ตั้งเน็ตของเครื่องจำลองเป็นแบบ Bridged แล้วเชิญใหม่" }
     $h.pubkey = ConvertTo-SshLanKeyLine ([string]$h.pubkey)
     if (-not (Test-SshLanPublicKeyLine ([string]$h.pubkey))) { throw 'public key ของเครื่องนั้นผิดรูปแบบ' }
 

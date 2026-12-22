@@ -167,7 +167,9 @@ Step 'เชื่อมเครื่องอื่น' 'BtnCopyInvite' 'ค�
 Step 'เชื่อมเครื่องอื่น' 'BtnCopySh' 'คัดลอกคำสั่งสำหรับ Linux/macOS' { Btn (Find-Connect 'BtnCopySh') } { Want ([Windows.Clipboard]::GetText() -match '^curl -fsS http://\S+join\.sh \| sh$') 'not the command' }
 Step 'เชื่อมเครื่องอื่น' 'BtnInvite' 'เครื่องใหม่เปิดลิงก์แล้วติดตั้งเอง' {
     # downloaded a second time, so with a space and brackets in its name
-    $go = "Set-Location `$env:TEMP; curl.exe -fsS -o 'join (1).cmd' '$($script:Link)'; 'y' | & `"`$env:TEMP\join (1).cmd`""
+    # (these machines sit behind this PC, so they reach it at the address of their own network; at home there is only one)
+    $mine = ([Uri]$script:Link).Host
+    $go = "Set-Location `$env:TEMP; curl.exe -fsS -o 'join (1).cmd' '$($script:Link.Replace($mine, '10.77.0.1'))'; `$t = [IO.File]::ReadAllText(`"`$pwd\join (1).cmd`").Replace('$mine', '10.77.0.1'); [IO.File]::WriteAllText(`"`$pwd\join (1).cmd`", `$t); 'y' | & `"`$env:TEMP\join (1).cmd`""
     $script:Join = Start-Process $ssh -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $tmp 'join2.txt') -RedirectStandardError (Join-Path $tmp 'join2e.txt') -ArgumentList (($script:PcAsk + @("peer@$two", (OnPcCall $go))) -join ' ')
 } {
     $said = Get-Content (Join-Path $tmp 'join2.txt') -Raw -Encoding UTF8; Want ((Ask 'pc-two') -eq 'PC-TWO') "ssh pc-two: $(Ask 'pc-two') / join said: $said"
@@ -181,7 +183,8 @@ Step 'เชื่อมเครื่องอื่น' 'BtnInvitePkg' 'ก�
 Step 'เชื่อมเครื่องอื่น' 'BtnInvitePkg' 'สร้างชุดติดตั้ง USB แล้วเปิดที่เครื่องที่สาม' { $script:Usb = Join-Path $env:SSHLAN_TEST_SHARE 'usb'; New-Item -ItemType Directory -Force $script:Usb | Out-Null; [Answer]::Text = $script:Usb; (Find-Connect 'InviteKeyOnly').IsChecked = $false; Btn (Find-Connect 'BtnInvitePkg') } {
     Want (Test-Path (Join-Path $script:Usb 'SSH LAN join\join.cmd')) 'no package'; OnPc 'PC-THREE' "'y' | & 'C:\pc-share\usb\SSH LAN join\join.cmd'" 180000 | Out-File (Join-Path $tmp 'join3.txt')
     Want ((OnPc 'PC-THREE' 'Test-Path "$env:LOCALAPPDATA\Ssh-Lan-Prime-Studio\hello.json"') -eq 'True') "join said: $(Get-Content (Join-Path $tmp 'join3.txt') -Raw)"; 'ชุดติดตั้งทำงานจนจบบนเครื่องที่สาม' } -Max 120
-Step 'เชื่อมเครื่องอื่น' 'BtnPair' 'จับคู่เครื่องที่ใช้ชุด USB (ไม่ถามรหัส)' { & $untyped; Btn (Find-Connect 'ConTabPassword'); (Find-Connect 'PairBoth').IsChecked = $false; (Find-Connect 'PairBox').Text = "peer@$three"; Btn (Find-Connect 'BtnPair') } { Want ((Ask 'pc-three') -eq 'PC-THREE') "ssh pc-three: $(Ask 'pc-three')"; 'เข้าได้ด้วยกุญแจโดยไม่ถามรหัส' }
+Step 'เชื่อมเครื่องอื่น' 'ConTabPassword' 'ไปหน้าใส่รหัสผ่าน' { Btn (Find-Connect 'ConTabPassword') } { Want (Find-Connect 'BtnPair').IsVisible 'the page did not open' }
+Step 'เชื่อมเครื่องอื่น' 'BtnPair' 'จับคู่เครื่องที่ใช้ชุด USB (ไม่ถามรหัส)' { & $untyped; (Find-Connect 'PairBoth').IsChecked = $false; (Find-Connect 'PairBox').Text = "peer@$three"; Btn (Find-Connect 'BtnPair') } { Want ((Ask 'pc-three') -eq 'PC-THREE') "ssh pc-three: $(Ask 'pc-three')"; 'เข้าได้ด้วยกุญแจโดยไม่ถามรหัส' }
 
 # --- connect: swapping keys ---
 Step 'เชื่อมเครื่องอื่น' 'ConTabKey,OwnKeyBox' 'หน้าแลกกุญแจ' { Btn (Find-Connect 'ConTabKey') } { Want ((Find-Connect 'OwnKeyBox').Text -match '^ssh-ed25519 ') 'no key' } { (Quiet) -and (Find-Connect 'BtnCopyOwn').IsEnabled }

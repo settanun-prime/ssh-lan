@@ -7,6 +7,8 @@ if ($env:GITHUB_ACTIONS -ne 'true') { throw 'only for a throw-away build machine
 $ErrorActionPreference = 'Continue'
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $image = 'mcr.microsoft.com/windows/servercore:ltsc2025'
+# the engine is not always up yet when the job starts
+for ($t = 0; $t -lt 24; $t++) { docker version *> $null; if (-not $LASTEXITCODE) { break }; Start-Service docker -ErrorAction SilentlyContinue; Start-Sleep -Seconds 5 }
 docker pull -q $image; if ($LASTEXITCODE) { throw 'the image could not be fetched' }
 Write-Host "image here after $([int]$sw.Elapsed.TotalSeconds) s"
 New-Item -ItemType Directory -Force -Path $Work | Out-Null

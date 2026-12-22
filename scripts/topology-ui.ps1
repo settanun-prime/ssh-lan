@@ -1384,6 +1384,7 @@ function Show-MapLayout {
     $stagger = if ($link) { 25 } else { 8 }
 
     $i = 0
+    # the first forty float in; on a big network the rest are simply there: hundreds moving at once held every click behind them
     $order = @{}
     foreach ($p in $lay.Places) { $order[$p.Key] = $i; $i++ }
     # one lookup table instead of a pipeline over all nodes for every place (same first-match rule as Get-MapNode)
@@ -1400,13 +1401,13 @@ function Show-MapLayout {
     }
     if ($link -and $lay.Anchors.trunk) { $q.Enqueue(@{ Trunk = $lay.Anchors.trunk; First = $first }) }
     foreach ($e in @($lay.Edges)) {
-        $intro = -not $script:MapSeen.ContainsKey([string]$e.To)
+        $intro = -not $script:MapSeen.ContainsKey([string]$e.To) -and [int]$order[[string]$e.To] -lt 40
         $q.Enqueue(@{ Edge = $e; Begin = $(if ($order.ContainsKey([string]$e.To)) { $order[[string]$e.To] * $stagger } else { 0 }); Intro = $intro })
     }
     foreach ($p in $lay.Places) {
         $n = $byKey[[string]$p.Key]
         if (-not $n) { continue }
-        $intro = -not $script:MapSeen.ContainsKey($n.Key)
+        $intro = -not $script:MapSeen.ContainsKey($n.Key) -and [int]$order[$n.Key] -lt 40
         $q.Enqueue(@{ Node = $n; Place = $p; Begin = ($order[$n.Key] * $stagger + $(if ($link) { 120 } else { 0 })); Intro = $intro })
     }
     $script:MapDrawQ = $q

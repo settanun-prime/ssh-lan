@@ -1087,7 +1087,7 @@ if(`$adm){icacls `$f /setowner '*S-1-5-32-544'|Out-Null; icacls `$f /inheritance
     if ($isWindows) {
         $fetch = 'powershell -NoProfile -EncodedCommand ' + (ConvertTo-SshLanEncodedCommand @"
 `$ProgressPreference='SilentlyContinue'; `$k=Join-Path `$env:USERPROFILE '.ssh\$leaf'
-if(-not(Test-Path "`$k.pub")){New-Item -Force -ItemType Directory (Split-Path `$k)|Out-Null; Start-Process ssh-keygen -ArgumentList "-q -t ed25519 -N `"`" -f `"`$k`"" -NoNewWindow -Wait}
+if(-not(Test-Path "`$k.pub")){New-Item -Force -ItemType Directory (Split-Path `$k)|Out-Null; Start-Process ssh-keygen -ArgumentList '-q','-t','ed25519','-N','""','-f',('"'+`$k+'"') -NoNewWindow -Wait}
 Get-Content "`$k.pub" -TotalCount 1
 "@)
     } else {
@@ -1688,7 +1688,7 @@ function Get-SshLanAliasNoSshReason([string]$Alias) {
     $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
     if (-not (Test-Path -LiteralPath $ssh)) { return '' }
     $h = @{}
-    foreach ($l in @(& $ssh -G $Alias 2>$null)) { $p = ([string]$l) -split ' ', 2; if ($p.Count -eq 2 -and -not $h.ContainsKey($p[0])) { $h[$p[0]] = $p[1].Trim() } }
+    foreach ($l in @(Invoke-SshLanNative $ssh @('-G', $Alias))) { $p = ([string]$l) -split ' ', 2; if ($p.Count -eq 2 -and -not $h.ContainsKey($p[0])) { $h[$p[0]] = $p[1].Trim() } }
     if (-not $h['hostname'] -or $h['proxyjump'] -or ($h['proxycommand'] -and $h['proxycommand'] -ne 'none')) { return '' }
     $port = 22; if (-not [int]::TryParse([string]$h['port'], [ref]$port)) { $port = 22 }
     return (Get-SshLanNoSshReason $h['hostname'] $port)
