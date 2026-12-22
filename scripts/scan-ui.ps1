@@ -70,7 +70,7 @@ function Start-LanScan {
     }
     $script:ScanSeen = 0
     if (-not $script:ScanTimer) {
-        $script:ScanTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $script:ScanTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
         $script:ScanTimer.Interval = [TimeSpan]::FromMilliseconds(500)
         $script:ScanTimer.Add_Tick({
             if (-not $script:ScanWin -or -not $script:ScanPs) { $script:ScanTimer.Stop(); return }
@@ -166,7 +166,7 @@ function Start-ScanInvite([scriptblock]$Then = $null) {
         (Find-Scan 'InvitePanel').Visibility = 'Visible'
         Add-Log "เริ่มเชิญแล้ว ลิงก์ใช้ได้ถึง $($inv.Expires.ToString('HH:mm')) รหัสยืนยัน $($inv.ConfirmCode)"
         if (-not $script:InviteTimer) {
-            $script:InviteTimer = New-Object System.Windows.Threading.DispatcherTimer
+            $script:InviteTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
             $script:InviteTimer.Interval = [TimeSpan]::FromMilliseconds(500)
             $script:InviteTimer.Add_Tick({ Step-ScanInvite })
         }

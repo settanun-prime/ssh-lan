@@ -49,9 +49,8 @@ public static class Heart {
 '@
 # a server has window animations switched off and a PC has them on: measure what a PC does
 Add-Type -Namespace Perf -Name Spi -MemberDefinition '[DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfo(uint a, uint p, IntPtr v, uint f);'
-$was = [Windows.SystemParameters]::ClientAreaAnimation
 [void][Perf.Spi]::SystemParametersInfo(0x1043, 0, [IntPtr]1, 0)
-$R = [ordered]@{ animations_were_on = $was; render_tier = [Windows.Media.RenderCapability]::Tier -shr 16 }
+$R = [ordered]@{ animations_on = [Windows.SystemParameters]::ClientAreaAnimation; render_tier = [Windows.Media.RenderCapability]::Tier -shr 16 }
 $script:Shot = {
     param($Win, $Name)
     if (-not $Shots -or -not $Win) { return }
@@ -110,7 +109,7 @@ $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name;
 & $add 'frames' {
     $R['idle_cpu_pct_of_core'] = [Math]::Round(100 * ((Get-Process -Id $PID).TotalProcessorTime.TotalMilliseconds - $script:Cpu0) / ([Heart]::Now - $script:C0), 1)
     # how smooth is it while something moves: the app's own progress bar, over the map with its pulses
-    Start-SshLanBusyMotion; [Heart]::FramesOn() } { ([Heart]::Now - $script:T0) -gt 5000 }
+    Start-SshLanBusyMotion; [Heart]::FramesOn() } { ([Heart]::Now - $script:T0) -gt 10000 }
 if ($Trace) {
     $keep = @($steps.ToArray() | Where-Object { $_.Name -in 'startup', 'first_scan', 'test_button', 'find_ssh_hosts' }); $steps.Clear(); foreach ($k in $keep) { $steps.Enqueue($k) }
     $say = { param($What) $fr = [Heart]::FramesOff(); $pc = [Heart]::Pictures(); Write-Host ("  frames {0}: arrived p50 {1:0.0} p95 {2:0.0}, pictures p50 {3:0.0} p95 {4:0.0}, {5}" -f $What, $fr[0], $fr[1], $pc[0], $pc[1], $fr[2]); Write-Host "    $([Heart]::Late())" }
@@ -175,7 +174,7 @@ $script:Finish = {
     [pscustomobject]$R | ConvertTo-Json | Set-Content -LiteralPath $Out -Encoding UTF8
     [Environment]::Exit(0)
 }
-$script:Drive = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Background)
+$script:Drive = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
 $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20)
 $script:Drive.Add_Tick({
     try {

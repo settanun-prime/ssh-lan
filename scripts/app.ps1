@@ -113,7 +113,7 @@ function Show-Problem([string]$Text) {
     $toast.Visibility = 'Visible'
     Start-Fade $toast 0 120
     if (-not $script:ToastTimer) {
-        $script:ToastTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $script:ToastTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
         $script:ToastTimer.Interval = [TimeSpan]::FromSeconds(6)
         $script:ToastTimer.Add_Tick({ $script:ToastTimer.Stop(); (Find 'Toast').Visibility = 'Collapsed' })
     }
@@ -619,12 +619,13 @@ $window.Add_Loaded({
         }
     } catch { }
     Update-SshLanUpdateButton
-    $script:UpdateTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $script:UpdateTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $script:UpdateTimer.Interval = [TimeSpan]::FromSeconds(10)
     $script:UpdateTimer.Add_Tick({ Update-SshLanUpdateButton })
     $script:UpdateTimer.Start()
     if ($script:ChromeStarted) { return }
     $script:ChromeStarted = $true
-    $window.Dispatcher.BeginInvoke([System.Action]{ Start-VisibleChrome }, [System.Windows.Threading.DispatcherPriority]::ApplicationIdle) | Out-Null
+    # after the first frame. Not "when idle": the scan's moving bar starts at once, and an app that draws all the time is never idle
+    $window.Dispatcher.BeginInvoke([System.Action]{ Start-VisibleChrome }, [System.Windows.Threading.DispatcherPriority]::Input) | Out-Null
 })
 $window.ShowDialog() | Out-Null

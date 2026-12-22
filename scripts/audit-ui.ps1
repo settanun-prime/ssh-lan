@@ -123,7 +123,7 @@ function Start-AuditRun([object[]]$Devices, [string]$ExitNode = '') {
     }).AddArgument($root).AddArgument(@($Devices)).AddArgument($ExitNode)
     $script:AuditHandle = $script:AuditPs.BeginInvoke()
     $script:AuditStarted = Get-Date
-    $script:AuditTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $script:AuditTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $script:AuditTimer.Interval = [TimeSpan]::FromMilliseconds(250)
     $script:AuditTimer.Add_Tick({
         if (-not $script:AuditWin) { $script:AuditTimer.Stop(); return }
@@ -320,7 +320,7 @@ function Start-AuditSwitchNext {
     $script:AuditActHandle = $script:AuditActPs.BeginInvoke()
     if ($script:AuditActTimer) { $script:AuditActTimer.Stop() }
     $gen = ++$script:AuditActGen
-    $script:AuditActTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $script:AuditActTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $script:AuditActTimer.Interval = [TimeSpan]::FromMilliseconds(250)
     $script:AuditActTimer.Tag = $gen
     # A tick already queued on the previous timer carries that timer as sender, so its old tag no longer matches.

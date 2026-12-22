@@ -326,7 +326,11 @@ function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
             Start-MapAnim $b ([Windows.Controls.Canvas]::LeftProperty) $startX $Place.X 600
             Start-MapAnim $b ([Windows.Controls.Canvas]::TopProperty) $startY $Place.Y 600
         }
-        if ($Node.Online -and -not $small) { Start-MapAnim $live ([Windows.UIElement]::OpacityProperty) 1 0.25 1200 0 -Forever -Reverse -Linear }
+        if ($Node.Online -and -not $small) {
+            # one brush for all of them: they pulse together, and the map is drawn once per step instead of once per device
+            if (-not $script:MapPulse) { $script:MapPulse = New-MapBrush '#4ADE80' -Own; Start-MapAnim $script:MapPulse ([Windows.Media.Brush]::OpacityProperty) 1 0.25 1200 0 -Forever -Reverse -Linear }
+            $live.Fill = $script:MapPulse
+        }
         if ($Node.Color -eq 'red') { Start-MapAnim $dot ([Windows.UIElement]::OpacityProperty) 1 0.3 1000 0 -Forever -Reverse -Linear }
     }
     $b.Add_MouseEnter($script:MapNodeEnter)
@@ -344,7 +348,7 @@ function Get-MapNode([string]$Key) { @(@($script:MapModel.Nodes) + @($script:Map
 function Start-MapHover($El) {
     Stop-MapHover
     $script:MapHoverEl = $El
-    $script:MapHoverTimer = [Windows.Threading.DispatcherTimer]::new()
+    $script:MapHoverTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $script:MapHoverTimer.Interval = [TimeSpan]::FromMilliseconds(300)
     $script:MapHoverTimer.Add_Tick({ $script:MapHoverTimer.Stop(); Show-MapCard $script:MapHoverEl })
     $script:MapHoverTimer.Start()
@@ -848,7 +852,7 @@ function Start-MapControl([string]$Key, [string]$Mode, $Finding, $Switch, [strin
     $script:MapActHandle = $script:MapActPs.BeginInvoke()
     if ($script:MapActTimer) { $script:MapActTimer.Stop() }
     $gen = ++$script:MapActGen
-    $script:MapActTimer = New-Object Windows.Threading.DispatcherTimer
+    $script:MapActTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $script:MapActTimer.Interval = [TimeSpan]::FromMilliseconds(250)
     $script:MapActTimer.Tag = $gen
     $script:MapActTimer.Add_Tick({
@@ -947,7 +951,7 @@ function Update-MapTempClocks {
 
 function Start-MapTempClock {
     if ($script:MapTempTimer) { return }
-    $script:MapTempTimer = New-Object Windows.Threading.DispatcherTimer
+    $script:MapTempTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $script:MapTempTimer.Interval = [TimeSpan]::FromSeconds(30)
     $script:MapTempTimer.Add_Tick({ if ($script:MapWin) { Update-MapTempClocks } })
     $script:MapTempTimer.Start()
@@ -1155,7 +1159,7 @@ function Start-MapFlowTimer {
     if ($script:MapFlowTimer) { return }
     # the first sample waits its turn behind the window's own start
     $script:MapFlowLast = Get-Date
-    $script:MapFlowTimer = New-Object Windows.Threading.DispatcherTimer
+    $script:MapFlowTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $script:MapFlowTimer.Interval = [TimeSpan]::FromMilliseconds(500)
     $script:MapFlowTimer.Add_Tick({ try { Update-MapFlow } catch { } })
     $script:MapFlowTimer.Start()
@@ -1341,7 +1345,7 @@ $script:MapWarmAction = [Action]{
 function Start-MapWarm {
     if (-not $script:MapWarmQ.Count) { return }
     if (-not $script:MapWarmTimer) {
-        $script:MapWarmTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::ApplicationIdle)
+        $script:MapWarmTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
         $script:MapWarmTimer.Interval = [TimeSpan]::FromMilliseconds(15)
         $script:MapWarmTimer.Add_Tick({ $script:MapWarmTimer.Stop(); $script:MapWarmAction.Invoke() })
     }
@@ -1354,7 +1358,7 @@ function Start-MapFirstScan {
     (Find-Map 'MapEmpty').Visibility = 'Visible'
     foreach ($w in 'text', 'motion', 'shape', 'anchors', 'edge', 'node') { $script:MapWarmQ.Enqueue($w) }
     Start-MapWarm
-    $t = New-Object Windows.Threading.DispatcherTimer
+    $t = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $t.Interval = [TimeSpan]::FromMilliseconds(200)
     $t.Add_Tick({ param($s, $e) $s.Stop(); if ($script:MapWin -and -not $script:MapPs) { Start-MapRefresh $script:MapDevices } })
     $t.Start()
@@ -1427,7 +1431,7 @@ function Start-MapRefresh([object[]]$Devices, [switch]$Keep) {
     if ($Keep) { return }
     [void](Start-UiWork $script:MapFacts @{ box = $box; local = $(if ($script:MapData) { $script:MapData.Local } else { $null }) })
     if (-not $script:MapTimer) {
-        $script:MapTimer = New-Object Windows.Threading.DispatcherTimer
+        $script:MapTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
         $script:MapTimer.Interval = [TimeSpan]::FromMilliseconds(500)
         $script:MapTimer.Add_Tick({
             if (-not $script:MapWin -or -not $script:MapPs) { $script:MapTimer.Stop(); return }
@@ -1603,7 +1607,7 @@ $script:MapStepAction = [Action]{
 function Start-MapStep {
     if ($script:MapStepping) { return }
     $script:MapStepping = $true
-    [void]([Windows.Threading.Dispatcher]::CurrentDispatcher).BeginInvoke([Windows.Threading.DispatcherPriority]::Background, $script:MapStepAction)
+    [void]([Windows.Threading.Dispatcher]::CurrentDispatcher).BeginInvoke([Windows.Threading.DispatcherPriority]::Input, $script:MapStepAction)
 }
 
 # Builds the queued edges and devices for ~15 ms, then lets input and rendering through (Start-MapStep runs at Background
@@ -1770,12 +1774,12 @@ function Show-MapWindow([object[]]$Devices, $Into) {
     (Find-Map 'BtnSideAudit').Add_Click({ Show-AuditWindow $script:MapDevices })
 
     # every 30 s: rescan quietly; known devices stay still, new ones arrive with their entrance
-    $script:MapAuto = New-Object Windows.Threading.DispatcherTimer
+    $script:MapAuto = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $script:MapAuto.Interval = [TimeSpan]::FromSeconds(30)
     $script:MapAuto.Add_Tick({ if ($script:MapWin -and -not $script:MapPs -and -not $script:ScanPs -and $script:MapShell.IsActive -and (Find-Map 'MapScroll').IsVisible) { Start-MapRefresh @() } })
     # the map area changed size (window resized, side panel opened or closed): lay it out again for the new width
     # (once the size has settled: while an edge is being dragged every step would start the whole drawing again)
-    $script:MapSizeTimer = New-Object Windows.Threading.DispatcherTimer
+    $script:MapSizeTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $script:MapSizeTimer.Interval = [TimeSpan]::FromMilliseconds(120)
     $script:MapSizeTimer.Add_Tick({ $script:MapSizeTimer.Stop(); if ($script:MapWin -and $script:MapModel -and (Get-MapLayoutWidth) -ne $script:MapDrawnWidth) { Show-MapLayout } })
     (Find-Map 'MapScroll').Add_SizeChanged({ param($s, $e) if ($script:MapModel -and $e.WidthChanged) { $script:MapSizeTimer.Stop(); $script:MapSizeTimer.Start() } })

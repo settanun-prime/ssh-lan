@@ -76,7 +76,8 @@ function Invoke-UiJob($job, $rs) {
     $script:UiJobs.Add($job)
     if ($rs -and "$($rs.RunspaceStateInfo.State)" -eq 'Opened') { Start-UiJobNow $job }
     if (-not $script:UiPump) {
-        $script:UiPump = New-Object System.Windows.Threading.DispatcherTimer
+        # Input, not the usual Background: while something moves on screen WPF can leave Background work waiting for seconds
+        $script:UiPump = [System.Windows.Threading.DispatcherTimer]::new([System.Windows.Threading.DispatcherPriority]::Input)
         $script:UiPump.Interval = [TimeSpan]::FromMilliseconds(15)
         $script:UiPump.Add_Tick({ Step-UiJobs })
     }
