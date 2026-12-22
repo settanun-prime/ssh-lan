@@ -146,8 +146,10 @@ Step 'เชื่อมเครื่องอื่น' 'PairList' 'กดช
 Step 'เชื่อมเครื่องอื่น' 'BtnPair' 'รหัสผ่านผิด' { $script:Pw = $env:SSHLAN_TEST_PW; $env:SSHLAN_TEST_PW = 'wrong'; & $typed; (Find-Connect 'PairBox').Text = "peer@$one"; Btn (Find-Connect 'BtnPair') } { $env:SSHLAN_TEST_PW = $script:Pw; Said 'ไม่สำเร็จ'; Want ((Find-Connect 'PairNote').IsVisible) 'the reason is not in the window' ; 'บอกเหตุผลในหน้าต่างเดิม' }
 Step 'เชื่อมเครื่องอื่น' 'BtnPair,PairBoth' 'จับคู่สองทางด้วยรหัสผ่านครั้งเดียว' { & $typed; (Find-Connect 'PairBoth').IsChecked = $true; Btn (Find-Connect 'BtnPair') } {
     & $untyped; Want ((Ask 'pc-one') -eq 'PC-ONE') "ssh pc-one: $(Ask 'pc-one')"
-    $me = Get-SshLanPrimaryLanIp; $back = OnPc 'PC-ONE' "& ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new -i `$env:USERPROFILE\.ssh\$($script:SshLanCfg.identityFile) $env:USERNAME@$me hostname"
-    Said 'เครื่องนั้นเข้าเครื่องนี้ได้แล้ว'; Want ($back -match [regex]::Escape($env:COMPUTERNAME)) "from PC-ONE back into this PC: $back"; 'ssh pc-one เข้าได้ด้วยกุญแจ และเครื่องนั้นเข้ากลับมาได้' }
+    # exactly what the window tells the person to type over there, nothing added to help it
+    Said 'เครื่องนั้นเข้าเครื่องนี้ได้แล้ว'; $type = [regex]::Match((LogText), 'ที่เครื่องนั้นพิมพ์\s+(ssh \S+)').Groups[1].Value
+    $back = OnPc 'PC-ONE' "$($type -replace '^ssh', 'ssh -n -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new') hostname 2>&1 | Out-String"
+    Want ($back -match [regex]::Escape($env:COMPUTERNAME)) "from PC-ONE back into this PC: $back"; 'ssh pc-one เข้าได้ด้วยกุญแจ และเครื่องนั้นเข้ากลับมาได้' }
 Step 'แผงเครื่อง' 'BtnSideSsh' 'เปิด SSH' { Pick $one; Btn (Find-Map 'BtnSideSsh') } {
     $s = @(Started 'ssh.exe' | Where-Object { $_.CommandLine -match 'pc-one' }); $c = @(Get-NetTCPConnection -RemoteAddress $one -RemotePort 22 -State Established -ErrorAction SilentlyContinue); EndAll 'ssh.exe'; Started 'powershell.exe' | Where-Object { (Decode $_.CommandLine) -match 'pc-one' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
     Want ($s.Count -and $c.Count) "windows $($s.Count), connections $($c.Count)"; 'หน้าต่าง SSH เปิดและต่อเข้าเครื่องนั้นอยู่' } { (Quiet) -and ((Get-Date) - $script:StepAt).TotalSeconds -gt 9 }
