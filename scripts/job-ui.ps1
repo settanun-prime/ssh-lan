@@ -35,8 +35,8 @@ if (-not $global:SshLanUiWorker) {
     }
     $global:SshLanUiWorker = $true
 }
-# behind the window's own thread when both want the processor
-try { [Threading.Thread]::CurrentThread.Priority = 'BelowNormal' } catch { }
+# behind the window's own drawing when both want the processor, unless someone is looking at the empty place the answer goes in
+try { [Threading.Thread]::CurrentThread.Priority = $(if ($Job -and $Job.Quick) { 'Normal' } else { 'BelowNormal' }) } catch { }
 if (-not $Job) { return }
 $global:UiJob = $Job
 & {
@@ -53,10 +53,10 @@ function Initialize-UiWorkers([int]$Count = 1) { for ($i = 0; $i -lt $Count; $i+
 
 # $Work runs in a worker with the variables in $With; $Then gets the finished job on the window's thread:
 # .Result = what the work returned, .Out = what it put in $Out, .Error = why it failed ('' when it did not), .With
-# -Log: every line the work writes goes to the log instead of .Result
-function Start-UiWork([scriptblock]$Work, [hashtable]$With = @{}, [scriptblock]$Then = $null, [scriptblock]$On = $null, [switch]$Log) {
+# -Log: every line the work writes goes to the log instead of .Result. -Quick: a short piece of work the person is waiting for
+function Start-UiWork([scriptblock]$Work, [hashtable]$With = @{}, [scriptblock]$Then = $null, [scriptblock]$On = $null, [switch]$Log, [switch]$Quick) {
     $job = @{
-        Text = "$Work"; With = $With; Then = $Then; On = $On; Log = [bool]$Log; Out = [hashtable]::Synchronized(@{})
+        Text = "$Work"; With = $With; Then = $Then; On = $On; Log = [bool]$Log; Quick = [bool]$Quick; Out = [hashtable]::Synchronized(@{})
         Q = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'; Result = @(); Error = ''; Rs = $null; Making = $null; Ps = $null; Handle = $null; Next = $null; Started = [datetime]::Now
     }
     # a worker that is still loading takes the job as the next thing it does: sooner than a new one could

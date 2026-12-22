@@ -1021,7 +1021,7 @@ function Stop-MapLoadMotion {
 # a freeze, so each is used once on a canvas nobody sees, one at a time, while the scan is still waiting for answers
 $script:MapWarm = {
     param($What)
-    if (-not $script:MapWin -or $script:MapDrawQ -or $script:MapEls.Count) { return }
+    if (-not $script:MapWin) { return }
     $script:MapInto = [Windows.Controls.Canvas]::new()
     $spot = @{ X = 0; Y = 0; W = 120; H = 90 }
     try {
@@ -1050,7 +1050,18 @@ function Start-MapFirstScan {
     (Find-Map 'MapEmpty').Visibility = 'Visible'
     Add-UiLater { if ($script:MapWin) { Start-MapLoadMotion } }
     Add-UiLater { if ($script:MapWin -and -not $script:MapPs) { Start-MapRefresh $script:MapDevices } }
-    foreach ($w in 'text', 'glyph', 'node', 'edge', 'internet', 'Identity', 'Network', 'Ports', 'Links', 'Safety') { Add-UiLater $script:MapWarm $w }
+    # with room between them: the start has enough to do, and two of these after one another are a freeze on a slow PC
+    $script:MapWarmQ = [Collections.Generic.Queue[string]]::new([string[]]('text', 'glyph', 'node', 'edge', 'internet', 'Identity', 'Network', 'Ports', 'Links', 'Safety'))
+    $script:MapWarmTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
+    $script:MapWarmTimer.Interval = [TimeSpan]::FromMilliseconds(120)
+    $script:MapWarmTimer.Add_Tick({
+        if ($script:MapDrawQ -or ($script:MapSideQ -and $script:MapSideQ.Count) -or $script:UiLater.Count) { return }
+        # the machines are there already: drawing them has done these
+        while ($script:MapWarmQ.Count -and $script:MapEls.Count -and $script:MapWarmQ.Peek() -cmatch '^[a-z]') { [void]$script:MapWarmQ.Dequeue() }
+        if ($script:MapWarmQ.Count) { & $script:MapWarm $script:MapWarmQ.Dequeue() }
+        if (-not $script:MapWarmQ.Count) { $script:MapWarmTimer.Stop() }
+    })
+    $script:MapWarmTimer.Start()
 }
 
 # the worker's part: rows -> model, signature and layout, so the window's thread only draws
@@ -1110,7 +1121,7 @@ function Start-MapRefresh([object[]]$Devices, [switch]$Keep) {
     $script:MapQuiet = [bool]$Keep
     $script:MapStarted = Get-Date
     $box = [hashtable]::Synchronized(@{ Facts = $null; Ready = New-Object Threading.ManualResetEvent $false })
-    $script:MapPs = Start-UiWork $script:MapWork @{
+    $script:MapPs = Start-UiWork -Quick:$Keep $script:MapWork @{
         devices = @($Devices | Where-Object { $_ }); scanRange = $script:MapRange; tableOn = ($script:MapView -eq 'list'); view = (Get-MapPicture); groupBy = $script:MapGroupBy; width = (Get-MapLayoutWidth)
         first = -not $script:MapModel; data = $(if ($Keep) { $script:MapData } else { $null }); box = $box
     } {
@@ -1198,6 +1209,7 @@ function Update-MapModel { if ($script:MapData) { Start-MapRefresh $script:MapDe
 # put a finished model on screen. -Early = machines seen so far, the scan is still running
 function Set-MapModel($Ready, [switch]$Early) {
     $Sig = [string]$Ready.Sig; $Layout = $Ready.Layout; $LayoutKey = [string]$Ready.LayoutKey
+    Start-MapFlowTimer   # nothing to show traffic on before this
     $script:MapModel = $Ready.Model
     $nodes = @($script:MapModel.Nodes)
     $on = 0; foreach ($n in $nodes) { if ($n.Online) { $on++ } }
@@ -1579,7 +1591,7 @@ function Show-MapWindow([object[]]$Devices, $Into) {
     $script:MapSizeTimer.Add_Tick({ $script:MapSizeTimer.Stop(); if ($script:MapWin -and $script:MapModel -and $script:MapView -ne 'list' -and (Get-MapLayoutWidth) -ne $script:MapDrawnWidth) { Show-MapLayout } })
     (Find-Map 'MapFrame').Add_SizeChanged({ param($s, $e) if ($script:MapModel -and $e.WidthChanged) { $script:MapSizeTimer.Stop(); $script:MapSizeTimer.Start() } })
     $script:MapShell.Add_Closed({
-        foreach ($t in $script:MapTimer, $script:MapAuto, $script:MapHoverTimer, $script:MapTempTimer, $script:MapActTimer, $script:MapFlowTimer, $script:MapSizeTimer) { try { if ($t) { $t.Stop() } } catch {} }
+        foreach ($t in $script:MapTimer, $script:MapAuto, $script:MapHoverTimer, $script:MapTempTimer, $script:MapActTimer, $script:MapFlowTimer, $script:MapSizeTimer, $script:MapWarmTimer) { try { if ($t) { $t.Stop() } } catch {} }
         Stop-MapFlowRead
         # a job still running ends in its own thread; waiting for it here would hold the window open
         try { if ($script:MapActPs) { [void]$script:MapActPs.BeginStop($null, $null) } } catch {}
@@ -1587,5 +1599,5 @@ function Show-MapWindow([object[]]$Devices, $Into) {
         $script:MapActPs = $null
         $script:MapWin = $null
     })
-    $script:MapShell.Add_Loaded({ Start-MapFirstScan; $script:MapAuto.Start(); Start-MapTempClock; Start-MapFlowTimer })
+    $script:MapShell.Add_Loaded({ Start-MapFirstScan; $script:MapAuto.Start(); Start-MapTempClock })
 }
