@@ -1,4 +1,4 @@
-. "$PSScriptRoot\assert.ps1"
+﻿. "$PSScriptRoot\assert.ps1"
 $env:SSH_LAN_DATA_DIR = Join-Path $env:TEMP 'sshlan-join-test'
 Remove-Item $env:SSH_LAN_DATA_DIR -Recurse -Force -ErrorAction SilentlyContinue
 . (Join-Path $TestRoot 'scripts\ssh-lan\join.ps1')
@@ -26,7 +26,8 @@ Assert-Equal (Test-Path $installDir) $installedBefore 'dry run installed nothing
 Assert-True ($log -match ' confirm fail') 'failed step logged'
 # USB join leaves its hello in the data folder for the inviter to read over SSH later
 $saved = Save-SshLanHelloFile
-Assert-Equal $saved (Join-Path $env:SSH_LAN_DATA_DIR 'hello.json') 'hello file path'
+# compared as files: TEMP can be a short 8.3 path on one side (RUNNER~1) and the long one on the other
+Assert-Equal (Get-Item -LiteralPath $saved).FullName (Get-Item -LiteralPath (Join-Path (Get-SshLanDataDirectory) 'hello.json')).FullName 'hello file path'
 $back = Get-Content $saved -Raw | ConvertFrom-Json
 Assert-Equal $back.hostname $env:COMPUTERNAME 'hello file content'
 Assert-True (Test-SshLanPublicKeyLine $back.pubkey) 'hello file pubkey'
