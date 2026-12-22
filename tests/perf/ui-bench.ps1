@@ -28,6 +28,7 @@ public static class Heart {
   static double last;
   public static void Frame(object s, EventArgs e) { var n = Now; if (last > 0) Frames.Add(n - last); last = n; }
   public static void FramesOn() { Frames.Clear(); last = 0; CompositionTarget.Rendering += Frame; }
+  [System.Runtime.InteropServices.DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint ms);
   public static double[] FramesOff() { CompositionTarget.Rendering -= Frame; var a = Frames.OrderBy(x => x).ToArray(); return a.Length == 0 ? new double[] { 0, 0, 0 } : new double[] { a[a.Length / 2], a[(int)((a.Length - 1) * 0.95)], a.Length }; }
 }
 '@
@@ -98,6 +99,31 @@ $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name;
 & $add 'run_command_dead' { (Find-Scan 'CmdBox').Text = 'hostname'; & $script:Press (Find-Scan 'BtnRun') } { & $script:Idle }
 & $add 'invite_start' { & $script:Press (Find-Scan 'BtnInvite') } { $script:Invite -and (& $script:Idle) } 30000
 & $add 'invite_stop' { & $script:Shot $script:ScanWin 'scan-invite'; & $script:Press (Find-Scan 'BtnStopInvite') } { -not $script:Invite -and -not $script:InviteClosing -and (& $script:Idle) }
+# does the title button fill the screen and give the old size back? (the version before had no such button)
+& $add 'maximize' { if (Find 'Maximize') { $script:W0 = $window.ActualWidth; & $script:Press (Find 'Maximize') } } { ([Heart]::Now - $script:T0) -gt 900 }
+& $add 'restore' {
+    if (Find 'Maximize') {
+        $R['maximized_width'] = [int]$window.ActualWidth; $R['screen_width'] = [int][Windows.SystemParameters]::WorkArea.Width
+        & $script:Shot $window 'main-maximized'; & $script:Press (Find 'Maximize')
+    }
+} { ([Heart]::Now - $script:T0) -gt 900 }
+# text that does not fit where it stands: every visible label of the main and the scan window
+& $add 'layout' {
+    if (Find 'Maximize') { $R['restored_ok'] = [Math]::Abs($window.ActualWidth - $script:W0) -lt 2 }
+    $cut = New-Object System.Collections.Generic.List[string]
+    $walk = {
+        param($el, $where)
+        if ($el -is [Windows.UIElement] -and -not $el.IsVisible) { return }
+        if ($el -is [Windows.Controls.TextBlock] -and $el.Text -and $el.ActualWidth -gt 0) {
+            $ft = New-Object Windows.Media.FormattedText $el.Text, ([Globalization.CultureInfo]::CurrentCulture), 'LeftToRight', (New-Object Windows.Media.Typeface $el.FontFamily, $el.FontStyle, $el.FontWeight, $el.FontStretch), $el.FontSize, ([Windows.Media.Brushes]::White), 1.0
+            if ("$($el.TextWrapping)" -eq 'NoWrap' -and $ft.WidthIncludingTrailingWhitespace -gt $el.ActualWidth + 2) { $cut.Add("${where}: '$($el.Text)' needs $([int]$ft.Width) has $([int]$el.ActualWidth)") }
+        }
+        for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($el); $i++) { & $walk ([Windows.Media.VisualTreeHelper]::GetChild($el, $i)) $where }
+    }
+    & $walk $window 'main'; & $walk $script:ScanWin 'scan'
+    $cut | ForEach-Object { Write-Host "cut off: $_" }
+    $R['labels_cut_off'] = $cut.Count
+} { $true }
 # not a speed: does what is typed in the range box reach the scan?
 & $add 'range_box' { (Find-Scan 'RangeBox').Text = '127.0.0.1'; & $script:Press (Find-Scan 'BtnScan') } { & $script:Idle } 90000
 & $add 'range_box_check' { $got = @((Find-Scan 'HostGrid').ItemsSource); $R['range_box_works'] = $got.Count -gt 0 -and @($got | Where-Object { $_.Ip -ne '127.0.0.1' }).Count -eq 0; $R['range_box_rows'] = $got.Count } { $true }
@@ -141,6 +167,9 @@ $script:Drive.Add_Tick({
         $script:Cur = $null
     } catch { Write-Host "[!] $($script:Cur.Name): $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)"; $R["$($script:Cur.Name)_error"] = $_.Exception.Message; $script:Cur = $null }
 })
+# Windows wakes a sleeping thread every 15.6 ms unless a program asks for finer steps, and with no screen to follow that is all a
+# frame can wait for: ask for 1 ms, for the empty window and for both versions of the app alike
+[void][Heart]::timeBeginPeriod(1)
 # the best this machine can do: the same frame count on a window with nothing in it, before the app starts
 $ew = New-Object Windows.Window; $ew.Width = 300; $ew.Height = 200; $ew.ShowInTaskbar = $false; $ew.Show()
 $pump = New-Object Windows.Threading.DispatcherFrame

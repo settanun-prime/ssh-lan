@@ -86,7 +86,7 @@ A `Host` entry is a name for a machine; `HostName` is only where it was last see
 
 **สแกน / ควบคุมเครื่องใน LAN** opens a scanner window, similar to an IP scanner: every device on the router's network, wired or Wi-Fi, with name, IP, MAC, a guess at the OS, open services (SSH, HTTP, HTTPS, SMB, RDP, VNC, 8080, plus FTP, Telnet, printers, cameras, MQTT, Chromecast, NAS and the industrial ports Modbus, S7, EtherNet/IP, OPC UA and BACnet) and whether it is already paired.
 
-Leave the range empty to scan every private network this PC is on, or type `192.0.2.0/24` or `192.0.2.1-254`. One sweep takes about 10 seconds: ping, a TCP check of the ports above, the ARP table (finds devices that block ping), reverse DNS and NetBIOS names. Devices seen before stay listed as offline, so Wake-on-LAN still knows their MAC (`devices.json` next to `config.json`).
+Leave the range empty to scan the network your router serves (not VirtualBox, VMware or WSL ones), or type another one, such as `192.0.2.0/24` or `192.0.2.1-254`, and press Enter. Machines remembered from earlier scans are listed at once, the ones that answer turn green within a second, and the details follow; a /24 takes 2 to 7 seconds: ping, a TCP check of the ports above, the ARP table (finds devices that block ping), reverse DNS and NetBIOS names. Devices seen before stay listed as offline, so Wake-on-LAN still knows their MAC (`devices.json` next to `config.json`).
 
 On the selected device: open an SSH terminal (double-click the row), pair (two-way by default), Remote Desktop, web page, file shares, Wake-on-LAN, copy IP, run a command over SSH, restart or shut down (asks first). Commands, restart and shutdown use your key, so pair first; on Linux/macOS power commands need `sudo` without a password.
 
@@ -107,6 +107,7 @@ The map is the first thing the main window shows (tab **แผนผังเค
 - **Icons from evidence.** Router = default gateway; desktop / laptop / server = the chassis type the machine reports (this PC reads its own, paired machines through the audit), or a Linux box that boots to `multi-user.target`; printer = ports 631/9100/515; camera = 554; TV = 8008/8009/7000; NAS = 5000/5001 with 445; PLC = 502/102/44818; HMI = a name starting with HMI; phone = Tailscale says android/iOS, or a random MAC with no open port. Anything else is "ไม่ทราบชนิด". Pick a kind yourself in the side panel and it is kept in `devices.json`.
 - **Lines.** Solid = cable, dashed = Wi-Fi, faint dots = not known (only audited machines report it). Green with a running dot = paired over SSH. A purple **TS** mark on a box means that machine is on the tailnet (not that every peer can reach every service — check ports in the side panel). Off-LAN Tailscale peers sit in the top-right group. The corner dot is the device's audit colour.
 - **Hover** a device for a card; **click** it for the full record (names and where each came from, kind and its evidence, addresses, ports with their audit colour, SSH pairing) with buttons for SSH, pairing, diagnosis, the audit and the kind.
+- **F5** scans again, on the map and in the scanner window.
 - **Motion** has one meaning each: a cable drawing out and a device floating up = found, tiles sliding = regrouped, running dot = data can flow, slow pulse = online, slow red blink = a risky port. Known devices do not replay it when the map refreshes (every 30 seconds while the window is in front). With Windows' "show animations" off, the map stays still.
 - **Export as SVG.** **บันทึก SVG** in the map toolbar writes the picture on screen to one standalone file: a light poster with the same layout, cable width from the link speed a machine reports (100M–10G, the default width when nobody reports one), SSH and internet lines as their own kind, the audit colour on each card border, then a legend and the audit time. Real IPv4 addresses and MACs are replaced before anything is written (192.0.2.x for the LAN, 100.64.0.x for the tailnet, 02:00:00:… for MACs), so the file can be sent on; `ConvertTo-SshLanMapSvg -Unredacted` keeps the real values.
 
@@ -201,12 +202,12 @@ Nothing about your machines is hard-coded. A client finds the server by itself: 
 
 ## Version
 
-Current version: **0.6.56** (a name now follows the machine instead of its address; 0.6.46 added the network map, 0.5.0 the security audit, 0.4.0 inviting machines, 0.3.0 the LAN scanner and device control, 0.2.0 pairing and macOS, 0.1.0 was the first release). The **รีเฟรช** button in the window header reopens the app on the code in its folder; when `VERSION` there is newer than the running window it turns yellow and reads **อัปเดตเป็น vX** (checked every 10 seconds, an admin window comes back as admin). The version lives in [`VERSION`](VERSION) and is shown in the window title, the Linux menu and the built exe's file properties. Change that file (and the version in `scripts/app.manifest`) to release a new one.
+Current version: **0.6.57** (the window no longer freezes while it works, and scans finish in seconds; 0.6.5x a name follows the machine instead of its address; 0.6.46 added the network map, 0.5.0 the security audit, 0.4.0 inviting machines, 0.3.0 the LAN scanner and device control, 0.2.0 pairing and macOS, 0.1.0 was the first release). The **รีเฟรช** button in the window header reopens the app on the code in its folder; when `VERSION` there is newer than the running window it turns yellow and reads **อัปเดตเป็น vX** (checked every 10 seconds, an admin window comes back as admin). The version lives in [`VERSION`](VERSION) and is shown in the window title, the Linux menu and the built exe's file properties. Change that file (and the version in `scripts/app.manifest`) to release a new one.
 
 ## Security notes
 
 - Nothing secret is stored in this repo. Keys live in your own `~/.ssh`, settings in `%LocalAppData%`.
-- Hardening writes `PasswordAuthentication no`, `AuthenticationMethods publickey`, `MaxAuthTries 3` and `AllowUsers <you>` to `sshd_config`, after saving a timestamped backup next to it.
+- Hardening writes `PasswordAuthentication no`, `AuthenticationMethods publickey`, `MaxAuthTries 3` and `AllowUsers <you>` to `sshd_config`, above the first `Match` line so they hold for every user, after saving a timestamped backup next to it; a server that is already running is restarted so the rules count at once.
 - Clients connect with `StrictHostKeyChecking accept-new`: the first connection to a host is trusted, later key changes are refused.
 - An ssh name is only re-pointed at a new address after the machine's MAC or its pinned host key says it is the same machine; a pinned key that matches nowhere stops the move instead of guessing.
 - Every machine makes its own key pair; pairing sends only public keys, and a private key is never copied from another machine.
@@ -218,6 +219,7 @@ Current version: **0.6.56** (a name now follows the machine instead of its addre
 scripts/app.ps1            window logic
 VERSION                    release number
 scripts/ssh-lan-ui.xaml    look and motion
+scripts/job-ui.ps1         background jobs: everything slow runs here, never on the window's thread
 scripts/scan-ui.ps1        LAN scanner window logic (ssh-lan-scan.xaml)
 scripts/audit-ui.ps1       security audit window logic (ssh-lan-audit.xaml)
 scripts/topology-ui.ps1    network map window (ssh-lan-topology.xaml)
@@ -230,6 +232,7 @@ scripts/ssh-lan/invite.ps1 invite server, join package, pairing a joined machine
 scripts/ssh-lan/join.ps1   runs on the joining machine (started by join.cmd)
 scripts/ssh-lan/join.*.template  join.cmd (Windows) and join.sh (Linux/macOS)
 tests/                     run.ps1 runs every *.tests.ps1 in Windows PowerShell 5.1
+tests/perf/                measures the app on real Windows against the limits in docs/PERFORMANCE.md
 scripts/launcher.cs        tiny exe that starts app.ps1
 scripts/build-launcher.ps1 builds the icon and the exe
 assets/                    logo and icon

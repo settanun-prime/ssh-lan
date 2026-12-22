@@ -1007,12 +1007,15 @@ function Get-SshLanSshBanner([string]$Ip) {
     } catch { return '' } finally { $c.Close() }
 }
 
-# what a machine says on a connection that is already open: the SSH greeting (22), or the web page's title and server (80, 8080).
-# every machine is asked at the same time, so a slow one costs one wait and not one wait each
-function Read-SshLanGreetings([object[]]$Conns, [int]$Ms = 1000) {
-    $said = @{}
-    $left = New-Object System.Collections.Generic.List[object]
-    foreach ($j in $Conns) {
+# what a machine says on a connection the port check has just opened: the SSH greeting (22), or the web page's title and server
+# (80, 8080). Asked the moment the port answers, all machines at once, so a slow one costs one wait and not one wait each, and
+# a small device that hangs up on a silent caller is not kept waiting. $Talk = @{ Wait = connections; Open = list; Said = @{} }
+function Step-SshLanGreetings([hashtable]$Talk, [int]$Ms = 1000) {
+    for ($i = $Talk.Wait.Count - 1; $i -ge 0; $i--) {
+        $j = $Talk.Wait[$i]
+        if (-not $j.Task.IsCompleted) { continue }
+        $Talk.Wait.RemoveAt($i)
+        if ($j.Task.IsFaulted -or -not $j.Client.Connected) { continue }
         try {
             $s = $j.Client.GetStream()
             if ($j.Port -ne 22) {
@@ -1020,30 +1023,23 @@ function Read-SshLanGreetings([object[]]$Conns, [int]$Ms = 1000) {
                 $s.Write($req, 0, $req.Length)
             }
             $buf = [byte[]]::new($(if ($j.Port -eq 22) { 512 } else { 8192 }))
-            $left.Add([pscustomobject]@{ Conn = $j; Stream = $s; Buf = $buf; N = 0; Task = $s.ReadAsync($buf, 0, $buf.Length) })
-        } catch { $j.Client.Close() }
+            $Talk.Open.Add([pscustomobject]@{ Conn = $j; Stream = $s; Buf = $buf; N = 0; Clock = [Diagnostics.Stopwatch]::StartNew(); Task = $s.ReadAsync($buf, 0, $buf.Length) })
+        } catch { }
     }
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    while ($left.Count) {
-        $over = $clock.ElapsedMilliseconds -ge $Ms
-        for ($i = $left.Count - 1; $i -ge 0; $i--) {
-            $r = $left[$i]
-            $done = $over
-            if ($r.Task.IsCompleted) {
-                $got = if ($r.Task.IsFaulted -or $r.Task.IsCanceled) { 0 } else { [int]$r.Task.Result }
-                $r.N += $got
-                if (-not $got -or $r.N -ge $r.Buf.Length -or ($r.Conn.Port -eq 22 -and $r.Buf[0..($r.N - 1)] -contains 10)) { $done = $true }
-                elseif (-not $over) { try { $r.Task = $r.Stream.ReadAsync($r.Buf, $r.N, $r.Buf.Length - $r.N) } catch { $done = $true } }
-            }
-            if (-not $done) { continue }
-            $text = [Text.Encoding]::UTF8.GetString($r.Buf, 0, $r.N)
-            $said["$($r.Conn.Ip)|$($r.Conn.Port)"] = $(if ($r.Conn.Port -eq 22) { ($text -split "`r?`n")[0] } else { ConvertTo-SshLanWebHint $text })
-            $r.Conn.Client.Close()
-            $left.RemoveAt($i)
+    for ($i = $Talk.Open.Count - 1; $i -ge 0; $i--) {
+        $r = $Talk.Open[$i]
+        $done = $r.Clock.ElapsedMilliseconds -ge $Ms
+        if ($r.Task.IsCompleted) {
+            $got = if ($r.Task.IsFaulted -or $r.Task.IsCanceled) { 0 } else { [int]$r.Task.Result }
+            $r.N += $got
+            if (-not $got -or $r.N -ge $r.Buf.Length -or ($r.Conn.Port -eq 22 -and $r.Buf[0..($r.N - 1)] -contains 10)) { $done = $true }
+            elseif (-not $done) { try { $r.Task = $r.Stream.ReadAsync($r.Buf, $r.N, $r.Buf.Length - $r.N) } catch { $done = $true } }
         }
-        if ($left.Count) { Start-Sleep -Milliseconds 20 }
+        if (-not $done) { continue }
+        $text = [Text.Encoding]::UTF8.GetString($r.Buf, 0, $r.N)
+        $Talk.Said["$($r.Conn.Ip)|$($r.Conn.Port)"] = $(if ($r.Conn.Port -eq 22) { ($text -split "`r?`n")[0] } else { ConvertTo-SshLanWebHint $text })
+        $Talk.Open.RemoveAt($i)
     }
-    return $said
 }
 
 # NetBIOS node status (UDP 137): Windows machines answer with their name even when the router has no reverse DNS
@@ -1664,6 +1660,7 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
     & $report
 
     $conns = New-Object System.Collections.Generic.List[object]
+    $talk = @{ Wait = New-Object System.Collections.Generic.List[object]; Open = New-Object System.Collections.Generic.List[object]; Said = @{} }
     $dns = @{}
     # one machine answered: ask its ports and its name straight away, while the rest of the sweep is still running
     $probe = {
@@ -1674,7 +1671,9 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
         if (-not $plan[$ip].probePorts) { return }
         foreach ($p in $ports) {
             $c = [System.Net.Sockets.TcpClient]::new()
-            $conns.Add([pscustomobject]@{ Ip = $ip; Port = $p; Client = $c; Task = $c.ConnectAsync($ip, $p) })
+            $j = [pscustomobject]@{ Ip = $ip; Port = $p; Client = $c; Task = $c.ConnectAsync($ip, $p) }
+            $conns.Add($j)
+            if ($p -in 22, 80, 8080) { $talk.Wait.Add($j) }
         }
     }
     $pinged = @{}
@@ -1693,6 +1692,7 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
             $w.Pinger.Dispose()
         }
         if ($new) { & $report }
+        Step-SshLanGreetings $talk
     }
     # normal addresses first, all together; safe ones after them, one at a time, never more than 20 a second
     foreach ($ip in @(@($ips | Where-Object { -not $plan[$_].pingDelayMs }) + @($ips | Where-Object { $plan[$_].pingDelayMs }))) {
@@ -1737,23 +1737,26 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
     # NetBIOS goes out with the ports and is read after them; safe ranges get nothing but ARP and ping
     $nb = Start-SshLanNetBiosQuery @($live.Keys | Where-Object { $plan[$_].probePorts })
     $clock.Restart()
-    if ($conns.Count) { try { [void][Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($conns | ForEach-Object { $_.Task }), 1500) } catch { } }
+    $dials = [Threading.Tasks.Task[]]@($conns | ForEach-Object { $_.Task })
+    while ($dials.Count -and $clock.ElapsedMilliseconds -lt 1500) {
+        $all = $false
+        try { $all = [Threading.Tasks.Task]::WaitAll($dials, 25) } catch { $all = $true }
+        Step-SshLanGreetings $talk
+        if ($all) { break }
+    }
 
     $open = @{}
-    $talk = New-Object System.Collections.Generic.List[object]
     foreach ($j in $conns) {
-        $keep = $false
         if ($j.Task.IsCompleted -and -not $j.Task.IsFaulted -and $j.Client.Connected) {
             if (-not $open.ContainsKey($j.Ip)) { $open[$j.Ip] = New-Object System.Collections.Generic.List[int] }
             $open[$j.Ip].Add($j.Port)
             $live[$j.Ip] = $true
-            # the connections that can say what the machine is stay open for one question
-            $keep = $j.Port -in 22, 80, 8080
         }
-        if ($keep) { $talk.Add($j) } else { $j.Client.Close() }
     }
+    while ($talk.Open.Count) { Step-SshLanGreetings $talk; if ($talk.Open.Count) { Start-Sleep -Milliseconds 20 } }
+    foreach ($j in $conns) { $j.Client.Close() }
+    $said = $talk.Said
     foreach ($x in $extra) { $live.Remove($x) }
-    $said = Read-SshLanGreetings $talk
     # the host keys that decide which name belongs to which machine: every machine in one question per port
     $keyProbe = @{}
     if ($paired.Count) {

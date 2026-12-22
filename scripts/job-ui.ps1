@@ -65,7 +65,7 @@ function Start-UiWork([scriptblock]$Work, [hashtable]$With = @{}, [scriptblock]$
     $script:UiJobs.Add($job)
     if (-not $script:UiPump) {
         $script:UiPump = New-Object System.Windows.Threading.DispatcherTimer
-        $script:UiPump.Interval = [TimeSpan]::FromMilliseconds(40)
+        $script:UiPump.Interval = [TimeSpan]::FromMilliseconds(15)
         $script:UiPump.Add_Tick({ Step-UiJobs })
     }
     # ticks only while something is running: an idle app does nothing

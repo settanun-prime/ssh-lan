@@ -1262,15 +1262,7 @@ function Select-MapNode([string]$Key) {
     $script:MapSideNode = $n
     $script:MapSideQ = New-Object 'System.Collections.Generic.Queue[string]'
     foreach ($part in 'Identity', 'Network', 'Ports', 'Links', 'Safety', 'Controls', 'Kind') { $script:MapSideQ.Enqueue($part) }
-    if (-not $script:MapSideTimer) {
-        $script:MapSideTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Background)
-        $script:MapSideTimer.Interval = [TimeSpan]::FromMilliseconds(1)
-        $script:MapSideTimer.Add_Tick({
-            if (-not $script:MapWin -or -not $script:MapSideQ.Count) { $script:MapSideTimer.Stop(); return }
-            try { & "Show-MapSide$($script:MapSideQ.Dequeue())" $script:MapSideNode } catch { Add-Log ('[!] ' + $_.Exception.Message) }
-        })
-    }
-    $script:MapSideTimer.Start()
+    Start-MapStep
 }
 
 function Start-MapLoadMotion([string]$Label = 'กำลังสแกน...') {
@@ -1307,7 +1299,7 @@ function Start-MapFirstScan {
     (Find-Map 'MapEmptyText').Text = 'กำลังมองหาเครื่องในวง LAN...'
     (Find-Map 'MapEmpty').Visibility = 'Visible'
     $t = New-Object Windows.Threading.DispatcherTimer
-    $t.Interval = [TimeSpan]::FromMilliseconds(700)
+    $t.Interval = [TimeSpan]::FromMilliseconds(200)
     $t.Add_Tick({ param($s, $e) $s.Stop(); if ($script:MapWin -and -not $script:MapPs) { Start-MapRefresh $script:MapDevices } })
     $t.Start()
 }
@@ -1433,7 +1425,6 @@ function Get-MapLayoutWidth {
 function Show-MapLayout {
     $canvas = Find-Map 'MapCanvas'
     # a build still running for the previous drawing must not land its elements on the canvas about to be cleared
-    if ($script:MapDrawTimer) { $script:MapDrawTimer.Stop() }
     $script:MapDrawQ = $null
     Stop-MapHover
     Stop-MapFlowDots
@@ -1519,23 +1510,31 @@ function Show-MapLayout {
         $intro = -not $script:MapSeen.ContainsKey($n.Key)
         $q.Enqueue(@{ Node = $n; Place = $p; Begin = ($order[$n.Key] * $stagger + $(if ($link) { 120 } else { 0 })); Intro = $intro })
     }
-    if (-not $script:MapDrawTimer) {
-        $script:MapDrawTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Background)
-        $script:MapDrawTimer.Interval = [TimeSpan]::FromMilliseconds(1)
-        $script:MapDrawTimer.Add_Tick({
-            try { Step-MapDraw } catch { $script:MapDrawQ = $null; $script:MapDrawTimer.Stop(); Add-Log ('[!] ' + $_.Exception.Message) }
-        })
-    }
     $script:MapDrawQ = $q
     $script:MapDrawClock = [Diagnostics.Stopwatch]::StartNew()
-    $script:MapDrawTimer.Start()
+    Start-MapStep
 }
 
-# Builds the queued edges and devices for ~15 ms, then lets input and rendering through (the timer runs at Background
+# the next slice of drawing or of the side panel, behind any waiting click or frame. Posted straight after the one before:
+# a timer only fires every 16 ms, so with one the window sat idle half of the time a map took to appear
+function Start-MapStep {
+    if ($script:MapStepping) { return }
+    $script:MapStepping = $true
+    [void]([Windows.Threading.Dispatcher]::CurrentDispatcher).BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [Action]{
+        $script:MapStepping = $false
+        try {
+            if ($script:MapDrawQ) { Step-MapDraw }
+            elseif ($script:MapWin -and $script:MapSideQ -and $script:MapSideQ.Count) { & "Show-MapSide$($script:MapSideQ.Dequeue())" $script:MapSideNode }
+        } catch { $script:MapDrawQ = $null; Add-Log ('[!] ' + $_.Exception.Message) }
+        if ($script:MapDrawQ -or ($script:MapWin -and $script:MapSideQ -and $script:MapSideQ.Count)) { Start-MapStep }
+    })
+}
+
+# Builds the queued edges and devices for ~15 ms, then lets input and rendering through (Start-MapStep runs at Background
 # priority). The entrance timeline of the one-turn build is kept: time already spent counts against each delay.
 function Step-MapDraw {
     $q = $script:MapDrawQ
-    if (-not $q -or -not $script:MapWin) { $script:MapDrawQ = $null; $script:MapDrawTimer.Stop(); return }
+    if (-not $q -or -not $script:MapWin) { $script:MapDrawQ = $null; return }
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($q.Count) {
         $w = $q.Dequeue()
@@ -1545,7 +1544,7 @@ function Step-MapDraw {
         else { Add-MapNode $w.Node $w.Place $begin $w.Intro; $script:MapSeen[$w.Node.Key] = $true }
         if ($sw.ElapsedMilliseconds -ge 15) { break }
     }
-    if (-not $q.Count) { $script:MapDrawTimer.Stop(); $script:MapDrawQ = $null }
+    if (-not $q.Count) { $script:MapDrawQ = $null }
 }
 
 # $Into = a ContentControl in the main window: the map lives there (the first thing the app shows);
@@ -1702,7 +1701,7 @@ function Show-MapWindow([object[]]$Devices, $Into) {
     $script:MapSizeTimer.Add_Tick({ $script:MapSizeTimer.Stop(); if ($script:MapWin -and $script:MapModel -and (Get-MapLayoutWidth) -ne $script:MapDrawnWidth) { Show-MapLayout } })
     (Find-Map 'MapScroll').Add_SizeChanged({ param($s, $e) if ($script:MapModel -and $e.WidthChanged) { $script:MapSizeTimer.Stop(); $script:MapSizeTimer.Start() } })
     $script:MapShell.Add_Closed({
-        foreach ($t in $script:MapTimer, $script:MapAuto, $script:MapHoverTimer, $script:MapTempTimer, $script:MapActTimer, $script:MapFlowTimer, $script:MapDrawTimer, $script:MapSideTimer, $script:MapSizeTimer) { try { if ($t) { $t.Stop() } } catch {} }
+        foreach ($t in $script:MapTimer, $script:MapAuto, $script:MapHoverTimer, $script:MapTempTimer, $script:MapActTimer, $script:MapFlowTimer, $script:MapSizeTimer) { try { if ($t) { $t.Stop() } } catch {} }
         Stop-MapFlowRead
         # a job still running ends in its own thread; waiting for it here would hold the window open
         try { if ($script:MapActPs) { [void]$script:MapActPs.BeginStop($null, $null) } } catch {}
