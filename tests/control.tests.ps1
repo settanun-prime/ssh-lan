@@ -122,9 +122,17 @@ try {
     Assert-True ($winClose -match "Enabled -eq 'True'") 'windows close disables by display name, never removes'
     Assert-True ($winClose -match "Direction -eq 'Inbound'") 'windows close disables by display name, never removes'
     Assert-True ($winClose -match "Action -eq 'Allow'") 'windows close disables by display name, never removes'
+    # names as Windows and installers make them come back whole, and are quoted
+    $ids = @((ConvertFrom-SshLanControlOutput "SSHLAN-RULE {6B29FC40-CA47-1067-B31D-00DD010662DA}`r`nSSHLAN-RULE TCP Query User{ABC}C:\my apps\o'app.exe").Rules)
+    Assert-Equal ($ids -join '|') "{6B29FC40-CA47-1067-B31D-00DD010662DA}|TCP Query User{ABC}C:\my apps\o'app.exe" 'rule names of any shape are remembered for undo'
+    $back = Get-SshLanControlScript 'Windows' 'reopen' @{ RuleIds = $ids }
+    Assert-True ($back -match "o''app\.exe'" -and $back -match 'Enable-NetFirewallRule') 'and asked for again, quoted'
+    Assert-Throws { Get-SshLanControlScript 'Windows' 'reopen' @{ RuleIds = @("a`nb") } } 'a name on two lines is not a name'
     Assert-True ($winClose -match 'Disable-NetFirewallRule') 'windows close disables by display name, never removes'
     Assert-True ($winClose -notmatch 'Remove-NetFirewallRule') 'windows close disables by display name, never removes'
-    Assert-Throws { Get-SshLanControlScript 'Windows' 'close' @{ Rule = "Allow'; Remove-NetFirewallRule" } } 'windows close disables by display name, never removes'
+    $odd = Get-SshLanControlScript 'Windows' 'close' @{ Rule = "Allow'; Remove-NetFirewallRule" }
+    Assert-Equal @([Management.Automation.PSParser]::Tokenize($odd, [ref]$null) | Where-Object { $_.Type -eq 'Command' -and $_.Content -like 'Remove*' }).Count 0 'a quote in a rule name stays part of the name, it starts no command'
+    Assert-Throws { Get-SshLanControlScript 'Windows' 'close' @{ Rule = "Allow`nRemove-NetFirewallRule" } } 'windows close disables by display name, never removes'
     Assert-Throws { Get-SshLanControlScript 'Linux' 'close' @{ Port = '8080;id' } } 'windows close disables by display name, never removes'
 
     $linClose = Get-SshLanControlScript 'Linux' 'close' @{ Port = 8080 }
@@ -162,6 +170,11 @@ try {
     $keepScript = Get-SshLanControlScript 'Linux' 'firewall-on' @{ Lan = '192.0.2.0/24'; Keep = [int[]]$plan.Keep }
     Assert-True ($keepScript -match 'port 80' -and $keepScript -match 'port 443' -and $keepScript -match 'port 9') 'firewall-on keeps listening ports, not docker, not 22'
     Assert-True ($keepScript -notmatch '8080' -and $keepScript -notmatch 'sshlan-keep-22') 'firewall-on keeps listening ports, not docker, not 22'
+    $keepWin = Get-SshLanControlScript 'Windows' 'firewall-on' @{ Keep = [int[]]$plan.Keep }
+    Assert-True ($keepWin -match 'sshlan-keep-22' -and $keepWin.IndexOf('sshlan-keep-22') -lt $keepWin.IndexOf('Set-NetFirewallProfile')) 'Windows firewall-on makes the way for SSH before it closes the rest'
+
+    Assert-True ($keepWin -match "-Name 'sshd-lan'" -and $keepWin -match 'SSH_CONNECTION') 'and does not widen the range chosen for SSH'
+    [void][scriptblock]::Create($keepWin)
 
     $emptyDir = Join-Path $env:TEMP ('ssh-lan-test-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $emptyDir | Out-Null
@@ -225,7 +238,8 @@ try {
     Assert-True ($win -match '-NoProfile -Command') 'windows expiry task named by spec'
     Assert-True ($win -match 'Remove-NetFirewallRule -Name') 'windows expiry task named by spec'
     Assert-True ($win -match 'Unregister-ScheduledTask') 'windows expiry task named by spec'
-    Assert-True ($win -match '2026-10-29 15:30') 'windows expiry task named by spec'
+    Assert-True ($win -match $at.ToUniversalTime().ToString('yyyy-MM-dd HH:mm')) 'windows expiry task named by spec'
+    Assert-True ($win.IndexOf('Register-ScheduledTask') -lt $win.IndexOf('New-NetFirewallRule')) 'windows: the closing task is in place before the port opens'
 
     $rdp = Get-SshLanTempOpenScript 'Windows' 3389 $at $true
     Assert-True ($rdp -match 'fDenyTSConnections') 'rdp saves and restores old values'
@@ -240,12 +254,14 @@ try {
     Assert-Throws { Get-SshLanTempOpenScript 'Linux' 3389 $at $true } 'rdp saves and restores old values'
 
     $lin = Get-SshLanTempOpenScript 'Linux' 22 $at $false
-    Assert-True ($lin -match "ufw allow from 100.64.0.0/10 to any port 22 proto tcp comment 'sshlan-temp-22-202610291530'") 'linux temp uses systemd-run at expiry'
-    Assert-True ($lin -match "systemd-run --unit=sshlan-temp-22-202610291530 --on-calendar='2026-10-29 15:30'") 'linux temp uses systemd-run at expiry'
-    Assert-True ($lin -match '/usr/sbin/ufw delete allow from 100.64.0.0/10 to any port 22 proto tcp') 'linux temp uses systemd-run at expiry'
-    Assert-True ($lin -match 'exit 77') 'linux temp uses systemd-run at expiry'
+    Assert-True ($lin -match "ufw allow from 100.64.0.0/10 to any port 22 proto tcp comment 'sshlan-temp-22-202610291530'") 'linux temp opens for the tailnet only, by the rules of the other scripts'
+    Assert-True ($lin -match "OnCalendar=$($at.ToUniversalTime().ToString('yyyy-MM-dd HH:mm')) UTC") 'linux temp: a timer at expiry, in UTC'
+    Assert-True ($lin -match 'Persistent=true') 'linux temp: the timer survives a restart'
+    Assert-True ($lin.IndexOf('enable --now sshlan-temp-22') -lt $lin.IndexOf("comment 'sshlan-temp-22")) 'linux temp: the timer is in place before the port opens'
+    Assert-True ($lin -match '/usr/sbin/ufw delete allow from 100.64.0.0/10 to any port 22 proto tcp') 'linux temp: the timer takes the rule away'
+    Assert-True ($lin -match 'exit 77') 'linux temp opens for the tailnet only, by the rules of the other scripts'
     $prelude = @((Get-SshLanLinuxFactsScript) -split "`n")[0].TrimEnd("`r")
-    Assert-True ($lin.StartsWith($prelude)) 'linux temp uses systemd-run at expiry'
+    Assert-True ($lin.StartsWith($prelude)) 'linux temp opens for the tailnet only, by the rules of the other scripts'
 
     $off = @{ mac = '02-00-00-00-00-0C'; ip = '192.0.2.30'; Name = 'box'; Note = 'เครื่องนี้'; Facts = @{ firewallOn = $false } }
     $offFlag = @{ Ran = $false }

@@ -21,7 +21,8 @@ param(
     [switch]$UninstallServer
 )
 $ErrorActionPreference = 'Stop'
-try { chcp 65001 > $null } catch {}
+# the app has no console to switch, and starting chcp costs time in every background thread
+if (-not $env:SSH_LAN_UI) { try { chcp 65001 > $null } catch {} }
 try {
     [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
     $OutputEncoding = [Console]::OutputEncoding
@@ -31,7 +32,8 @@ try {
 $script:SshLanCfg = Get-SshLanSettings
 
 # --- core ---
-function Test-SshLanAdmin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators') }
+# by number, not by name: the group is called something else on a Windows in another language
+function Test-SshLanAdmin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
 
 function Invoke-SshLanElevate {
     Write-Host 'This action needs Administrator.' -ForegroundColor Yellow
@@ -43,13 +45,46 @@ function Invoke-SshLanElevate {
 }
 
 function Assert-SshLanAdmin {
-    if (-not (Test-SshLanAdmin)) { Invoke-SshLanElevate }
+    if (Test-SshLanAdmin) { return }
+    # the window has no console to ask in: it offers the way there itself before it starts the work
+    if ($env:SSH_LAN_UI) { throw 'ต้องเปิดโปรแกรมแบบผู้ดูแลก่อน (ปุ่ม "เปิดใหม่แบบผู้ดูแล")' }
+    Invoke-SshLanElevate
+}
+
+$script:SshLanNoServer = 'เครื่องนี้ยังไม่มี OpenSSH Server ติดตั้งที่ การตั้งค่า > ระบบ > ฟีเจอร์เสริม > ดูฟีเจอร์ > OpenSSH Server แล้วลองอีกครั้ง'
+
+# is this account an administrator (whether or not it runs as one now)? sshd reads the keys of those from another file.
+# Asked of the account itself: listing the group fails on a PC that has a deleted account left in it
+# every change to who may come in is a firewall rule: with the service off Windows only says so in a long English error
+function Assert-SshLanFirewallService {
+    $svc = Get-Service mpssvc -ErrorAction SilentlyContinue
+    if (-not $svc -or "$($svc.Status)" -ne 'Running') { throw 'บริการไฟร์วอลล์ของ Windows (Windows Defender Firewall) หยุดอยู่ จึงตั้งไม่ได้ว่าใครเข้าได้ เปิดบริการนี้ที่ services.msc แล้วลองอีกครั้ง' }
+}
+
+function Test-SshLanAdminUser([string]$User) {
+    $sid = 'S-1-5-32-544'
+    if ($User -eq $env:USERNAME) { return [bool]@([Security.Principal.WindowsIdentity]::GetCurrent().Claims | Where-Object { $_.Value -eq $sid }).Count }
+    try {
+        $name = (([Security.Principal.SecurityIdentifier]$sid).Translate([Security.Principal.NTAccount]).Value -split '\\')[-1]
+        foreach ($m in @(([ADSI]"WinNT://./$name,group").Invoke('Members'))) { if ("$($m.GetType().InvokeMember('Name', 'GetProperty', $null, $m, $null))" -eq $User) { return $true } }
+    } catch { }
+    return $false
+}
+
+function Get-SshLanProfileDir([string]$User) {
+    if ($User -eq $env:USERNAME) { return $env:USERPROFILE }
+    try {
+        $id = (New-Object Security.Principal.NTAccount $User).Translate([Security.Principal.SecurityIdentifier]).Value
+        $dir = [string](Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$id" -ErrorAction Stop).ProfileImagePath
+        if ($dir) { return [Environment]::ExpandEnvironmentVariables($dir) }
+    } catch { }
+    return "C:\Users\$User"
 }
 
 function Get-SshLanAdminKeyFile {
     param([string]$User = $env:USERNAME)
-    $isAdmin = [bool](Get-LocalGroupMember -Group Administrators -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*\$User" })
-    $path = if ($isAdmin) { "$env:ProgramData\ssh\administrators_authorized_keys" } else { "C:\Users\$User\.ssh\authorized_keys" }
+    $isAdmin = Test-SshLanAdminUser $User
+    $path = if ($isAdmin) { "$env:ProgramData\ssh\administrators_authorized_keys" } else { Join-Path (Get-SshLanProfileDir $User) '.ssh\authorized_keys' }
     return @{ Path = $path; IsAdminUser = $isAdmin }
 }
 
@@ -58,12 +93,12 @@ function Resolve-SshLanPublicKey {
     if ($Line) {
         $Line = $Line.Trim()
     } else {
-        if (-not $Path) { throw 'No public key path or line provided.' }
-        if (-not (Test-Path -LiteralPath $Path)) { throw "File not found: $Path" }
+        if (-not $Path) { throw 'ยังไม่ได้ให้กุญแจสาธารณะ' }
+        if (-not (Test-Path -LiteralPath $Path)) { throw "ไม่พบไฟล์: $Path" }
         $Line = (Get-Content -LiteralPath $Path | Where-Object { $_ -match '\S' } | Select-Object -First 1)
     }
     $Line = $Line.Trim().Trim([char]0xFEFF)
-    if ($Line -notmatch '^(ssh-(ed25519|rsa|ecdsa)|ecdsa-sha2-)') { throw 'Invalid public key line.' }
+    if ($Line -notmatch '^(ssh-(ed25519|rsa|ecdsa)|ecdsa-sha2-)') { throw 'กุญแจสาธารณะผิดรูปแบบ (ต้องขึ้นต้นด้วย ssh-ed25519, ssh-rsa หรือ ecdsa-sha2-)' }
     return $Line
 }
 
@@ -72,28 +107,60 @@ function Add-SshLanKeyLine {
     $dir = Split-Path -Parent $Path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
     if ((Test-Path -LiteralPath $Path) -and (Select-String -LiteralPath $Path -SimpleMatch $Key -Quiet)) { return $false }
+    # a file someone edited by hand may end without a line break: two keys on one line let nobody in
+    $was = if (Test-Path -LiteralPath $Path) { [IO.File]::ReadAllText($Path) } else { '' }
+    if ($was -and -not $was.EndsWith("`n")) { $Key = "`r`n$Key" }
     Add-Content -LiteralPath $Path -Value $Key -Encoding ascii
     return $true
 }
 
 function Set-SshLanKeyAcl { param([string]$Path)
-    if (Test-Path -LiteralPath $Path) { icacls $Path /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null }
+    # the server also turns the file down when some other account owns it
+    if (Test-Path -LiteralPath $Path) { icacls $Path /setowner '*S-1-5-32-544' | Out-Null; icacls $Path /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null }
 }
 
 function Set-SshLanSshdConfig {
     param([hashtable]$Settings)
     $configPath = "$env:ProgramData\ssh\sshd_config"
-    if (-not (Test-Path -LiteralPath $configPath)) { throw 'OpenSSH Server not installed (no sshd_config).' }
-    Copy-Item -LiteralPath $configPath -Destination "$configPath.bak-$(Get-Date -Format 'yyyyMMdd-HHmmss')" -Force
-    $lines = @(Get-Content -LiteralPath $configPath)
-    foreach ($key in $Settings.Keys) {
-        $pattern = "^\s*#?\s*$([regex]::Escape($key))\s+"
-        $repl = "$key $($Settings[$key])"
-        $idx = -1
-        for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match $pattern) { $idx = $i; break } }
-        if ($idx -ge 0) { $lines[$idx] = $repl } else { $lines += $repl }
+    # the server writes its settings file the first time it starts: until then the one Windows ships is the starting point
+    if (-not (Test-Path -LiteralPath $configPath)) {
+        $first = @("$env:SystemRoot\System32\OpenSSH\sshd_config_default", "$env:ProgramFiles\OpenSSH\sshd_config_default") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if (-not $first) { throw $script:SshLanNoServer }
+        New-Item -ItemType Directory -Force -Path (Split-Path $configPath) | Out-Null
+        Copy-Item -LiteralPath $first -Destination $configPath
     }
-    Set-Content -LiteralPath $configPath -Value $lines -Encoding ascii
+    $script:SshLanConfigBackup = "$configPath.bak-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+    Copy-Item -LiteralPath $configPath -Destination $script:SshLanConfigBackup -Force
+    # the newest ten are kept
+    Get-ChildItem -LiteralPath (Split-Path $configPath) -Filter 'sshd_config.bak-*' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -Skip 10 | Remove-Item -Force -ErrorAction SilentlyContinue
+    # UTF-8, which is what sshd reads: an account name can hold Thai letters
+    $lines = @([IO.File]::ReadAllLines($configPath, (New-Object Text.UTF8Encoding $false)))
+    # sshd reads everything after a Match line as part of that Match, and Windows ships the file with
+    # "Match Group administrators" at the end: a setting added below it does not hold for other users.
+    $first = $lines.Count
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^\s*Match\s') { $first = $i; break } }
+    $head = New-Object System.Collections.Generic.List[string]
+    $tail = New-Object System.Collections.Generic.List[string]
+    for ($i = 0; $i -lt $first; $i++) { $head.Add($lines[$i]) }
+    # earlier versions of this app wrote their lines there, unindented: take those out again. Other Match blocks are not ours
+    $inAdmins = $false
+    for ($i = $first; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '^\s*Match\s') { $inAdmins = $lines[$i] -match '^\s*Match\s+Group\s+administrators\s*$' }
+        elseif ($inAdmins -and $lines[$i] -match '^([A-Za-z]+)\s' -and $Settings.ContainsKey($Matches[1])) { continue }
+        $tail.Add($lines[$i])
+    }
+    foreach ($key in $Settings.Keys) {
+        $name = [regex]::Escape($key)
+        $repl = "$key $($Settings[$key])"
+        # a line in use first, then the commented example, else a new line above the first Match
+        $idx = $head.FindIndex([Predicate[string]] { param($l) $l -match "^\s*$name\s+" })
+        if ($idx -lt 0) { $idx = $head.FindIndex([Predicate[string]] { param($l) $l -match "^\s*#\s*$name\s+" }) }
+        if ($idx -ge 0) { $head[$idx] = $repl; continue }
+        $at = $head.Count
+        while ($at -gt 0 -and -not $head[$at - 1].Trim()) { $at-- }
+        $head.Insert($at, $repl)
+    }
+    [IO.File]::WriteAllLines($configPath, [string[]]@($head.ToArray() + $tail.ToArray()), (New-Object Text.UTF8Encoding $false))
 }
 
 function Test-SshLanSshdConfig {
@@ -106,6 +173,66 @@ function Test-SshLanSshdConfig {
         $msg = ($out -join "`n").Trim()
         throw $(if ($msg) { $msg } else { "sshd -t ล้มเหลว (รหัส $global:SshLanNativeExit)" })
     }
+}
+
+# how sshd wants an account in AllowUsers: small letters, "?" for a space (a space would start the next name) and for the "\" behind a domain
+function Get-SshLanAllowUser([string]$User) {
+    if ($User -eq $env:USERNAME) { $User = Get-SshLanLoginName }
+    return ($User.ToLowerInvariant() -replace '[\s\\]', '?')
+}
+
+# rules that let ANYBODY reach the SSH port, other than this app's own: OpenSSH from winget or GitHub, or a guide from the web, leaves one
+# behind under another name, and Windows adds such rules up, so ours alone would limit nothing. Read through COM: every rule in one call
+function Get-SshLanOpenSshRules {
+    foreach ($r in (New-Object -ComObject HNetCfg.FwPolicy2).Rules) {
+        if (-not $r.Enabled -or $r.Direction -ne 1 -or $r.Action -ne 1 -or $r.Protocol -notin 6, 256 -or "$($r.RemoteAddresses)" -ne '*') { continue }
+        if ("$($r.Name)" -match '^(OpenSSH LAN$|sshlan-)') { continue }
+        if ("$($r.LocalPorts)" -eq '22' -or "$($r.ApplicationName)" -match '(?i)\\sshd\.exe$') { $r }
+    }
+}
+
+# sshlan-keep-22 is made when the firewall is switched on and lets the whole LAN in: once a range is chosen here, only that range counts
+function Disable-SshLanOpenSshRules {
+    Get-NetFirewallRule -Name sshlan-keep-22 -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    Get-NetFirewallRule -Name '*OpenSSH-Server*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    $open = try { @(Get-SshLanOpenSshRules) } catch { @() }
+    foreach ($r in $open) {
+        $name = [string]$r.Name
+        try { $r.Enabled = $false; Write-Host "  ปิดกฎเดิมที่ให้ทุกคนเข้าพอร์ต 22: $name" }
+        catch { Write-Host " [!] ยังมีกฎไฟร์วอลล์ที่ให้ทุกคนเข้าพอร์ต 22 และปิดให้ไม่ได้: $name (อาจตั้งมาจากองค์กร)" }
+    }
+}
+
+function Test-SshLanFirewallOn {
+    $fw = New-Object -ComObject HNetCfg.FwPolicy2
+    foreach ($bit in 1, 2, 4) { if (($fw.CurrentProfileTypes -band $bit) -and -not $fw.FirewallEnabled($bit)) { return $false } }
+    return $true
+}
+
+# another machine's key goes in here, and the answer to "can it come in now?" is what is really so: a key is no use while SSH is off
+# here or the firewall keeps that address out
+function Add-SshLanPeerHere([string]$PubKey, [string]$Ip) {
+    if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { Write-Host ' [!] เครื่องนี้ยังไม่ได้ติดตั้ง OpenSSH Server เครื่องนั้นจึงยังเข้ามาไม่ได้ (ติดตั้งแล้วกดจับคู่อีกครั้ง)'; return $false }
+    $info = Get-SshLanAdminKeyFile -User $env:USERNAME
+    if ($info.IsAdminUser -and -not (Test-SshLanAdmin)) { Write-Host ' [!] เปิดโปรแกรมแบบผู้ดูแล แล้วจับคู่อีกครั้ง เพื่อให้เครื่องนั้นเข้ามาที่เครื่องนี้ได้'; return $false }
+    [void](Add-SshLanKeyLine -Path $info.Path -Key $PubKey)
+    if ($info.IsAdminUser) { Set-SshLanKeyAcl -Path $info.Path }
+    if ("$((Get-Service sshd).Status)" -ne 'Running') { Write-Host ' [!] เพิ่มกุญแจของเครื่องนั้นแล้ว แต่เครื่องนี้ปิดรับ SSH อยู่ กด "เปิดรับ SSH" ก่อน เครื่องนั้นจึงจะเข้ามาได้'; return $false }
+    if ($Ip -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { try { $Ip = @([Net.Dns]::GetHostAddresses($Ip) | Where-Object { $_.AddressFamily -eq 'InterNetwork' })[0].IPAddressToString } catch { } }
+    $in = $false
+    try {
+        $rule = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
+        if ($rule -and "$($rule.Enabled)" -eq 'True') {
+            # only an address on this LAN or Tailscale is let in: pairing with a server on the internet opens nothing to the internet
+            $near = (Test-SshLanPrivateIp $Ip) -or (Test-SshLanTailscaleAddress $Ip)
+            $new = Get-SshLanAllowAfterAdd @(($rule | Get-NetFirewallAddressFilter).RemoteAddress | ForEach-Object { "$_" }) $Ip
+            if ($new -and $near -and (Test-SshLanAdmin)) { Set-NetFirewallRule -Name sshd-lan -RemoteAddress $new; Write-Host "  ไฟร์วอลล์: เพิ่ม $Ip ให้เข้าได้แล้ว"; $new = $null }
+            $in = -not $new
+        }
+        if (-not $in) { $in = -not (Test-SshLanFirewallOn) -or [bool]@(Get-SshLanOpenSshRules).Count }
+    } catch { }
+    if (-not $in) { Write-Host " [!] เพิ่มกุญแจของเครื่องนั้นแล้ว แต่ไฟร์วอลล์ของเครื่องนี้ยังไม่ให้ $Ip เข้า กด `"เปิดรับ SSH`" โดยเลือกวงที่มีเครื่องนั้น" }
+    return $in
 }
 
 function Restart-SshLanSshd { Test-SshLanSshdConfig; Restart-Service sshd }
@@ -130,12 +257,9 @@ function Get-SshLanStatus {
     Write-Host "`n--- Status ---" -ForegroundColor Cyan
     Write-Host "Computer: $env:COMPUTERNAME  User: $LoginUser"
     if ($svc) { Write-Host "sshd: $($svc.Status) ($($svc.StartType))" } else { Write-Host 'sshd: not installed' }
-    $rule = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
-    if ($rule) {
-        $addr = ($rule | Get-NetFirewallAddressFilter).RemoteAddress
-        Write-Host "Firewall: TCP 22 from $addr"
-    } else { Write-Host 'Firewall: no sshd-lan rule' }
-    $listen = Get-NetTCPConnection -LocalPort 22 -State Listen -ErrorAction SilentlyContinue
+    $addr = Get-SshLanRuleFrom sshd-lan
+    Write-Host $(if ($null -ne $addr) { "Firewall: TCP 22 from $addr" } else { 'Firewall: no sshd-lan rule' })
+    $listen = @([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object { $_.Port -eq 22 }).Count
     Write-Host "Port 22 listen: $(if ($listen) { 'yes' } else { 'no' })"
     $info = Get-SshLanAdminKeyFile -User $LoginUser
     Write-Host "Key file: $($info.Path)"
@@ -144,7 +268,7 @@ function Get-SshLanStatus {
         Write-Host "Keys: $($lines.Count)"
         foreach ($l in $lines) { Show-SshLanFingerprint -Pub $l.Trim() }
     }
-    $ip = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { Test-SshLanPrivateIp $_.IPAddress }).IPAddress -join ', '
+    $ip = @(Get-SshLanNet NetIPAddress | Where-Object { Test-SshLanPrivateIp $_.IPAddress } | ForEach-Object { $_.IPAddress }) -join ', '
     Write-Host "LAN IP: $ip"
 }
 
@@ -173,7 +297,7 @@ function Get-SshLanAllowAfterAdd([string[]]$Existing, [string]$Ip) {
 function Invoke-SshLanAddPeer {
     param([string]$Line, [string]$Ip = '', [string[]]$ExtraIp = @())
     Assert-SshLanAdmin
-    if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { throw 'Install OpenSSH Server first (Windows Optional features).' }
+    if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { throw $script:SshLanNoServer }
     # the other PC's addresses, its LAN address first; each is let in on its own, nothing wider
     $all = @(@($Ip) + @($ExtraIp) | Where-Object { $_ } | Select-Object -Unique)
     $rule = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
@@ -201,9 +325,10 @@ function Invoke-SshLanAddPeer {
 
 function Invoke-SshLanHarden {
     param([string]$SubnetIn, [string]$Path = '', [string]$Line = '')
-    if (-not $SubnetIn) { throw 'Subnet required, e.g. 192.0.2.0/24' }
+    if (-not $SubnetIn) { throw 'ยังไม่ได้เลือกวง IP ที่อนุญาต เช่น 192.0.2.0/24' }
     Assert-SshLanAdmin
-    if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { throw 'Install OpenSSH Server first (Windows Optional features).' }
+    Assert-SshLanFirewallService
+    if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { throw $script:SshLanNoServer }
     if (-not $Path -and -not $Line) {
         $def = "$env:USERPROFILE\.ssh\$($script:SshLanCfg.identityFile).pub"
         if (Test-Path -LiteralPath $def) { $Path = $def }
@@ -216,20 +341,40 @@ function Invoke-SshLanHarden {
     $info = Get-SshLanAdminKeyFile -User $LoginUser
     $dir = Split-Path -Parent $info.Path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    # add, never replace: pressing this again must not drop the keys other machines were given with "เพิ่มกุญแจเครื่องอื่น"
+    # add, never replace: pressing this again must not drop the keys other machines were given in the connect window
     [void](Add-SshLanKeyLine -Path $info.Path -Key $pub)
     if ($info.IsAdminUser) { Set-SshLanKeyAcl -Path $info.Path }
-    Get-NetFirewallRule -Name '*OpenSSH-Server*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    Disable-SshLanOpenSshRules
     Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     New-NetFirewallRule -Name sshd-lan -DisplayName 'OpenSSH LAN' -Protocol TCP -LocalPort 22 -Action Allow -RemoteAddress $SubnetIn -Profile Any | Out-Null
-    Set-SshLanSshdConfig -Settings @{
-        PasswordAuthentication = 'no'; PubkeyAuthentication = 'yes'; KbdInteractiveAuthentication = 'no'
-        AuthenticationMethods = 'publickey'; PermitEmptyPasswords = 'no'; MaxAuthTries = '3'; AllowUsers = $LoginUser
+    # a server that has never run has no identity keys yet, and refuses every settings file until it has: it makes them at its first start
+    $first = $false
+    if (-not @(Get-ChildItem -Path "$env:ProgramData\ssh\ssh_host_*_key" -ErrorAction SilentlyContinue).Count) {
+        Write-Host '  เปิดบริการ SSH ครั้งแรก (สร้างกุญแจประจำเครื่อง)'
+        $first = $true
+        Set-Service sshd -StartupType Automatic; Start-Service sshd
+        for ($i = 0; $i -lt 20 -and -not @(Get-ChildItem -Path "$env:ProgramData\ssh\ssh_host_*_key" -ErrorAction SilentlyContinue).Count; $i++) { Start-Sleep -Milliseconds 250 }
     }
-    Test-SshLanSshdConfig
+    # settings the server will not start with are not left behind: the file goes back to what it was
+    $script:SshLanConfigBackup = ''
+    try {
+        Set-SshLanSshdConfig -Settings @{
+            PasswordAuthentication = 'no'; PubkeyAuthentication = 'yes'; KbdInteractiveAuthentication = 'no'
+            AuthenticationMethods = 'publickey'; PermitEmptyPasswords = 'no'; MaxAuthTries = '3'; AllowUsers = (Get-SshLanAllowUser $LoginUser)
+        }
+        Test-SshLanSshdConfig
+    } catch {
+        $why = $_.Exception.Message
+        # one that ran for the first time just now runs on Windows' own settings, which take passwords: it does not stay on
+        if ($first) { Stop-Service sshd -Force -ErrorAction SilentlyContinue; Set-Service sshd -StartupType Manual -ErrorAction SilentlyContinue }
+        if (-not $script:SshLanConfigBackup -or -not (Test-Path -LiteralPath $script:SshLanConfigBackup)) { throw }
+        Copy-Item -LiteralPath $script:SshLanConfigBackup -Destination "$env:ProgramData\ssh\sshd_config" -Force
+        throw "OpenSSH ไม่รับการตั้งค่าใหม่ จึงคืนไฟล์ sshd_config เป็นของเดิม: $why"
+    }
     Set-Service sshd -StartupType Automatic
-    # Automatic alone leaves a Disabled/Stopped service down after "ปิดการรับ"; start so the ready message is true
-    Start-Service sshd
+    # Automatic alone leaves a Disabled/Stopped service down after "ปิดการรับ"; start so the ready message is true.
+    # a server that was already running keeps its old rules (passwords allowed) until it is restarted
+    if ("$((Get-Service sshd).Status)" -eq 'Running') { Restart-Service sshd -Force } else { Start-Service sshd }
     if ($env:SSH_LAN_UI) {
         Write-Host "เปิดรับ SSH สำเร็จ (อนุญาตเครือข่าย: $SubnetIn)"
         Write-Host "บริการ OpenSSH Server (sshd) เริ่มทำงานและพร้อมรับการเชื่อมต่อแล้ว"
@@ -249,7 +394,7 @@ function Invoke-SshLanRemove {
     }
     # same any-address rules Harden strips; Windows can recreate OpenSSH-Server-* after an update
     Get-NetFirewallRule -Name '*OpenSSH-Server*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    foreach ($n in 'sshd-lan', 'sshlan-keep-22') { Get-NetFirewallRule -Name $n -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
     Get-NetFirewallRule -Name 'sshlan-temp-22-*' -ErrorAction SilentlyContinue | ForEach-Object {
         $n = $_.Name
         Remove-NetFirewallRule -Name $n -ErrorAction SilentlyContinue
@@ -279,7 +424,7 @@ function Invoke-SshLanRemove {
             }
         } catch { }
         if ($amber -gt 0) {
-            Write-Host "จุดเหลืองบนแผนผัง = ผล audit ($amber รายการควรตรวจ) ไม่เกี่ยวกับปุ่มปิด SSH · คลิกเครื่องนี้ → แผงข้าง เพื่อปิดทีละพอร์ต"
+            Write-Host "จุดเหลืองบนแผนผัง = ผล audit ($amber รายการควรตรวจ) ไม่เกี่ยวกับปุ่มปิด SSH · ปิดทีละพอร์ตได้ที่ปุ่มตรวจความปลอดภัย"
         }
     } else {
         Write-Host 'Remove OK.' -ForegroundColor Green
@@ -371,9 +516,9 @@ function Get-SshLanIpChoices {
         $seen[$norm] = $true
         $choices.Add([pscustomobject]@{ Cidr = $norm; Note = $Note })
     }
-    $local = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { Test-SshLanPrivateIp $_.IPAddress })
+    $local = @(Get-SshLanNet NetIPAddress | Where-Object { Test-SshLanPrivateIp $_.IPAddress })
     $self = @($local | ForEach-Object { [string]$_.IPAddress })
-    $gateways = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
+    $gateways = @(Get-SshLanNet NetRoute "DestinationPrefix = '0.0.0.0/0'" |
         ForEach-Object { [string]$_.NextHop } | Where-Object { $_ -and $_ -ne '0.0.0.0' } | Select-Object -Unique)
     # the real LAN card first (the one the dropdown picks); VirtualBox/VMware/WSL ranges are not the home network
     $primary = Get-SshLanPrimaryLanIp
@@ -382,12 +527,9 @@ function Get-SshLanIpChoices {
         $note = if ([string]$a.IPAddress -eq $primary) { 'ทั้งวง LAN · แนะนำ' } else { "วงของการ์ด $($a.InterfaceAlias) · ไม่ใช่วงบ้าน" }
         Add-Choice (ConvertTo-SshLanCidr $a.IPAddress $a.PrefixLength) $note
     }
-    $rule = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
-    if ($rule) {
-        $cur = @(($rule | Get-NetFirewallAddressFilter).RemoteAddress)
-        foreach ($c in $cur) { Add-Choice ([string]$c) 'ที่เปิดไว้อยู่ตอนนี้' }
-    }
-    Get-NetNeighbor -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    $now = Get-SshLanRuleFrom sshd-lan   # into a variable: @(...) around the call would keep several addresses together as one
+    foreach ($c in $now) { Add-Choice ([string]$c) 'ที่เปิดไว้อยู่ตอนนี้' }
+    Get-SshLanNeighbors |
         Where-Object { $_.State -in 'Reachable', 'Stale', 'Permanent' -and (Test-SshLanAllowListHost ([string]$_.IPAddress) $self $gateways) } |
         ForEach-Object { Add-Choice "$($_.IPAddress)/32" 'เครื่องในเครือข่าย' }
     # scan store fills gaps ARP forgot; without this the allow dropdown looks empty after a cold start
@@ -525,27 +667,6 @@ function Start-SshLanDisable {
     Write-Host ''
 }
 
-function Get-SshLanPrimaryLanIp {
-    $cands = New-Object System.Collections.Generic.List[object]
-    $skip = New-Object 'System.Collections.Generic.HashSet[string]'
-    foreach ($e in Get-SshLanExtraIps) { [void]$skip.Add($e) }
-    foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
-        if ($nic.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
-        if ($nic.NetworkInterfaceType -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback) { continue }
-        $props = $nic.GetIPProperties()
-        $hasGw = [bool]@($props.GatewayAddresses | Where-Object {
-                $_.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork -and $_.Address.ToString() -ne '0.0.0.0' }).Count
-        foreach ($addr in $props.UnicastAddresses) {
-            if ($addr.Address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { continue }
-            $ip = $addr.Address.ToString()
-            if ((Test-SshLanPrivateIp $ip) -and $ip -notmatch '^169\.254\.') {
-                $cands.Add([pscustomobject]@{ IPAddress = $ip; InterfaceAlias = $nic.Name; Description = $nic.Description; HasGateway = $hasGw; SkipAsSource = $skip.Contains($ip) })
-            }
-        }
-    }
-    return Select-SshLanPrimaryIp $cands.ToArray()
-}
-
 # open / refused (something answered no: service off, or that machine's firewall rejects this PC) / timeout (nothing answered).
 # Windows retries a refused connection for about 2 s before it reports it, so wait at least 3 s
 function Get-SshLanPortState([string]$Ip, [int]$Port, [int]$Ms = 3000) {
@@ -563,9 +684,10 @@ function Get-SshLanPortState([string]$Ip, [int]$Port, [int]$Ms = 3000) {
 
 # 'static' when the address was set by hand, 'dhcp' when the router handed it out, $null when this PC does not have it
 function Get-SshLanIpMode([string]$Ip) {
-    $a = Get-NetIPAddress -AddressFamily IPv4 -IPAddress $Ip -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($Ip -notmatch '^[\d.]+$') { return $null }
+    $a = @(Get-SshLanNet NetIPAddress "AddressFamily = 2 AND IPAddress = '$Ip'")[0]
     if (-not $a) { return $null }
-    if ("$($a.PrefixOrigin)" -eq 'Manual') { return 'static' }
+    if ([int]$a.PrefixOrigin -eq 1) { return 'static' }
     return 'dhcp'
 }
 
@@ -574,16 +696,18 @@ function Test-SshLanPort([string]$Ip, [int]$Port = 22, [int]$Ms = 500) {
     try { return ($client.ConnectAsync($Ip, $Port).Wait($Ms) -and $client.Connected) } catch { return $false } finally { $client.Close() }
 }
 
+# addresses outside the ranges marked safe (production lines): only those may be knocked on
+function Select-SshLanMayKnock([string[]]$Ips) { return @(Get-SshLanScanPlan $Ips (Get-SshLanRangesConfig) | Where-Object { $_.probePorts } | ForEach-Object { $_.ip }) }
+
 # every address in the local /24 that answers on port 22 (shortcut: /24 only, even on a wider network)
 function Find-SshLanSshHosts {
     $jobs = New-Object System.Collections.Generic.List[object]
-    $own = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { Test-SshLanPrivateIp $_.IPAddress }).IPAddress
+    $own = @(Get-SshLanNet NetIPAddress | Where-Object { Test-SshLanPrivateIp $_.IPAddress } | ForEach-Object { $_.IPAddress })
     # only the home network: VirtualBox/VMware ranges would add ~750 connects and fake hits
     $lanIp = Get-SshLanPrimaryLanIp
     foreach ($mine in @($lanIp | Where-Object { $_ })) {
         $base = ($mine -split '\.')[0..2] -join '.'
-        foreach ($n in 1..254) {
-            $ip = "$base.$n"
+        foreach ($ip in @(Select-SshLanMayKnock @(1..254 | ForEach-Object { "$base.$_" }))) {
             if ($own -contains $ip) { continue }
             $client = New-Object System.Net.Sockets.TcpClient
             $jobs.Add([pscustomobject]@{ Ip = $ip; Client = $client; Task = $client.ConnectAsync($ip, 22) })
@@ -602,7 +726,8 @@ function Find-SshLanServerIp {
     $conf = Join-Path $env:USERPROFILE '.ssh\config'
     if (Test-Path -LiteralPath $conf) {
         $q = [regex]::Escape($cfg.hostAlias)
-        $block = [regex]::Match((Get-Content -LiteralPath $conf -Raw), "(?ms)^Host\s+$q\b.*?(?=^Host\s|\z)")
+        # (?=\s|$): "ssh-lan-nas" is another machine
+        $block = [regex]::Match([IO.File]::ReadAllText($conf), "(?ms)^Host\s+$q(?=\s|$).*?(?=^Host\s|^Match\s|\z)")
         $m = [regex]::Match($block.Value, '(?m)^\s*HostName\s+(\S+)')
         if ($m.Success) { $known.Add($m.Groups[1].Value) }
     }
@@ -638,6 +763,9 @@ function Test-SshLanIsServer {
 function Backup-SshLanFile([string]$Path) {
     if (Test-Path -LiteralPath $Path) {
         Copy-Item -LiteralPath $Path -Destination ($Path + '.bak-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) -Force
+        # the newest ten are kept: an address that moves every day must not fill the folder
+        Get-ChildItem -LiteralPath (Split-Path -Parent $Path) -Filter ((Split-Path -Leaf $Path) + '.bak-*') -File -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending | Select-Object -Skip 10 | Remove-Item -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -694,11 +822,14 @@ Host $alias $serverIp
         return "สร้างใหม่ (HostName $serverIp)"
     }
     $text = [System.IO.File]::ReadAllText($cfg)
-    if ($text -match "(?m)^Host\s+$q\b") {
+    # only our own entry is edited: from its Host line to the next Host or Match. The static [regex]::Replace has no
+    # "how many" argument (a number there means options), which is how every other machine's address got overwritten
+    $m = [regex]::Match($text, "(?ms)^Host\s+$q(?=\s|$).*?(?=^Host\s|^Match\s|\z)")
+    if ($m.Success) {
         Backup-SshLanFile $cfg
-        $text = [regex]::Replace($text, "(?m)^Host\s+$q[^\r\n]*", "Host $alias $serverIp")
-        $text = [regex]::Replace($text, '(?m)(^\s*HostName\s+)\d+\.\d+\.\d+\.\d+', "`${1}$serverIp", 1)
-        [System.IO.File]::WriteAllText($cfg, $text)
+        $mine = ([regex]'^[^\r\n]*').Replace($m.Value, "Host $alias $serverIp", 1)
+        $mine = ([regex]'(?m)^(\s*HostName\s+)\d+\.\d+\.\d+\.\d+').Replace($mine, "`${1}$serverIp", 1)
+        [System.IO.File]::WriteAllText($cfg, $text.Substring(0, $m.Index) + $mine + $text.Substring($m.Index + $m.Length))
         return "อัปเดต IP → $serverIp"
     }
     Backup-SshLanFile $cfg
@@ -726,8 +857,8 @@ function Repair-ThisClient {
     $key = Join-Path $env:USERPROFILE ".ssh\$($script:SshLanCfg.identityFile)"
     $pub = "$key.pub"
     if ((Test-Path -LiteralPath $key) -and (Test-Path -LiteralPath $pub)) {
-        ssh-keygen -lf $key | Out-Host
-        ssh-keygen -lf $pub | Out-Host
+        # Write-Host, not Out-Host: the app's log only gets what goes through the output streams
+        ssh-keygen -lf $pub | ForEach-Object { Write-Host "  $_" }
     } else {
         Write-Host '  ยังไม่มีคู่กุญแจ' -ForegroundColor Yellow
         if ($env:SSH_LAN_UI) { $y = 'Y' } else { $y = Read-Host '  สร้างคู่ใหม่ให้เลยไหม [Y/n]' }
@@ -735,15 +866,22 @@ function Repair-ThisClient {
             New-Item -ItemType Directory -Force -Path (Split-Path $key) | Out-Null
             Show-SshLanMotion -Label 'สร้างกุญแจ' -Ms 500
             if (-not (New-SshLanKey $key "$env:USERNAME@$env:COMPUTERNAME")) { throw 'สร้างกุญแจไม่สำเร็จ' }
-            Write-Host '  นำบรรทัดนี้ไปเพิ่มบนเครื่องรับ SSH (ปุ่ม เพิ่มกุญแจเครื่องอื่น)' -ForegroundColor Yellow
-            Get-Content -LiteralPath $pub | Out-Host
+            Write-Host '  นำบรรทัดนี้ไปเพิ่มบนเครื่องรับ SSH (ปุ่ม เชื่อมเครื่องอื่น > ไม่ใช้รหัสผ่าน)' -ForegroundColor Yellow
+            Get-Content -LiteralPath $pub | ForEach-Object { Write-Host $_ }
         }
     }
     Show-SshLanSteps -Title 'จัดการเครื่องนี้' -Now 4 -Labels $steps
     Show-SshLanFill -Label 'เชื่อมต่อ'
     $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
-    if (Test-Path $ssh) { & $ssh -o BatchMode=yes -o ConnectTimeout=8 $script:SshLanCfg.hostAlias hostname }
+    $ok = $false
+    if (Test-Path $ssh) {
+        # stderr is the reason when it fails; under Stop, PowerShell 5.1 would turn it into an error of its own
+        $said = @(Invoke-SshLanNative $ssh @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', $script:SshLanCfg.hostAlias, 'hostname') 15000 -WithError)
+        $ok = $global:SshLanNativeExit -eq 0
+        foreach ($l in $said) { Write-Host "  $l" }
+    }
     Write-Host ''
+    if (-not $ok) { Write-Host " [!] ตั้งค่าเครื่องนี้แล้ว แต่ยังเข้า $($script:SshLanCfg.hostAlias) ไม่ได้: ที่เครื่องรับ SSH กด 'เชื่อมเครื่องอื่น' > 'ไม่ใช้รหัสผ่าน' แล้ววางกุญแจของเครื่องนี้" -ForegroundColor Yellow; Write-Host ''; return }
     Write-Host "  เสร็จ ปิด VS Code แล้วเปิดใหม่ แล้วเชื่อม $($script:SshLanCfg.hostAlias)" -ForegroundColor Green
     Write-Host ''
 }
@@ -753,6 +891,7 @@ function Repair-ThisClient {
 
 # Windows PowerShell 5.1 drops an empty argument, so the empty passphrase goes through a raw argument string
 function New-SshLanKey([string]$Path, [string]$Comment) {
+    $Comment = $Comment -replace '[^A-Za-z0-9@._-]', '-'
     $p = Start-Process -FilePath ssh-keygen -ArgumentList "-q -t ed25519 -N `"`" -f `"$Path`" -C `"$Comment`"" -NoNewWindow -Wait -PassThru
     return ($p.ExitCode -eq 0 -and (Test-Path -LiteralPath "$Path.pub"))
 }
@@ -767,7 +906,34 @@ function Get-SshLanOwnKey {
     return $key
 }
 
+# a public key line with a label of plain letters: the label is only a note, but an account name in it (spaces, Thai, DOMAIN\name) made the
+# whole key look wrong. Also puts right the keys made before
+function ConvertTo-SshLanKeyLine([string]$Line) {
+    $type, $blob, $label = "$Line".Trim() -split '\s+', 3
+    if (-not $blob) { return "$Line".Trim() }
+    $label = "$label" -replace '[^A-Za-z0-9@._-]', '-'
+    return "$type $blob$(if ($label) { " $label" })"
+}
+# this PC's own public key, ready to send (the pair is made the first time)
+function Get-SshLanOwnKeyLine { return (ConvertTo-SshLanKeyLine (Get-Content -LiteralPath "$(Get-SshLanOwnKey).pub" -TotalCount 1)) }
+
 # a public key line is data, but it ends up inside a command on another machine: only known-safe characters pass
+# what this PC sends: its public key, and who/where it is so the other side can let it in and ssh back
+function New-SshLanKeyBundle([string]$KeyLine) {
+    $ip = Get-SshLanPrimaryLanIp
+    $bits = @()
+    # written like in a web address, so a space in it does not end it; plain names look as they always did
+    $user = Get-SshLanLoginName
+    if (Test-SshLanUserName $user) { $bits += "user=$([Uri]::EscapeDataString($user))" }
+    if ($env:COMPUTERNAME -match '^[A-Za-z0-9-]{1,63}$') { $bits += "host=$env:COMPUTERNAME" }
+    if ($ip) { $bits += "ip=$ip" }
+    # the Tailscale address too, when Tailscale is connected: the way round a network that keeps the machines apart
+    $ts = Get-SshLanOwnTailscaleIp
+    if ($ts) { $bits += "ts=$ts" }
+    if (-not $bits) { return $KeyLine }
+    return "$KeyLine`n# sshlan $($bits -join ' ')"
+}
+
 function Test-SshLanPublicKeyLine([string]$Line) {
     return [bool]($Line -match '^(ssh-(ed25519|rsa)|ecdsa-sha2-nistp\d{3}) [A-Za-z0-9+/=]+( [A-Za-z0-9@._-]+)?$')
 }
@@ -791,17 +957,57 @@ function Invoke-SshLanSshWindow([string[]]$SshArgs) {
     return $p.ExitCode
 }
 
-# one Host block per paired machine in ~/.ssh/config, replaced when it is already there
+# one machine's own block in an ssh config: from its Host line to the next Host or Match (or the end). $null when it has none
+function Find-SshLanHostBlock([string]$Text, [string]$Alias) {
+    # (?=\s|$) so "Host prime" never matches "Host prime-2": a name that starts the same is another machine
+    $rx = '(?ms)^[ \t]*(?i:Host)[ \t]+{0}(?=\s|$).*?(?=^[ \t]*(?i:Host|Match)\s|\z)' -f [regex]::Escape($Alias)
+    $m = [regex]::Match($Text, $rx)
+    if ($m.Success) { return $m }
+}
+
+# the name `ssh <alias>` for a paired machine in ~/.ssh/config. Written again when it is there already: only the lines this app
+# writes are changed, what the person added to that block (ProxyJump, ForwardAgent...) and every other block stay as they are
 function Add-SshLanHostEntry([string]$Alias, [string]$HostName, [string]$User, [string]$Key, [string]$Mac = '', [string]$HostKey = '', [string]$Name = '') {
     $cfg = Join-Path $env:USERPROFILE '.ssh\config'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $cfg) | Out-Null
     $text = if (Test-Path -LiteralPath $cfg) { [IO.File]::ReadAllText($cfg) } else { '' }
     if ($text) { Backup-SshLanFile $cfg }
-    $q = [regex]::Escape($Alias)
-    $text = [regex]::Replace($text, "(?ms)^Host\s+$q\s*\r?\n.*?(?=^Host\s|\z)", '')
-    $block = "Host $Alias`r`n  HostName $HostName`r`n  User $User`r`n  IdentityFile ~/.ssh/$(Split-Path -Leaf $Key)`r`n  IdentitiesOnly yes`r`n  StrictHostKeyChecking accept-new`r`n"
+    $who = if ($User -match '\s') { '"' + $User + '"' } else { $User }   # a name with a space goes in quotes
+    $ours = @("  HostName $HostName", "  User $who", "  IdentityFile ~/.ssh/$(Split-Path -Leaf $Key)", '  IdentitiesOnly yes', '  StrictHostKeyChecking accept-new')
     $meta = Format-SshLanHostMeta $Mac $HostKey $Name
-    if ($meta) { $block += "  $meta`r`n" }
-    [IO.File]::WriteAllText($cfg, $text.TrimEnd() + $(if ($text.Trim()) { "`r`n`r`n" } else { '' }) + $block)
+    if ($meta) { $ours += "  $meta" }
+    $was = Find-SshLanHostBlock $text $Alias
+    if ($was) {
+        $lines = @($was.Value.TrimEnd() -split '\r?\n')
+        # a port of an earlier pairing goes too: this one was made on port 22
+        $kept = @($lines | Select-Object -Skip 1 | Where-Object { $_.Trim() -and $_ -notmatch '^\s*(HostName|User|Port|IdentityFile|IdentitiesOnly|StrictHostKeyChecking)\b' -and $_ -notmatch '^\s*#\s*ssh-lan\b' })
+        $block = (@($lines[0]) + $ours + $kept) -join "`r`n"
+        $after = $text.Substring($was.Index + $was.Length)
+        $new = $text.Substring(0, $was.Index) + $block + "`r`n" + $(if ($after) { "`r`n" } else { '' }) + $after
+    } else {
+        $block = (@("Host $Alias") + $ours) -join "`r`n"
+        $new = $text.TrimEnd() + $(if ($text.Trim()) { "`r`n`r`n" } else { '' }) + $block + "`r`n"
+    }
+    [IO.File]::WriteAllText($cfg, $new)
+}
+
+# two machines can carry the same name (every new PC is a DESKTOP-something, every Raspberry a raspberrypi). The name of one that is
+# paired already is never pointed at another: the second one gets its address behind the name. The same machine at a new address,
+# proven by its host key, keeps its name
+function Get-SshLanFreeAlias([string]$Alias, [string]$Ip, [string]$HostKey) {
+    $cfg = Join-Path $env:USERPROFILE '.ssh\config'
+    $text = if (Test-Path -LiteralPath $cfg) { [IO.File]::ReadAllText($cfg) } else { '' }
+    $try = $Alias
+    for ($i = 0; $i -lt 20; $i++) {
+        $m = Find-SshLanHostBlock $text $try
+        if (-not $m) { return $try }
+        $was = [regex]::Match($m.Value, '(?m)^\s*HostName\s+(\S+)').Groups[1].Value
+        $pin = (ConvertFrom-SshLanHostMeta $m.Value).HostKey
+        $keys = @($(if ($pin) { $pin } elseif ($was) { Get-SshLanKnownHostKeys $was }) | Where-Object { $_ })
+        if (-not $was -or $was -eq $Ip -or ($HostKey -and $keys -contains $HostKey)) { return $try }
+        $try = "$Alias-" + $(if ($Ip -match '\.(\d+)$' -and -not $i) { $Matches[1] } else { [string]($i + 2) })
+    }
+    return $try
 }
 
 function Show-SshLanFoundHosts {
@@ -811,8 +1017,8 @@ function Show-SshLanFoundHosts {
     if ($found.Count -eq 0) {
         Write-Host ' [!] ไม่พบเครื่องที่เปิดรับ SSH ในวงบ้าน'
         Write-Host '     จับคู่คือเครื่องนี้ต่อไปหาเครื่องนั้น เครื่องนั้นต้องเปิดรับ SSH และอนุญาต IP ของเครื่องนี้ก่อน'
-        Write-Host '     ถ้าเครื่องนั้นมีโปรแกรมนี้: ทั้งสองเครื่องกด "เพิ่มกุญแจเครื่องอื่น" ส่งกุญแจให้กัน (วางแล้วกดเพิ่ม โปรแกรมเปิดรับและตั้งชื่อเรียกให้เอง)'
-        Write-Host '     ถ้าไม่มี: กด "เชื่อมเครื่องอื่น (ง่ายสุด)" เครื่องนั้นเปิดลิงก์เดียวก็ตั้งให้เอง'
+        Write-Host '     ถ้าเครื่องนั้นมีโปรแกรมนี้: ทั้งสองเครื่องกด "เชื่อมเครื่องอื่น" > "ไม่ใช้รหัสผ่าน" ส่งกุญแจให้กัน (วางแล้วกดเพิ่ม โปรแกรมเปิดรับและตั้งชื่อเรียกให้เอง)'
+        Write-Host '     ถ้าไม่มี: กด "เชื่อมเครื่องอื่น" > "เครื่องใหม่" เครื่องนั้นเปิดลิงก์เดียวก็ตั้งให้เอง'
         return
     }
     foreach ($ip in $found) { Write-Host "  พบ $ip" }
@@ -821,15 +1027,15 @@ function Show-SshLanFoundHosts {
 
 function Invoke-SshLanPair {
     param([string]$Target, [string]$User, [string]$Alias, [switch]$Both, [string]$Mac = '', [string]$Name = '')
-    if ($Target -match '^([^@\s]+)@(.+)$') { $User = $Matches[1]; $Target = $Matches[2] }
+    if ($Target -match '^([^@]+)@(.+)$') { $User = $Matches[1]; $Target = $Matches[2] }
     if ($Target -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]*$') { throw 'ชื่อหรือ IP ของเครื่องปลายทางไม่ถูกต้อง' }
     if (-not $User) { $User = $script:SshLanCfg.serverUser }
-    if ($User -notmatch '^[A-Za-z0-9._-]+$') { throw 'ชื่อผู้ใช้ของเครื่องปลายทางไม่ถูกต้อง' }
+    if (-not (Test-SshLanUserName $User)) { throw 'ชื่อผู้ใช้ของเครื่องปลายทางไม่ถูกต้อง' }
     if ($Alias -and $Alias -notmatch '^[A-Za-z0-9._-]+$') { throw 'ชื่อเรียก (alias) ใช้ได้เฉพาะ a-z 0-9 . _ -' }
     if (-not (Test-SshLanPort $Target 22 1500)) { throw "เครื่อง $Target ไม่ตอบที่พอร์ต 22 — เปิดรับ SSH บนเครื่องนั้นก่อน" }
 
     $key = Get-SshLanOwnKey
-    $pub = (Get-Content -LiteralPath "$key.pub" -TotalCount 1).Trim()
+    $pub = Get-SshLanOwnKeyLine
     if (-not (Test-SshLanPublicKeyLine $pub)) { throw 'รูปแบบ public key ไม่ถูกต้อง' }
 
     $sys32 = Join-Path $env:SystemRoot 'System32\OpenSSH'
@@ -842,28 +1048,29 @@ function Invoke-SshLanPair {
 
     if ($isWindows) {
         $remote = 'powershell -NoProfile -EncodedCommand ' + (ConvertTo-SshLanEncodedCommand @"
-`$ProgressPreference='SilentlyContinue'; `$k='$pub'; `$adm=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
+`$ProgressPreference='SilentlyContinue'; `$k='$pub'; `$adm=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 `$f=if(`$adm){Join-Path `$env:ProgramData 'ssh\administrators_authorized_keys'}else{Join-Path `$env:USERPROFILE '.ssh\authorized_keys'}
 New-Item -Force -ItemType Directory (Split-Path `$f)|Out-Null
-if(-not(Test-Path `$f) -or -not(Select-String -LiteralPath `$f -SimpleMatch -Quiet `$k)){Add-Content -LiteralPath `$f -Value `$k -Encoding ascii}
-if(`$adm){icacls `$f /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'|Out-Null}
+if(-not(Test-Path `$f) -or -not(Select-String -LiteralPath `$f -SimpleMatch -Quiet `$k)){if((Test-Path `$f) -and [IO.File]::ReadAllText(`$f) -match '[^\n]\z'){`$k=[Environment]::NewLine+`$k}; Add-Content -LiteralPath `$f -Value `$k -Encoding ascii}
+if(`$adm){icacls `$f /setowner '*S-1-5-32-544'|Out-Null; icacls `$f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'|Out-Null}
 "@)
     } else {
-        $remote = "umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; grep -qxF '$pub' ~/.ssh/authorized_keys || echo '$pub' >> ~/.ssh/authorized_keys"
+        $remote = "umask 077; mkdir -p ~/.ssh; chmod 700 ~/.ssh; touch ~/.ssh/authorized_keys; tail -c1 ~/.ssh/authorized_keys | grep -q . && echo >> ~/.ssh/authorized_keys; { grep -qxF '$pub' ~/.ssh/authorized_keys || echo '$pub' >> ~/.ssh/authorized_keys; } && chmod 600 ~/.ssh/authorized_keys"
     }
 
     Write-Host 'ใส่รหัสผ่านของเครื่องปลายทางในหน้าต่างที่เปิดขึ้น (โปรแกรมนี้ไม่เห็นรหัสผ่าน)'
     $code = Invoke-SshLanSshWindow @('-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=10', "$User@$Target", $remote)
-    if ($code -ne 0) { throw "ใส่กุญแจที่เครื่องปลายทางไม่สำเร็จ (ssh ออกด้วยรหัส $code) — ตรวจชื่อผู้ใช้/รหัสผ่าน และดูว่าเครื่องนั้นยังเปิดให้ล็อกอินด้วยรหัสผ่านอยู่ (ถ้าเครื่องนั้นปิดรหัสผ่านไว้ ให้ใช้ปุ่ม 'เชื่อมเครื่องอื่น (ง่ายสุด)' แทน)" }
+    if ($code -ne 0) { throw "ใส่กุญแจที่เครื่องปลายทางไม่สำเร็จ (ssh ออกด้วยรหัส $code) — ตรวจชื่อผู้ใช้/รหัสผ่าน และดูว่าเครื่องนั้นยังเปิดให้ล็อกอินด้วยรหัสผ่านอยู่ (ถ้าเครื่องนั้นปิดรหัสผ่านไว้ ให้เลือก 'เครื่องใหม่' หรือ 'ไม่ใช้รหัสผ่าน' แทน)" }
 
     # prove it: the key alone must open the door now
     $common = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'IdentitiesOnly=yes', '-i', $key, "$User@$Target")
     $name = @(Invoke-SshLanNative $ssh ($common + 'hostname') 12000)
     if ($global:SshLanNativeExit -ne 0) { throw 'ใส่กุญแจแล้ว แต่ยังเข้าด้วยกุญแจไม่ได้ — เครื่องปลายทางอาจไม่ยอมรับ public key' }
+    $asked = [bool]$Alias
     if (-not $Alias) { $Alias = (("$($name | Select-Object -First 1)").Trim().ToLower() -replace '[^a-z0-9-]', '-').Trim('-') }
-    if (-not $Alias) { $Alias = $Target }
     # pin the machine's identity with the name, so a DHCP move can be detected and repaired without asking
     $hostKey = Get-SshLanRemoteHostKey $Target 22
+    if (-not $asked) { $Alias = Get-SshLanFreeAlias $(if ($Alias) { $Alias } else { $Target }) $Target $hostKey }
     Add-SshLanHostEntry $Alias $Target $User $key $Mac $hostKey $Name
     Write-Host " [✓] จับคู่สำเร็จ: เครื่องนี้เข้า $Target ได้แล้ว ลอง  ssh $Alias"
     if ($hostKey) { Write-Host "     จำเครื่องนี้ด้วยกุญแจ $hostKey (ย้าย IP แล้วตามให้เอง)" }
@@ -875,25 +1082,17 @@ if(`$adm){icacls `$f /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'|
     if ($isWindows) {
         $fetch = 'powershell -NoProfile -EncodedCommand ' + (ConvertTo-SshLanEncodedCommand @"
 `$ProgressPreference='SilentlyContinue'; `$k=Join-Path `$env:USERPROFILE '.ssh\$leaf'
-if(-not(Test-Path "`$k.pub")){New-Item -Force -ItemType Directory (Split-Path `$k)|Out-Null; Start-Process ssh-keygen -ArgumentList "-q -t ed25519 -N `"`" -f `"`$k`"" -NoNewWindow -Wait}
+if(-not(Test-Path "`$k.pub")){New-Item -Force -ItemType Directory (Split-Path `$k)|Out-Null; Start-Process ssh-keygen -ArgumentList '-q','-t','ed25519','-N','""','-f',('"'+`$k+'"') -NoNewWindow -Wait}
 Get-Content "`$k.pub" -TotalCount 1
 "@)
     } else {
-        $fetch = "mkdir -p ~/.ssh; test -f ~/.ssh/$leaf.pub || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/$leaf; head -n1 ~/.ssh/$leaf.pub"
+        # chmod: a home folder that hands its own access list down (a NAS, a shared machine) leaves a new key readable, and ssh then refuses it
+        $fetch = "mkdir -p ~/.ssh; test -f ~/.ssh/$leaf.pub || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/$leaf; chmod 600 ~/.ssh/$leaf; head -n1 ~/.ssh/$leaf.pub"
     }
     # the target may have to make its first key here, which takes a moment
-    $theirs = ("$(@(Invoke-SshLanNative $ssh ($common + $fetch) 20000) | Select-Object -First 1)").Trim()
+    $theirs = ConvertTo-SshLanKeyLine "$(@(Invoke-SshLanNative $ssh ($common + $fetch) 20000) | Select-Object -First 1)"
     if (-not (Test-SshLanPublicKeyLine $theirs)) { throw 'ดึง public key ของเครื่องปลายทางไม่สำเร็จ' }
-    if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
-        Write-Host ' [!] เครื่องนี้ยังไม่ได้ติดตั้ง OpenSSH Server จึงยังให้เครื่องนั้นเข้ามาไม่ได้ (ติดตั้งแล้วกดจับคู่อีกครั้ง)'
-        return
-    }
-    $info = Get-SshLanAdminKeyFile -User $env:USERNAME
-    if ($info.IsAdminUser -and -not (Test-SshLanAdmin)) { throw 'ต้องเปิดโปรแกรมแบบผู้ดูแลก่อน จึงจะให้เครื่องนั้นเข้ามาที่เครื่องนี้ได้' }
-    [void](Add-SshLanKeyLine -Path $info.Path -Key $theirs)
-    if ($info.IsAdminUser) { Set-SshLanKeyAcl -Path $info.Path }
-    $me = Get-SshLanPrimaryLanIp
-    Write-Host " [✓] เครื่องนั้นเข้าเครื่องนี้ได้แล้ว: ที่เครื่องนั้นพิมพ์  ssh $env:USERNAME@$me"
+    if (Add-SshLanPeerHere $theirs $Target) { Write-Host " [✓] เครื่องนั้นเข้าเครื่องนี้ได้แล้ว: ที่เครื่องนั้นพิมพ์  ssh $(Get-SshLanLoginName)@$(Get-SshLanPrimaryLanIp)" }
 }
 
 # --- LAN scanner: every device on the router's network, what it answers on, and how to reach it ---
@@ -927,6 +1126,8 @@ function Get-SshLanScanTargets([string]$Range) {
         return @(Get-SshLanScanTargets $cidr)
     }
     $Range = $Range.Trim()
+    # every number in it is 0-255, said in words before anything tries to use it
+    if (@([regex]::Matches(($Range -split '/')[0], '\d+') | Where-Object { $_.Value.Length -gt 9 -or [int]$_.Value -gt 255 }).Count) { throw "ช่วง IP ไม่ถูกต้อง: $Range (แต่ละตัวต้องไม่เกิน 255)" }
     if ($Range -match '^(\d{1,3}(?:\.\d{1,3}){3})/(\d{1,2})$') {
         $prefix = [int]$Matches[2]
         if ($prefix -gt 32) { throw "ช่วง IP ไม่ถูกต้อง: $Range" }
@@ -957,19 +1158,65 @@ function Get-SshLanSshBanner([string]$Ip) {
     } catch { return '' } finally { $c.Close() }
 }
 
+# what a machine says on a connection the port check has just opened: the SSH greeting (22), or the web page's title and server
+# (80, 8080). Asked the moment the port answers, all machines at once, so a slow one costs one wait and not one wait each, and
+# a small device that hangs up on a silent caller is not kept waiting. $Talk = @{ Wait = connections; Open = list; Said = @{} }
+function Step-SshLanGreetings([hashtable]$Talk, [int]$Ms = 1000) {
+    for ($i = $Talk.Wait.Count - 1; $i -ge 0; $i--) {
+        $j = $Talk.Wait[$i]
+        if (-not $j.Task.IsCompleted) { continue }
+        $Talk.Wait.RemoveAt($i)
+        if ($j.Task.IsFaulted -or -not $j.Client.Connected) { continue }
+        try {
+            $s = $j.Client.GetStream()
+            if ($j.Port -ne 22) {
+                $req = [Text.Encoding]::ASCII.GetBytes("GET / HTTP/1.0`r`nHost: $($j.Ip)`r`nConnection: close`r`n`r`n")
+                $s.Write($req, 0, $req.Length)
+            }
+            $buf = [byte[]]::new($(if ($j.Port -eq 22) { 512 } else { 8192 }))
+            $Talk.Open.Add([pscustomobject]@{ Conn = $j; Stream = $s; Buf = $buf; N = 0; Clock = [Diagnostics.Stopwatch]::StartNew(); Task = $s.ReadAsync($buf, 0, $buf.Length) })
+        } catch { }
+    }
+    for ($i = $Talk.Open.Count - 1; $i -ge 0; $i--) {
+        $r = $Talk.Open[$i]
+        $done = $r.Clock.ElapsedMilliseconds -ge $Ms
+        if ($r.Task.IsCompleted) {
+            $got = if ($r.Task.IsFaulted -or $r.Task.IsCanceled) { 0 } else { [int]$r.Task.Result }
+            $r.N += $got
+            if (-not $got -or $r.N -ge $r.Buf.Length -or ($r.Conn.Port -eq 22 -and $r.Buf[0..($r.N - 1)] -contains 10)) { $done = $true }
+            elseif (-not $done) { try { $r.Task = $r.Stream.ReadAsync($r.Buf, $r.N, $r.Buf.Length - $r.N) } catch { $done = $true } }
+        }
+        if (-not $done) { continue }
+        $text = [Text.Encoding]::UTF8.GetString($r.Buf, 0, $r.N)
+        $Talk.Said["$($r.Conn.Ip)|$($r.Conn.Port)"] = $(if ($r.Conn.Port -eq 22) { ($text -split "`r?`n")[0] } else { ConvertTo-SshLanWebHint $text })
+        $Talk.Open.RemoveAt($i)
+    }
+}
+
 # NetBIOS node status (UDP 137): Windows machines answer with their name even when the router has no reverse DNS
-function Get-SshLanNetBiosNames([string[]]$Ips, [int]$Ms = 1200) {
-    $names = @{}
-    if (-not $Ips) { return $names }
+function Get-SshLanNetBiosNames([string[]]$Ips, [int]$Ms = 1200) { return Read-SshLanNetBiosNames (Start-SshLanNetBiosQuery $Ips) $Ms }
+
+function Start-SshLanNetBiosQuery([string[]]$Ips) {
+    if (-not $Ips) { return $null }
     $query = [byte[]]((0x13, 0x37, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0x20, 0x43, 0x4B) + (, 0x41 * 30) + (0, 0, 0x21, 0, 1))
     $u = New-Object System.Net.Sockets.UdpClient(0)
+    # SIO_UDP_CONNRESET off: a host without NetBIOS answers ICMP unreachable, which would break Receive
+    [void]$u.Client.IOControl(-1744830452, [byte[]](0, 0, 0, 0), $null)
+    # the answers wait in the socket until they are read
+    $u.Client.ReceiveBufferSize = 262144
+    foreach ($ip in $Ips) { try { [void]$u.Send($query, $query.Length, $ip, 137) } catch { } }
+    return $u
+}
+
+# $Ms = how long to keep listening; what already arrived is always read
+function Read-SshLanNetBiosNames($Query, [int]$Ms = 1200) {
+    $names = @{}
+    $u = $Query
+    if (-not $u) { return $names }
     try {
-        # SIO_UDP_CONNRESET off: a host without NetBIOS answers ICMP unreachable, which would break Receive
-        [void]$u.Client.IOControl(-1744830452, [byte[]](0, 0, 0, 0), $null)
-        foreach ($ip in $Ips) { try { [void]$u.Send($query, $query.Length, $ip, 137) } catch { } }
-        $deadline = (Get-Date).AddMilliseconds($Ms)
-        while ((Get-Date) -lt $deadline) {
-            if ($u.Available -eq 0) { Start-Sleep -Milliseconds 50; continue }
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            if ($u.Available -eq 0) { if ($clock.ElapsedMilliseconds -ge $Ms) { break }; Start-Sleep -Milliseconds 20; continue }
             $from = New-Object System.Net.IPEndPoint([Net.IPAddress]::Any, 0)
             try { $r = $u.Receive([ref]$from) } catch { continue }
             if ($r.Length -lt 57) { continue }
@@ -1005,13 +1252,16 @@ function Get-SshLanHttpHint([string]$Ip, [int]$Port) {
         $buf = New-Object byte[] 8192
         $n = 0
         try { while ($n -lt $buf.Length) { $r = $s.Read($buf, $n, $buf.Length - $n); if ($r -le 0) { break }; $n += $r } } catch { }
-        $text = [Text.Encoding]::UTF8.GetString($buf, 0, $n)
-        $title = [regex]::Match($text, '(?is)<title[^>]*>\s*(.*?)\s*</title>').Groups[1].Value -replace '\s+', ' '
-        $server = [regex]::Match($text, '(?im)^Server:\s*(.+?)\s*$').Groups[1].Value
-        $hint = (@($title, $server) | Where-Object { $_ } | Select-Object -Unique) -join ' / '
-        if ($hint.Length -gt 60) { $hint = $hint.Substring(0, 60) + '…' }
-        return $hint
+        return ConvertTo-SshLanWebHint ([Text.Encoding]::UTF8.GetString($buf, 0, $n))
     } catch { return '' } finally { $c.Close() }
+}
+
+function ConvertTo-SshLanWebHint([string]$text) {
+    $title = [regex]::Match($text, '(?is)<title[^>]*>\s*(.*?)\s*</title>').Groups[1].Value -replace '\s+', ' '
+    $server = [regex]::Match($text, '(?im)^Server:\s*(.+?)\s*$').Groups[1].Value
+    $hint = (@($title, $server) | Where-Object { $_ } | Select-Object -Unique) -join ' / '
+    if ($hint.Length -gt 60) { $hint = $hint.Substring(0, 60) + '…' }
+    return $hint
 }
 
 function Get-SshLanOsGuess([string]$Banner, [int[]]$Ports) {
@@ -1090,8 +1340,10 @@ function Invoke-SshLanNative([string]$Exe, [string[]]$ArgList, [int]$TimeoutMs =
         $outTask = $p.StandardOutput.ReadToEndAsync()
         $errTask = $p.StandardError.ReadToEndAsync()
         if (-not $p.WaitForExit($TimeoutMs)) { try { $p.Kill() } catch { } }
-        $err = [string]$errTask.Result
-        $text = [string]$outTask.Result
+        # a program it left running can hold the pipes open after it has ended: what has not come by now is not waited for
+        try { [void][Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask, $errTask), 3000) } catch { }
+        $err = $(if ($errTask.IsCompleted) { [string]$errTask.Result } else { '' })
+        $text = $(if ($outTask.IsCompleted) { [string]$outTask.Result } else { '' })
         try { if ($p.HasExited) { $global:SshLanNativeExit = $p.ExitCode } } catch { }
         # stderr is sometimes the answer itself (ssh explains why it refused), so a caller can ask for it
         if ($WithError -and $err) { $text = ($text + "`n" + $err).Trim() }
@@ -1107,6 +1359,23 @@ function Get-SshLanRemoteHostKey([string]$Ip, [int]$Port = 22) {
     foreach ($l in @(Invoke-SshLanNative $ks @('-T', '3', '-p', "$Port", '-t', 'ed25519', $Ip))) { $f = Get-SshLanKeyFingerprint ([string]$l); if ($f) { return $f } }
     foreach ($l in @(Invoke-SshLanNative $ks @('-T', '3', '-p', "$Port", $Ip))) { $f = Get-SshLanKeyFingerprint ([string]$l); if ($f) { return $f } }
     return ''
+}
+
+# the same for many machines on one port: ssh-keyscan asks them all at once. Returns address -> fingerprint
+function Get-SshLanRemoteHostKeys([string[]]$Ips, [int]$Port = 22) {
+    $found = @{}
+    $ks = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keyscan.exe'
+    if (-not $Ips -or -not (Test-Path -LiteralPath $ks)) { return $found }
+    foreach ($type in @('-t', 'ed25519'), @()) {
+        $ask = @($Ips | Where-Object { -not $found.ContainsKey($_) })
+        if (-not $ask) { break }
+        foreach ($l in @(Invoke-SshLanNative $ks (@('-T', '3', '-p', "$Port") + $type + $ask) 12000)) {
+            $addr = ([string]$l -split '\s+')[0] -replace '^\[(.+)\](:\d+)?$', '$1'
+            $f = Get-SshLanKeyFingerprint ([string]$l)
+            if ($f -and -not $found.ContainsKey($addr)) { $found[$addr] = $f }
+        }
+    }
+    return $found
 }
 
 # fingerprints already pinned for an address in known_hosts (hashed entries cannot be looked up by name: skipped)
@@ -1136,10 +1405,8 @@ function Set-SshLanHostAddress([string]$Alias, [string]$Ip, [string]$Mac = '', [
     if (-not $Path) { $Path = Join-Path $env:USERPROFILE '.ssh\config' }
     if (-not (Test-Path -LiteralPath $Path)) { return $false }
     $text = [IO.File]::ReadAllText($Path)
-    # (?=\s|$) so "Host prime" never matches "Host prime-2": a name that starts the same is another machine
-    $rx = '(?ms)^Host\s+' + [regex]::Escape($Alias) + '(?=\s|$)[^\n]*\n(?:(?!^Host\s).)*'
-    $m = [regex]::Match($text, $rx)
-    if (-not $m.Success) { return $false }
+    $m = Find-SshLanHostBlock $text $Alias
+    if (-not $m) { return $false }
     $block = $m.Value
     if ($block -notmatch '(?m)^\s*HostName\s+\S+') { return $false }
     Backup-SshLanFile $Path
@@ -1149,10 +1416,10 @@ function Set-SshLanHostAddress([string]$Alias, [string]$Ip, [string]$Mac = '', [
         if ($new -match '(?m)^\s*#\s*ssh-lan\b.*$') {
             $new = [regex]::Replace($new, '(?m)^\s*#\s*ssh-lan\b.*$', $meta, 1)
         } else {
-            $new = $new.TrimEnd() + "`r`n  $meta`r`n"
+            $new = $new.TrimEnd() + "`r`n  $meta`r`n" + $(if ($m.Index + $m.Length -lt $text.Length) { "`r`n" } else { '' })
         }
     }
-    [IO.File]::WriteAllText($Path, $text.Replace($block, $new))
+    [IO.File]::WriteAllText($Path, $text.Substring(0, $m.Index) + $new + $text.Substring($m.Index + $m.Length))
     return $true
 }
 
@@ -1160,7 +1427,7 @@ function Set-SshLanHostAddress([string]$Alias, [string]$Ip, [string]$Mac = '', [
 function Get-SshLanNeighborByMac([string]$Mac) {
     if ("$Mac" -notmatch '^([0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}$') { return '' }
     $want = $Mac.ToUpper().Replace(':', '-')
-    $n = @(Get-NetNeighbor -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    $n = @(Get-SshLanNeighbors |
         Where-Object { "$($_.LinkLayerAddress)".ToUpper().Replace(':', '-') -eq $want -and "$($_.State)" -ne 'Unreachable' })[0]
     if ($n) { return [string]$n.IPAddress }
     return ''
@@ -1366,9 +1633,9 @@ function Get-SshLanPairedHosts {
     $map = @{}
     $conf = Join-Path $env:USERPROFILE '.ssh\config'
     if (-not (Test-Path -LiteralPath $conf)) { return $map }
-    foreach ($b in [regex]::Matches([IO.File]::ReadAllText($conf), '(?ms)^Host\s+(\S+)[^\n]*\n(.*?)(?=^Host\s|\z)')) {
+    foreach ($b in [regex]::Matches([IO.File]::ReadAllText($conf), '(?ms)^[ \t]*(?i:Host)[ \t]+(\S+)[^\n]*\n(.*?)(?=^[ \t]*(?i:Host|Match)\s|\z)')) {
         $h = [regex]::Match($b.Groups[2].Value, '(?m)^\s*HostName\s+(\S+)')
-        $u = [regex]::Match($b.Groups[2].Value, '(?m)^\s*User\s+(\S+)')
+        $u = [regex]::Match($b.Groups[2].Value, '(?m)^\s*User\s+"?([^"\r\n]+?)"?\s*$')
         $pt = [regex]::Match($b.Groups[2].Value, '(?m)^\s*Port\s+(\d+)')
         if ($h.Success -and -not $map.ContainsKey($h.Groups[1].Value)) {
             $meta = ConvertFrom-SshLanHostMeta $b.Groups[2].Value
@@ -1416,7 +1683,7 @@ function Get-SshLanAliasNoSshReason([string]$Alias) {
     $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
     if (-not (Test-Path -LiteralPath $ssh)) { return '' }
     $h = @{}
-    foreach ($l in @(& $ssh -G $Alias 2>$null)) { $p = ([string]$l) -split ' ', 2; if ($p.Count -eq 2 -and -not $h.ContainsKey($p[0])) { $h[$p[0]] = $p[1].Trim() } }
+    foreach ($l in @(Invoke-SshLanNative $ssh @('-G', $Alias))) { $p = ([string]$l) -split ' ', 2; if ($p.Count -eq 2 -and -not $h.ContainsKey($p[0])) { $h[$p[0]] = $p[1].Trim() } }
     if (-not $h['hostname'] -or $h['proxyjump'] -or ($h['proxycommand'] -and $h['proxycommand'] -ne 'none')) { return '' }
     $port = 22; if (-not [int]::TryParse([string]$h['port'], [ref]$port)) { $port = 22 }
     return (Get-SshLanNoSshReason $h['hostname'] $port)
@@ -1446,6 +1713,37 @@ function Set-SshLanHostName([string]$Alias, [string]$Ip, [string]$Path = (Join-P
 }
 
 function Get-SshLanKnownDevicesPath { Join-Path (Initialize-SshLanDataDirectory) 'devices.json' }
+
+function Read-SshLanKnownDevices {
+    $path = Get-SshLanKnownDevicesPath
+    if (-not (Test-Path -LiteralPath $path)) { return @() }
+    # Windows PowerShell passes a JSON array down the pipeline as one object: unroll it first
+    try { return @(ConvertFrom-SshLanJsonList (Read-SshLanText $path)) } catch { return @() }
+}
+
+# the only way devices.json is written: the scan and the map write it from different threads, so each change is made on
+# what the file holds at that moment, one writer at a time. $Change gets the current list and returns the new one
+function Update-SshLanKnownDevices([scriptblock]$Change) {
+    $gate = New-Object Threading.Mutex($false, 'Local\SshLanDevices')
+    $held = $false
+    try {
+        try { $held = $gate.WaitOne(5000) } catch [Threading.AbandonedMutexException] { $held = $true }
+        $list = @(& $Change @(Read-SshLanKnownDevices))
+        Write-SshLanText (Get-SshLanKnownDevicesPath) (ConvertTo-Json -InputObject $list -Depth 3)
+    } finally { if ($held) { $gate.ReleaseMutex() }; $gate.Dispose() }
+}
+
+# a row that can be shown before the sweep is over: what was remembered, and whether the machine answered just now
+function New-SshLanEarlyRow($Known, [hashtable]$Paired, [bool]$Online) {
+    $pair = if ($Known.PairAlias) { @($Paired.Values | Where-Object { $_.Alias -eq $Known.PairAlias })[0] }
+    return [pscustomobject]@{
+        Online = $Online; Dot = $(if ($Online) { '#4ADE80' } else { '#6B7487' }); Name = [string]$Known.Name; NameFrom = ''; Ip = [string]$Known.Ip
+        Mac = [string]$Known.Mac; Os = [string]$Known.Os; Ttl = 0; Ports = [int[]]@(); Services = ''
+        Alias = $(if ($pair) { $pair.Alias } else { '' }); User = $(if ($pair) { $pair.User } else { '' }); Note = 'กำลังตรวจ'
+        Evidence = $(if ($Online) { 'ตอบ: ping (กำลังตรวจต่อ)' } else { 'เคยเห็นในสแกนก่อน (กำลังตรวจ)' }); Clash = ''
+        HostKey = [string]$Known.HostKey; MovedFrom = ''
+    }
+}
 
 # PS 5.1 ConvertFrom-Json of a JSON array often stays one Object[] that @() and the pipeline will not unroll
 function ConvertFrom-SshLanJsonList([string]$Text) {
@@ -1480,98 +1778,178 @@ function Get-SshLanScanPlan([string[]]$Ips, [object[]]$Ranges) {
     })
 }
 
+# how long each part of the last scan took, for the measurements in tests\perf
+$script:SshLanScanMarks = [ordered]@{}
+
 # ping + common ports + ARP table at once, like a classic IP scanner; devices seen before stay listed as offline
-function Find-SshLanLanDevices([string]$Range) {
+# -Progress is called with rows as they become known (first the machines remembered from earlier scans, then every machine
+# that answers), so a window has something to show at once instead of an empty table until the whole sweep is over
+function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
+    Initialize-SshLanDial
+    $total = [Diagnostics.Stopwatch]::StartNew()
+    $marks = $script:SshLanScanMarks; $marks.Clear()
+    # name lookups block one pool thread each; the pool only grows by one or two threads a second, so with the default
+    # size most names on a busy network were never asked for before the wait ran out
+    try { $tw = 0; $ti = 0; [Threading.ThreadPool]::GetMinThreads([ref]$tw, [ref]$ti); if ($tw -lt 320) { [void][Threading.ThreadPool]::SetMinThreads(320, [math]::Max(320, $ti)) } } catch { }
     $ips = @(Get-SshLanScanTargets $Range)
-    $ports = @($script:SshLanScanPorts.Keys | Sort-Object)
+    $inRange = New-Object 'System.Collections.Generic.HashSet[string]' (, [string[]]$ips)
     $plan = @{}
     foreach ($s in Get-SshLanScanPlan $ips (Get-SshLanRangesConfig)) { $plan[$s.ip] = $s }
-    $pings = @{}
-    $conns = New-Object System.Collections.Generic.List[object]
-    foreach ($ip in $ips) {
-        if ($plan[$ip].pingDelayMs) { Start-Sleep -Milliseconds $plan[$ip].pingDelayMs }
-        $pinger = New-Object System.Net.NetworkInformation.Ping
-        $pings[$ip] = [pscustomobject]@{ Pinger = $pinger; Task = $pinger.SendPingAsync($ip, 1200) }
-    }
-    Start-Sleep -Milliseconds 1600
-    # the sweep made Windows ARP every address, so only the addresses that answered (ping, or a fresh ARP entry for
-    # machines that block ping) get the port probe. Probing all 254 x 24 ports took 40 s of socket set-up alone.
-    $nbSweep = @(Get-NetNeighbor -AddressFamily IPv4 -ErrorAction SilentlyContinue)
-    $fresh = @{}
-    foreach ($n in $nbSweep) { if ("$($n.State)" -in 'Reachable', 'Delay', 'Probe', 'Permanent') { $fresh[$n.IPAddress] = $true } }
-    foreach ($ip in $ips) {
-        if (-not $plan[$ip].probePorts) { continue }
-        $t0 = $pings[$ip].Task
-        $up = $fresh.ContainsKey($ip) -or ($t0.IsCompleted -and -not $t0.IsFaulted -and "$($t0.Result.Status)" -eq 'Success')
-        if (-not $up) { continue }
-        foreach ($p in $ports) {
-            $c = New-Object System.Net.Sockets.TcpClient
-            $conns.Add([pscustomobject]@{ Ip = $ip; Port = $p; Client = $c; Task = $c.ConnectAsync($ip, $p) })
-        }
-    }
-    if ($conns.Count) { Start-Sleep -Milliseconds 1500 }
-
-    $open = @{}
-    foreach ($j in $conns) {
-        if ($j.Task.IsCompleted -and -not $j.Task.IsFaulted -and $j.Client.Connected) {
-            if (-not $open.ContainsKey($j.Ip)) { $open[$j.Ip] = New-Object System.Collections.Generic.List[int] }
-            $open[$j.Ip].Add($j.Port)
-        }
-        $j.Client.Close()
-    }
-    $alive = @{}
-    $pinged = @{}
-    $arped = @{}
-    foreach ($ip in $ips) {
-        $t = $pings[$ip].Task
-        if ($t.IsCompleted -and -not $t.IsFaulted -and "$($t.Result.Status)" -eq 'Success') { $pinged[$ip] = $(if ($t.Result.Options) { [int]$t.Result.Options.Ttl } else { 0 }) }
-        if ($open.ContainsKey($ip) -or $pinged.ContainsKey($ip)) { $alive[$ip] = $true }
-        $pings[$ip].Pinger.Dispose()
-    }
-
-    # the sweep made Windows ARP every address: a fresh entry means the device is there even if it blocks ping and ports
-    $macs = @{}
-    $nbSweep |
-        Where-Object { "$($_.State)" -in 'Reachable', 'Delay', 'Probe', 'Permanent', 'Stale' -and $_.LinkLayerAddress -match '^[0-9A-F]{2}(-[0-9A-F]{2}){5}$' -and $_.LinkLayerAddress -notmatch '^(00-00-00-00-00-00|FF-FF-FF-FF-FF-FF|01-00-5E)' } |
-        ForEach-Object {
-            $macs[$_.IPAddress] = $_.LinkLayerAddress
-            if ("$($_.State)" -ne 'Stale' -and $ips -contains $_.IPAddress) { $alive[$_.IPAddress] = $true; $arped[$_.IPAddress] = $true }
-        }
-
-    $own = @{}
-    $nicMac = @{}
-    foreach ($nic in @(Get-NetAdapter -ErrorAction SilentlyContinue)) { $nicMac[[int]$nic.InterfaceIndex] = $nic.MacAddress }
-    foreach ($a in @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue)) {
-        # a temporary extra address (SkipAsSource) is this PC too, but not the address it goes by: no row of its own
-        if ($a.SkipAsSource) { $alive.Remove($a.IPAddress); continue }
-        if ($nicMac.ContainsKey([int]$a.InterfaceIndex)) { $own[$a.IPAddress] = $nicMac[[int]$a.InterfaceIndex] }
-    }
-    foreach ($ip in $ips) { if ($own.ContainsKey($ip)) { $alive[$ip] = $true; $macs[$ip] = $own[$ip] } }
-    $gateways = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | ForEach-Object { $_.NextHop })
-
-    $dns = @{}
-    foreach ($ip in $alive.Keys) { $dns[$ip] = [System.Net.Dns]::GetHostEntryAsync($ip) }
-    # safe ranges get nothing but ARP and ping: no NetBIOS query either
-    $netbios = Get-SshLanNetBiosNames @($alive.Keys | Where-Object { $plan[$_].probePorts -ne $false })
-    $deadline = (Get-Date).AddMilliseconds(2500)
-    while ((Get-Date) -lt $deadline -and @($dns.Values | Where-Object { -not $_.IsCompleted }).Count) { Start-Sleep -Milliseconds 100 }
-
     $paired = Get-SshLanPairedHosts
     $knownPath = Get-SshLanKnownDevicesPath
-    $known = @()
-    # Windows PowerShell passes a JSON array down the pipeline as one object: unroll it first
-    if (Test-Path -LiteralPath $knownPath) { try { $known = ConvertFrom-SshLanJsonList (Get-Content -LiteralPath $knownPath -Raw -Encoding UTF8) } catch { } }
+    $known = @(Read-SshLanKnownDevices)
+    # looked up once per machine: searching the list each time costs machines x machines
+    $knownByIp = @{}; $knownByMac = @{}; $knownAt = @{}
+    $knownPaired = @($known | Where-Object { $_.PairAlias })
+    foreach ($k in $known) {
+        if ($k.Ip) { $knownAt[[string]$k.Ip] = @($knownAt[[string]$k.Ip]) + $k }
+        if ($k.Ip -and -not $knownByIp.ContainsKey([string]$k.Ip)) { $knownByIp[[string]$k.Ip] = $k }
+        if ($k.Mac -and -not $knownByMac.ContainsKey([string]$k.Mac)) { $knownByMac[[string]$k.Mac] = $k }
+    }
+    # an ssh-config name may listen on a port the sweep does not try (Termux 8021): ask for it too
+    $ports = @(@($script:SshLanScanPorts.Keys) + @($paired.Values | ForEach-Object { [int]$_.Port }) | Sort-Object -Unique)
+    $live = [ordered]@{}
+    # building the early list takes longer the more machines there are: never more than about a sixth of the scan's time
+    $told = @{ Clock = [Diagnostics.Stopwatch]::StartNew(); Next = 0 }
+    $report = {
+        if (-not $Progress -or $told.Clock.ElapsedMilliseconds -lt $told.Next) { return }
+        $began = $told.Clock.ElapsedMilliseconds
+        $now = New-Object System.Collections.Generic.List[object]
+        foreach ($k in $known) {
+            if (-not $k.Ip -or $live.Contains([string]$k.Ip) -or -not $inRange.Contains([string]$k.Ip) -or -not (Test-SshLanRecentlySeen ([string]$k.LastSeen))) { continue }
+            $now.Add((New-SshLanEarlyRow $k $paired $false))
+        }
+        foreach ($ip in @($live.Keys)) {
+            $k = $knownByIp[[string]$ip]
+            $now.Add((New-SshLanEarlyRow $(if ($k) { $k } else { [pscustomobject]@{ Ip = $ip } }) $paired $true))
+        }
+        try { & $Progress @($now | Sort-Object { ConvertTo-SshLanUInt32 $_.Ip }) } catch { }
+        $told.Next = $told.Clock.ElapsedMilliseconds + 5 * ($told.Clock.ElapsedMilliseconds - $began)
+    }
+    & $report
+    # the remembered machines are up: the first one that really answers is shown the moment it does
+    $told.Next = 0
+    $marks['plan'] = $total.ElapsedMilliseconds
 
-    $rows = New-Object System.Collections.Generic.List[object]
-    # one ssh-keyscan per address per sweep, shared by every decision that needs the machine's host key
+    $sweep = New-Object SshLanSweep (, [int[]](22, 80, 8080))
+    $talk = @{ Wait = New-Object System.Collections.Generic.List[object]; Open = New-Object System.Collections.Generic.List[object]; Said = @{} }
+    $dns = @{}
+    # one machine answered: ask its ports and its name straight away, while the rest of the sweep is still running
+    $probe = {
+        param($ip)
+        if ($dns.ContainsKey($ip)) { return }
+        $dns[$ip] = [System.Net.Dns]::GetHostEntryAsync($ip)
+        # a safe range (machines on a production line) gets ARP and ping, never a TCP packet
+        if (-not $plan[$ip].probePorts) { return }
+        $sweep.Machine($ip, $ports)
+    }
+    $pinged = @{}
+    $waiting = New-Object System.Collections.Generic.List[object]
+    $collect = {
+        $new = 0
+        for ($i = $waiting.Count - 1; $i -ge 0; $i--) {
+            $w = $waiting[$i]
+            if (-not $w.Task.IsCompleted) { continue }
+            $waiting.RemoveAt($i)
+            if (-not $w.Task.IsFaulted -and "$($w.Task.Result.Status)" -eq 'Success') {
+                $pinged[$w.Ip] = $(if ($w.Task.Result.Options) { [int]$w.Task.Result.Options.Ttl } else { 0 })
+                $live[$w.Ip] = $true; $new++
+                & $probe $w.Ip
+            }
+            $w.Pinger.Dispose()
+        }
+        if ($new) { & $report }
+        foreach ($j in $sweep.Fresh()) { $talk.Wait.Add($j) }
+        Step-SshLanGreetings $talk
+    }
+    # normal addresses first, all together; safe ones after them, one at a time, never more than 20 a second
+    foreach ($ip in @(@($ips | Where-Object { -not $plan[$_].pingDelayMs }) + @($ips | Where-Object { $plan[$_].pingDelayMs }))) {
+        if ($plan[$ip].pingDelayMs) { & $collect; Start-Sleep -Milliseconds $plan[$ip].pingDelayMs }
+        $pinger = [System.Net.NetworkInformation.Ping]::new()
+        $waiting.Add([pscustomobject]@{ Ip = $ip; Pinger = $pinger; Task = $pinger.SendPingAsync($ip, 1200) })
+    }
+    $marks['sent'] = $total.ElapsedMilliseconds
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    & $collect
+    # what this PC knows about itself is read while the pings are out
+    $own = @{}
+    $gateways = @()
+    foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        if ("$($nic.OperationalStatus)" -ne 'Up') { continue }
+        $np = $nic.GetIPProperties()
+        $gateways += @($np.GatewayAddresses | ForEach-Object { $_.Address.ToString() } | Where-Object { $_ -match '^\d+\.' -and $_ -ne '0.0.0.0' })
+        if ("$($nic.NetworkInterfaceType)" -eq 'Loopback') { continue }
+        $nicMac = ($nic.GetPhysicalAddress().ToString() -replace '(..)(?=.)', '$1-')
+        foreach ($a in $np.UnicastAddresses) { if ("$($a.Address.AddressFamily)" -eq 'InterNetwork') { $own[$a.Address.ToString()] = $nicMac } }
+    }
+    # a temporary extra address (SkipAsSource) is this PC too, but not the address it goes by: no row of its own
+    $extra = @(Get-SshLanNet NetIPAddress 'AddressFamily = 2 AND SkipAsSource = TRUE' | Where-Object { "$($_.InterfaceAlias)" -notlike 'Loopback*' } | ForEach-Object { [string]$_.IPAddress })
+    while ($waiting.Count -and $clock.ElapsedMilliseconds -lt 1500) { & $collect; if ($waiting.Count) { Start-Sleep -Milliseconds 40 } }
+    & $collect
+    foreach ($w in $waiting) { $w.Pinger.Dispose() }
+    $marks['pinged'] = $total.ElapsedMilliseconds
+
+    # the sweep made Windows ARP every address: a fresh entry means the device is there even if it blocks ping and ports.
+    # Only addresses that answered get the port probe: probing all 254 x 24 ports took 40 s of socket set-up alone.
+    $macs = @{}
+    $arped = @{}
+    foreach ($n in @(Get-SshLanNeighbors)) {
+        $nip = [string]$n.IPAddress; $state = "$($n.State)"; $ll = [string]$n.LinkLayerAddress
+        if (-not $inRange.Contains($nip) -or $state -notin 'Reachable', 'Delay', 'Probe', 'Permanent', 'Stale') { continue }
+        if ($ll -notmatch '^[0-9A-F]{2}(-[0-9A-F]{2}){5}$' -or $ll -match '^(00-00-00-00-00-00|FF-FF-FF-FF-FF-FF|01-00-5E)') { continue }
+        $macs[$nip] = $ll
+        if ($state -ne 'Stale') { $arped[$nip] = $true; $live[$nip] = $true }
+    }
+    foreach ($ip in $ips) { if ($own.ContainsKey($ip)) { $live[$ip] = $true; $macs[$ip] = $own[$ip] } }
+    foreach ($x in $extra) { $live.Remove($x) }
+    foreach ($ip in @($live.Keys)) { & $probe $ip }
+    & $report
+    # NetBIOS goes out with the ports and is read after them; safe ranges get nothing but ARP and ping
+    $nb = Start-SshLanNetBiosQuery @($live.Keys | Where-Object { $plan[$_].probePorts })
+    $marks['dialled'] = $total.ElapsedMilliseconds
+    $clock.Restart()
+    while ($clock.ElapsedMilliseconds -lt 1500) {
+        $all = $sweep.Wait(25)
+        # a port has 1.5 s to answer, counted from when the last one was asked
+        if ($sweep.Left) { $clock.Restart() }
+        foreach ($j in $sweep.Fresh()) { $talk.Wait.Add($j) }
+        Step-SshLanGreetings $talk
+        if ($all) { break }
+    }
+
+    $open = @{}
+    foreach ($j in $sweep.Answered()) {
+        if (-not $open.ContainsKey($j.Ip)) { $open[$j.Ip] = New-Object System.Collections.Generic.List[int] }
+        $open[$j.Ip].Add($j.Port)
+        $live[$j.Ip] = $true
+    }
+    while ($talk.Open.Count) { Step-SshLanGreetings $talk; if ($talk.Open.Count) { Start-Sleep -Milliseconds 20 } }
+    $sweep.Close()
+    $marks['ports'] = $total.ElapsedMilliseconds
+    $said = $talk.Said
+    foreach ($x in $extra) { $live.Remove($x) }
+    # the host keys that decide which name belongs to which machine: every machine in one question per port
     $keyProbe = @{}
+    if ($paired.Count) {
+        foreach ($port in @($paired.Values | ForEach-Object { [int]$_.Port } | Sort-Object -Unique)) {
+            $who = @($open.Keys | Where-Object { $open[$_] -contains $port -and -not $own.ContainsKey($_) })
+            $got = Get-SshLanRemoteHostKeys $who $port
+            foreach ($ip in $live.Keys) { $keyProbe["$ip|$port"] = [string]$got[$ip] }
+        }
+    }
     $moveProbe = {
         param($addr, $port)
         $k = "$addr|$port"
         if (-not $keyProbe.ContainsKey($k)) { $keyProbe[$k] = Get-SshLanRemoteHostKey $addr $port }
         return $keyProbe[$k]
     }.GetNewClosure()
-    foreach ($ip in $alive.Keys) {
+    $netbios = Read-SshLanNetBiosNames $nb ([int][math]::Max(0, 1200 - $clock.ElapsedMilliseconds))
+    $names = [Threading.Tasks.Task[]]@($dns.Values)
+    if ($names.Count) { try { [void][Threading.Tasks.Task]::WaitAll($names, [int][math]::Max(0, 2500 - $clock.ElapsedMilliseconds)) } catch { } }
+    $marks['names'] = $total.ElapsedMilliseconds
+
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($ip in @($live.Keys)) {
         # evidence first: every column says what proved it; nothing proven stays blank instead of guessed
         $proof = New-Object System.Collections.Generic.List[string]
         $seen = @()
@@ -1583,35 +1961,29 @@ function Find-SshLanLanDevices([string]$Range) {
         $t = $dns[$ip]
         $name = ''
         $nameFrom = ''
-        if ($t.IsCompleted -and -not $t.IsFaulted -and $t.Result.HostName -ne $ip) { $name = ($t.Result.HostName -split '\.')[0]; $nameFrom = 'DNS'; $proof.Add('ชื่อ: DNS') }
+        if ($t -and $t.IsCompleted -and -not $t.IsFaulted -and $t.Result.HostName -ne $ip) { $name = ($t.Result.HostName -split '\.')[0]; $nameFrom = 'DNS'; $proof.Add('ชื่อ: DNS') }
         if (-not $name -and $netbios.ContainsKey($ip)) { $name = $netbios[$ip]; $nameFrom = 'NetBIOS'; $proof.Add('ชื่อ: NetBIOS') }
-        $banner = if ($p -contains 22) { Get-SshLanSshBanner $ip } else { '' }
+        $banner = [string]$said["$ip|22"]
         if ($banner) { $proof.Add($banner.Trim()) }
         $os = Get-SshLanOsGuess $banner $p
+        if ($os -and -not $banner) { $proof.Add('ระบบ: เดาจากพอร์ต 445/3389') }
         # a machine that told us its OS before (banner while port 22 was open) still is that OS
         $m0 = [string]$macs[$ip]
-        $was = @($known | Where-Object { ($m0 -and $_.Mac -eq $m0) -or (-not $m0 -and $_.Ip -eq $ip) })[0]
+        $was = if ($m0) { $knownByMac[$m0] } else { $knownByIp[[string]$ip] }
         # Tailscale often omits LAN endpoints: a name the user (or a prior scan) stored still labels the box and merges the tailnet peer by name
         if (-not $name -and $was -and $was.Name) { $name = [string]$was.Name; $nameFrom = 'บันทึกไว้'; $proof.Add("ชื่อ: $name (บันทึกไว้)") }
         if (-not $os -and $was -and $was.Os) { $os = [string]$was.Os; $proof.Add("ระบบ: $os (จากสแกนครั้งก่อน)") }
-        if ($os -and -not $banner) { $proof.Add('ระบบ: เดาจากพอร์ต 445/3389') }
-        foreach ($wp in @(80, 8080) | Where-Object { $p -contains $_ }) {
-            $hint = Get-SshLanHttpHint $ip $wp
-            if ($hint) { $proof.Add("เว็บ ${wp}: $hint"); break }
-        }
+        foreach ($wp in 80, 8080) { $hint = [string]$said["$ip|$wp"]; if ($hint) { $proof.Add("เว็บ ${wp}: $hint"); break } }
         if ($own.ContainsKey($ip)) { $name = $env:COMPUTERNAME; $nameFrom = 'เครื่องนี้'; $os = 'Windows' }
         $mac = [string]$macs[$ip]
         $note = if ($own.ContainsKey($ip)) { 'เครื่องนี้' } elseif ($gateways -contains $ip) { 'เราเตอร์' } elseif (Test-SshLanRandomMac $mac) { 'MAC สุ่ม (มือถือ?)' } else { '' }
-        # an alias on a port the sweep does not try (Termux 8021) is checked on its own
         $cp = $paired[$ip]
-        if ($cp -and $p -notcontains $cp.Port -and $ports -notcontains $cp.Port -and $plan[$ip].probePorts -ne $false -and
-            (Get-SshLanPortState $ip $cp.Port 1500) -eq 'open') { $p = @($p) + $cp.Port }
-        $hit = Resolve-SshLanPair $ip $p $mac $known $paired
+        $hit = Resolve-SshLanPair $ip $p $mac $knownPaired $paired
         $pair = if ($hit) { $hit.Pair }
         $movedFrom = ''
         if ($pair -and $hit.Moved) { $movedFrom = [string]$pair.HostName }
         if (-not $pair -and $plan[$ip].probePorts -ne $false) {
-            $move = Find-SshLanAliasMove $ip $mac $name $known $paired $moveProbe
+            $move = Find-SshLanAliasMove $ip $mac $name $knownPaired $paired $moveProbe
             if ($move) {
                 $pair = $move.Pair; $movedFrom = [string]$pair.HostName
                 $proof.Add("เจอชื่อ $($pair.Alias): $($move.Why)")
@@ -1631,7 +2003,7 @@ function Find-SshLanLanDevices([string]$Range) {
                 $adopt = [bool]($movedFrom -or -not $pair.Mac -or ($mac -and $pair.Mac -and $pair.Mac -ne $mac))
                 if ($adopt) {
                     try {
-                        Set-SshLanHostAddress $pair.Alias $ip $mac $hostKey $name
+                        [void](Set-SshLanHostAddress $pair.Alias $ip $mac $hostKey $name)
                         if ($movedFrom) { $proof.Add("$($pair.Alias): $movedFrom → $ip (แก้ ~/.ssh/config แล้ว)") }
                         else { $proof.Add("จำ MAC/host key ของ $($pair.Alias) ไว้แล้ว") }
                     } catch {
@@ -1646,12 +2018,12 @@ function Find-SshLanLanDevices([string]$Range) {
             $stale = Get-SshLanAliasBlocked $ip $name $paired $moveProbe
             if ($stale) { $proof.Add($stale) }
         }
-        $other = if (-not $own.ContainsKey($ip)) { Get-SshLanIpClash $ip $mac $known }
+        $other = if (-not $own.ContainsKey($ip)) { Get-SshLanIpClash $ip $mac @($knownAt[[string]$ip] | Where-Object { $_ }) }
         $clash = if ($other) { Get-SshLanIpClashText $other } else { '' }
         if ($clash) { $proof.Add($clash) }
         $rows.Add([pscustomobject]@{
             Online = $true; Dot = '#4ADE80'; Name = $name; NameFrom = $nameFrom; Ip = $ip; Mac = $mac; Os = $os; Ttl = [int]$pinged[$ip]
-            Ports = [int[]]$p; Services = (($p | ForEach-Object { $script:SshLanScanPorts[$_] }) -join ', ')
+            Ports = [int[]]$p; Services = (($p | ForEach-Object { if ($script:SshLanScanPorts[$_]) { $script:SshLanScanPorts[$_] } else { "SSH:$_" } }) -join ', ')
             Alias = $(if ($pair) { $pair.Alias } else { '' }); User = $(if ($pair) { $pair.User } else { '' }); Note = $note
             Evidence = ($proof -join ' | '); Clash = $clash
             HostKey = $hostKey; MovedFrom = $movedFrom
@@ -1659,9 +2031,10 @@ function Find-SshLanLanDevices([string]$Range) {
     }
     # push-inventory overlay: agent MAC/hostname beat ARP/DNS when the report is fresh
     [void](Apply-SshLanInventoryToDevices $rows)
+    $marks['rows'] = $total.ElapsedMilliseconds
     $seenMacs = @($rows | ForEach-Object { $_.Mac } | Where-Object { $_ })
     foreach ($k in $known) {
-        if (-not $k.Ip -or $alive.ContainsKey($k.Ip) -or $ips -notcontains $k.Ip) { continue }
+        if (-not $k.Ip -or $live.Contains([string]$k.Ip) -or -not $inRange.Contains([string]$k.Ip)) { continue }
         if ($k.Mac -and $seenMacs -contains $k.Mac) { continue }
         # gone for a day = left the network (or DHCP gave it away): no ghost box
         if (-not (Test-SshLanRecentlySeen ([string]$k.LastSeen))) { continue }
@@ -1674,29 +2047,34 @@ function Find-SshLanLanDevices([string]$Range) {
         })
     }
 
-    # remember by MAC (DHCP can move the IP), so Wake-on-LAN still knows a machine that is switched off
-    $store = @{}
-    foreach ($k in $known) { if ($k.Ip -or $k.Mac) { $store[$(if ($k.Mac) { $k.Mac } else { $k.Ip })] = $k } }
-    foreach ($r in $rows) {
-        if (-not $r.Online -or $r.Note -eq 'เครื่องนี้') { continue }
-        $id = if ($r.Mac) { $r.Mac } else { $r.Ip }
-        # a kind the user picked on the map survives every rescan
-        # the ssh-config name is kept as PairAlias (bound to this MAC), never as the device's own name
-        # Name = last discovered hostname/DNS only. TsPeer = explicit Tailscale link (survives rescan)
-        $keptName = if ($r.NameFrom -eq '~/.ssh/config') { '' } elseif ($r.Name) { $r.Name } elseif ($store[$id] -and $store[$id].Name) { [string]$store[$id].Name } else { '' }
-        $store[$id] = [pscustomobject]@{
-            Ip = $r.Ip; Mac = $r.Mac; Name = $keptName; Os = $r.Os
-            Kind = $(if ($store[$id]) { [string]$store[$id].Kind } else { '' })
-            TsPeer = $(if ($store[$id] -and $store[$id].TsPeer) { [string]$store[$id].TsPeer } else { '' })
-            PairAlias = $(if ($r.Mac) { $r.Alias } else { '' })
-            # the machine's identity: its key, not its address. Kept when a sweep could not probe it.
-            HostKey = $(if ($r.HostKey) { [string]$r.HostKey } elseif ($store[$id]) { [string]$store[$id].HostKey } else { '' })
-            MovedFrom = $(if ($r.MovedFrom) { [string]$r.MovedFrom } elseif ($store[$id]) { [string]$store[$id].MovedFrom } else { '' })
-            MovedAt = $(if ($r.MovedFrom) { (Get-Date).ToString('o') } elseif ($store[$id]) { [string]$store[$id].MovedAt } else { '' })
-            LastSeen = (Get-Date).ToString('o')
+    # remember by MAC (DHCP can move the IP), so Wake-on-LAN still knows a machine that is switched off.
+    # the file is read again here: a kind or a Tailscale link set on the map while the sweep ran must not be undone
+    Update-SshLanKnownDevices {
+        param($known)
+        $store = @{}
+        foreach ($k in $known) { if ($k.Ip -or $k.Mac) { $store[$(if ($k.Mac) { $k.Mac } else { $k.Ip })] = $k } }
+        foreach ($r in $rows) {
+            if (-not $r.Online -or $r.Note -eq 'เครื่องนี้') { continue }
+            $id = if ($r.Mac) { $r.Mac } else { $r.Ip }
+            # a kind the user picked on the map survives every rescan
+            # the ssh-config name is kept as PairAlias (bound to this MAC), never as the device's own name
+            # Name = last discovered hostname/DNS only. TsPeer = explicit Tailscale link (survives rescan)
+            $keptName = if ($r.NameFrom -eq '~/.ssh/config') { '' } elseif ($r.Name) { $r.Name } elseif ($store[$id] -and $store[$id].Name) { [string]$store[$id].Name } else { '' }
+            $store[$id] = [pscustomobject]@{
+                Ip = $r.Ip; Mac = $r.Mac; Name = $keptName; Os = $r.Os
+                Kind = $(if ($store[$id]) { [string]$store[$id].Kind } else { '' })
+                TsPeer = $(if ($store[$id] -and $store[$id].TsPeer) { [string]$store[$id].TsPeer } else { '' })
+                PairAlias = $(if ($r.Mac) { $r.Alias } else { '' })
+                # the machine's identity: its key, not its address. Kept when a sweep could not probe it.
+                HostKey = $(if ($r.HostKey) { [string]$r.HostKey } elseif ($store[$id]) { [string]$store[$id].HostKey } else { '' })
+                MovedFrom = $(if ($r.MovedFrom) { [string]$r.MovedFrom } elseif ($store[$id]) { [string]$store[$id].MovedFrom } else { '' })
+                MovedAt = $(if ($r.MovedFrom) { (Get-Date).ToString('o') } elseif ($store[$id]) { [string]$store[$id].MovedAt } else { '' })
+                LastSeen = (Get-Date).ToString('o')
+            }
         }
+        return @($store.Values)
     }
-    ConvertTo-Json -InputObject @($store.Values) -Depth 3 | Set-Content -LiteralPath $knownPath -Encoding UTF8
+    $marks['saved'] = $total.ElapsedMilliseconds
 
     return @($rows | Sort-Object { ConvertTo-SshLanUInt32 $_.Ip })
 }
@@ -1730,20 +2108,24 @@ function Send-SshLanWakeOnLan([string]$Mac) {
 
 # run one command on a machine over SSH with this PC's key; Target is a Host alias or user@address
 function Invoke-SshLanRemote([string]$Target, [string]$Command) {
-    if ($Target -notmatch '^([A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*$') { throw "ปลายทางไม่ถูกต้อง: $Target" }
+    if (-not (Test-SshLanTargetText $Target)) { throw "ปลายทางไม่ถูกต้อง: $Target" }
     if (-not $Command.Trim()) { throw 'พิมพ์คำสั่งก่อน' }
     # ssh writes warnings to stderr; under Stop, PowerShell 5.1 would turn each line into a terminating error
     $ErrorActionPreference = 'Continue'
     $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
-    $opts = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8')
+    $opts = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=3')
     if ($Target -match '@') {
         $key = Join-Path $env:USERPROFILE ".ssh\$($script:SshLanCfg.identityFile)"
         $opts += @('-o', 'StrictHostKeyChecking=accept-new', '-o', 'IdentitiesOnly=yes', '-i', $key)
     }
-    $out = & $ssh @opts $Target $Command 2>&1
+    if (-not (Test-Path -LiteralPath $ssh)) { throw 'ไม่พบโปรแกรม ssh ติดตั้ง OpenSSH Client ที่ การตั้งค่า > ระบบ > ฟีเจอร์เสริม' }
+    # Windows PowerShell drops the double quotes inside an argument: without this, dir "C:\Program Files" arrives as two folders
+    $Command = $Command -replace '(\\*)"', '$1$1\"'
+    & $ssh @opts $Target $Command 2>&1 | ForEach-Object { Write-Host "  $_" }
     $code = $LASTEXITCODE
-    foreach ($line in $out) { Write-Host "  $line" }
-    if ($code -ne 0) { throw "คำสั่งบน $Target จบด้วยรหัส $code — ยังไม่ได้จับคู่ หรือคำสั่งต้องใช้สิทธิ์ที่ไม่มี" }
+    # 255 is ssh's own: it never got in, or the line was cut. Anything else is the answer of the command itself
+    if ($code -eq 255) { throw "เข้า $Target ไม่ได้ หรือการเชื่อมต่อหลุด (ยังไม่ได้จับคู่ หรือเครื่องนั้นปิดอยู่)" }
+    if ($code -ne 0) { throw "คำสั่งบน $Target จบด้วยรหัส $code (ดูข้อความด้านบน: คำสั่งผิด หรือต้องใช้สิทธิ์ที่บัญชีนั้นไม่มี)" }
     Write-Host " [✓] รันบน $Target เสร็จ"
 }
 
@@ -1751,7 +2133,7 @@ function Invoke-SshLanRemote([string]$Target, [string]$Command) {
 # -Port only changes the reachability check (step 2); the SSH steps after it use 22
 function Test-SshLanReach([string]$Ip, [string]$User, [string]$Alias, [int]$Port = 22) {
     if ($Ip -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]*$') { throw "ปลายทางไม่ถูกต้อง: $Ip" }
-    if ($User -and $User -notmatch '^[A-Za-z0-9._-]+$') { throw "ชื่อผู้ใช้ไม่ถูกต้อง: $User" }
+    if ($User -and -not (Test-SshLanUserName $User)) { throw "ชื่อผู้ใช้ไม่ถูกต้อง: $User" }
     # the answer for callers that act on it (output would be logged as text); global because of GetNewClosure blocks
     $global:SshLanReachOk = $false
     $ping = New-Object System.Net.NetworkInformation.Ping
@@ -1805,16 +2187,21 @@ function Test-SshLanReach([string]$Ip, [string]$User, [string]$Alias, [int]$Port
     } elseif ($offer -match 'keyboard-interactive') {
         # keyboard-interactive is offered even when password login is off, so it proves nothing either way
         Write-Host "     ไม่แน่ชัดว่ายังใช้รหัสผ่านได้: ลองกด 'จับคู่' ด้วยชื่อผู้ใช้ $User ก่อน"
-        Write-Host "     ถ้าไม่ผ่าน: คัดลอก ~/.ssh/$($script:SshLanCfg.identityFile).pub ของเครื่องนี้ไปกด 'เพิ่มกุญแจเครื่องอื่น' บนเครื่องนั้น"
+        Write-Host "     ถ้าไม่ผ่าน: คัดลอก ~/.ssh/$($script:SshLanCfg.identityFile).pub ของเครื่องนี้ไปเพิ่มบนเครื่องนั้น (เชื่อมเครื่องอื่น > ไม่ใช้รหัสผ่าน)"
     } else {
-        Write-Host "     แก้: เครื่องนั้นปิดล็อกอินด้วยรหัสผ่านแล้ว คัดลอก public key ของเครื่องนี้ (~/.ssh/$($script:SshLanCfg.identityFile).pub) ไปกด 'เพิ่มกุญแจเครื่องอื่น' บนเครื่องนั้น"
+        Write-Host "     แก้: เครื่องนั้นปิดล็อกอินด้วยรหัสผ่านแล้ว คัดลอก public key ของเครื่องนี้ (~/.ssh/$($script:SshLanCfg.identityFile).pub) ไปเพิ่มบนเครื่องนั้น (เชื่อมเครื่องอื่น > ไม่ใช้รหัสผ่าน)"
         Write-Host "     หรือชื่อผู้ใช้ไม่ถูก: เครื่องนั้นอนุญาตเฉพาะผู้ใช้ใน AllowUsers"
     }
 }
 
 function Invoke-SshLanPower([string]$Target, [string]$Os, [switch]$Restart) {
-    $cmd = if ($Os -eq 'Windows') { if ($Restart) { 'shutdown /r /t 5' } else { 'shutdown /s /t 5' } }
-           elseif ($Restart) { 'sudo -n reboot' } else { 'sudo -n shutdown -h now' }
+    # Linux and macOS: asked first whether sudo works without a password, then left running on its own, so that the answer comes back
+    # before the machine goes down (a cut line used to be reported as a failure)
+    $cmd = if ($Os -match '(?i)windows') { if ($Restart) { 'shutdown /r /t 5' } else { 'shutdown /s /t 5' } }
+           else {
+               $go = "sh -c 'sleep 2; shutdown $(if ($Restart) { '-r' } else { '-h' }) now' >/dev/null 2>&1 &"
+               "if [ `$(id -u) = 0 ]; then ($go); else sudo -n true && (sudo -n $go); fi"   # root (Proxmox, a small Debian) may have no sudo
+           }
     Invoke-SshLanRemote $Target $cmd
 }
 

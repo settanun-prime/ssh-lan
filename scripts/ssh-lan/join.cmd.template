@@ -6,6 +6,7 @@ set "BASEURL={{BASEURL}}"
 set "ZIPHASH={{ZIPHASH}}"
 set "CODE={{CODE}}"
 set "SRC=%~dp0"
+set "SELF=%~f0"
 set "WORK=%TEMP%\sshlan-join"
 set "EXTRA={{TAILSCALE}}"
 rem started from PowerShell 7, Windows PowerShell would inherit 7's module path and lose Get-FileHash; empty = its own default
@@ -13,8 +14,11 @@ set "PSModulePath="
 if "%SSHLAN_DRYRUN%"=="1" (
   set "EXTRA=%EXTRA% -DryRun -NoPrompt"
 ) else (
-  net session >nul 2>&1 || (
-    powershell -NoProfile -Command "Start-Process -FilePath $env:ComSpec -ArgumentList '/c','\"%~f0\"' -Verb RunAs"
+  rem S-1-16-12288 / 16384 = this window already has administrator rights. "net session" also fails when the Server service
+  rem is turned off, and then this file would ask for rights for ever
+  rem the path goes in by name: a file downloaded twice has brackets in its name, and those would end this block
+  whoami /groups | findstr "S-1-16-12288 S-1-16-16384" >nul || (
+    powershell -NoProfile -Command "Start-Process -FilePath $env:ComSpec -Verb RunAs -ArgumentList ('/c ' + [char]34 + [char]34 + $env:SELF + [char]34 + [char]34)"
     exit /b 0
   )
 )

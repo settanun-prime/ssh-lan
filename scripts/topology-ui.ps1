@@ -1,12 +1,20 @@
-﻿# network map window, dot-sourced by app.ps1: draws every device the scan, the latest audit and Tailscale found.
-# Real data only; the layout is fixed by the data. One motion, one meaning; none when Windows says to reduce motion.
+﻿# the network map and the list of machines, in the main window (dot-sourced by app.ps1): every machine the scan, the latest audit
+# and Tailscale found, and what can be done with the chosen one. Real data only; the layout is fixed by the data.
+# One motion, one meaning, and it ends; none when Windows says to reduce motion.
 # Uses app.ps1's $window, $markup, $root, Add-Log, Invoke-Logged
+if (-not ('SshLanDraw' -as [type])) {
+    Add-Type -ReferencedAssemblies @('PresentationFramework', 'PresentationCore', 'WindowsBase', 'System.Xaml', [powershell].Assembly.Location) -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ui-draw.cs'), [Text.Encoding]::UTF8))
+}
 $script:MapWin = $null
 $script:MapFlow = @{}        # FlowKey -> the drawn line and its dots, so a measurement can start or stop them without a redraw
 $script:MapSeen = @{}        # keys already introduced: a refresh does not replay their entrance
 $script:MapPos = @{}         # key -> last position, so a regroup slides tiles instead of jumping
-$script:MapView = ''         # '' = automatic (link up to 12 devices, groups above)
+$script:MapView = ''         # '' = automatic (link up to 12 devices, groups above), 'link', 'group', 'list' (the table)
+$script:MapPicture = ''      # the picture to go back to from the table: '', 'link' or 'group'
+$script:MapRange = ''        # '' = the router's own network, otherwise what was typed in the range box
 $script:MapGroupBy = 'subnet'
+$script:MapGrid = $null
+$script:MapEls = @{}
 $script:MapGlyph = @{
     router = [char]0xE88A; desktop = [char]0xE977; laptop = [char]0xE7F8; server = [char]0xE968; printer = [char]0xE749; camera = [char]0xE722
     tv = [char]0xE7F4; nas = [char]0xE8F1; plc = [char]0xE950; hmi = [char]0xEDA4; phone = [char]0xE8EA; computer = [char]0xE703; unknown = [char]0xE9CE
@@ -14,37 +22,11 @@ $script:MapGlyph = @{
 $script:MapColor = @{ red = '#F87171'; amber = '#F5C451'; green = '#4ADE80'; gray = '#8F9BB3' }
 
 function Find-Map([string]$Name) { $script:MapWin.FindName($Name) }
-function New-MapBrush([string]$Hex) { (New-Object Windows.Media.BrushConverter).ConvertFromString($Hex) }
+function Get-MapCanvas { if ($script:MapInto) { $script:MapInto } else { Find-Map 'MapCanvas' } }
+function New-MapBrush([string]$Hex) { [SshLanDraw]::Brush($Hex) }
 function Test-MapMotion { [bool][Windows.SystemParameters]::ClientAreaAnimation }
-
-function New-MapEase { $e = New-Object Windows.Media.Animation.ExponentialEase; $e.EasingMode = 'EaseOut'; $e.Exponent = 6; $e }
-
-# one property animation; $Begin in ms
-function Start-MapAnim($Target, $Property, $From, $To, [int]$Ms, [int]$Begin = 0, [switch]$Forever, [switch]$Reverse, [switch]$Linear) {
-    $a = New-Object Windows.Media.Animation.DoubleAnimation
-    if ($null -ne $From) { $a.From = $From }
-    $a.To = $To
-    $a.Duration = [TimeSpan]::FromMilliseconds($Ms)
-    $a.BeginTime = [TimeSpan]::FromMilliseconds($Begin)
-    if (-not $Linear) { $a.EasingFunction = New-MapEase }
-    if ($Forever) { $a.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever }
-    if ($Reverse) { $a.AutoReverse = $true }
-    $Target.BeginAnimation($Property, $a)
-}
-
-function New-MapText([string]$Text, [double]$Size = 12, [string]$Color = '#F4F7FB', [switch]$Bold, [switch]$Glyph) {
-    $t = New-Object Windows.Controls.TextBlock
-    $t.Text = $Text; $t.FontSize = $Size; $t.Foreground = New-MapBrush $Color
-    if ($Bold) { $t.FontWeight = 'SemiBold' }
-    if ($Glyph) { $t.FontFamily = 'Segoe MDL2 Assets' }
-    $t.TextTrimming = 'CharacterEllipsis'
-    return $t
-}
-
-function Add-MapChild($El, [double]$X, [double]$Y, [int]$Z = 0) {
-    [Windows.Controls.Canvas]::SetLeft($El, $X); [Windows.Controls.Canvas]::SetTop($El, $Y); [Windows.Controls.Panel]::SetZIndex($El, $Z)
-    [void](Find-Map 'MapCanvas').Children.Add($El)
-}
+function New-MapText([string]$Text, [double]$Size = 12, [string]$Color = '#F4F7FB', [switch]$Bold, [switch]$Glyph) { [SshLanDraw]::Text($Text, $Size, $Color, $Bold, $Glyph) }
+function Add-MapChild($El, [double]$X, [double]$Y, [int]$Z = 0) { [SshLanDraw]::Put((Get-MapCanvas), $El, $X, $Y, $Z) }
 
 # a cable from the bus down to a device (style = wired / wifi / unknown / internet; ssh = paired and online: green, with a moving dot);
 # Tailscale edges are drawn along their whole route
@@ -61,59 +43,21 @@ function Add-MapEdge($E, [int]$Begin, [bool]$Intro) {
         'ssh' { $color = '#4ADE80'; if (-not $E.Live) { $dash = '5,3'; $opacity = 0.8 } }
     }
     if ($E.Ssh) { $color = '#4ADE80'; $dash = $null; $opacity = 1 }
-    $motion = Test-MapMotion
-    if ($E.Style -in 'tailscale', 'ssh') {
-        $l = New-Object Windows.Shapes.Polyline
-        foreach ($pt in $E.Points) { [void]$l.Points.Add((New-Object Windows.Point $pt[0], $pt[1])) }
-        if ($Intro -and $motion) { Start-MapAnim $l ([Windows.UIElement]::OpacityProperty) 0 $opacity 500 $Begin } else { $l.Opacity = $opacity }
-    } else {
-        $l = New-Object Windows.Shapes.Line
-        $l.X1 = $E.X1; $l.Y1 = $E.Y1; $l.X2 = $E.X2; $l.Y2 = $E.Y2; $l.Opacity = $opacity
-        # found: the cable draws out toward the device (500 ms, expo-out)
-        if ($Intro -and $motion) {
-            Start-MapAnim $l ([Windows.Shapes.Line]::X2Property) $E.X1 $E.X2 500 $Begin
-            Start-MapAnim $l ([Windows.Shapes.Line]::Y2Property) $E.Y1 $E.Y2 500 $Begin
-        }
-    }
-    $l.StrokeThickness = 2
-    if ($dash) { $l.StrokeDashArray = [Windows.Media.DoubleCollection]::Parse($dash) }
-    $l.Stroke = New-MapBrush $color
-    Add-MapChild $l 0 0 1
-    # an arrowhead pointing up into the box at each end the SSH goes to: one = one way, two = both ways
-    if ($E.Style -eq 'ssh') {
-        $ends = @(); if ($E.Dir -in 'out', 'both') { $ends += , $E.Points[-1] }; if ($E.Dir -in 'in', 'both') { $ends += , $E.Points[0] }
-        foreach ($pt in $ends) {
-            $tri = New-Object Windows.Shapes.Polygon
-            foreach ($q in @(@(0, 0), @(-5, 8), @(5, 8))) { [void]$tri.Points.Add((New-Object Windows.Point ($pt[0] + $q[0]), ($pt[1] + $q[1]))) }
-            $tri.Fill = New-MapBrush $color; $tri.Opacity = $opacity
-            Add-MapChild $tri 0 0 1
-        }
-    }
-    #     # a dot only ever follows a measurement (Set-MapEdgeFlow): nothing here runs on its own, so a fresh map is still.
-    # Canvas Left/Top stay 0 for the dots: DoubleAnimationUsingPath writes absolute path coords into the translate.
+    $l = [SshLanDraw]::Edge((Get-MapCanvas), $E, $color, $dash, $opacity, $Begin, ($Intro -and (Test-MapMotion)))
+    # a dot only ever follows a measurement (Set-MapEdgeFlow): nothing here runs on its own, so a fresh map is still.
+    # Canvas Left/Top stay 0 for the dots: the walk writes absolute route coords into the translate.
     if ($E.FlowKey) {
         $script:MapFlow[[string]$E.FlowKey] = @{ Edge = $E; Line = $l; Dots = @(); Dash = $dash; Opacity = $opacity; Color = $color; Sig = '' }
+        # the cable of another machine is never measured: as it was just drawn is how it stays, so nothing more is worked out for it
+        if ($E.Online -ne $false -and ([string]$E.FlowKey).StartsWith('lan:')) {
+            if (-not $script:MapStillSig) { $script:MapStill = Get-SshLanFlowState $E $null $null; $script:MapStillSig = Get-SshLanFlowSig $script:MapStill }
+            $script:MapFlowState[[string]$E.FlowKey] = $script:MapStill; $script:MapFlow[[string]$E.FlowKey].Sig = $script:MapStillSig
+            return
+        }
         # a redraw (the 30 s rescan) keeps what the last samples showed instead of going still until the next one
-        Set-MapEdgeFlow ([string]$E.FlowKey) (Get-SshLanFlowState $E $script:MapFlowPrev $script:MapFlowNow)
+        if ($script:MapDrawQ) { $script:MapDrawQ.Enqueue(@{ Flow = [string]$E.FlowKey }) }
+        else { Set-MapEdgeFlow ([string]$E.FlowKey) (Get-SshLanFlowState $E $script:MapFlowPrev $script:MapFlowNow) }
     }
-}
-
-# the dots of one route: the path the dot follows (forward = From to To, or back) and its length
-function New-MapFlowPath($Points, [bool]$Forward) {
-    $pts = if ($Forward) { @($Points) } else { $r = @($Points); [array]::Reverse($r); @($r) }
-    if (@($pts).Count -lt 2) { return $null }
-    $fig = New-Object Windows.Media.PathFigure
-    $fig.StartPoint = New-Object Windows.Point ([double]$pts[0][0]), ([double]$pts[0][1])
-    $len = 0.0
-    for ($i = 1; $i -lt $pts.Count; $i++) {
-        $x = [double]$pts[$i][0]; $y = [double]$pts[$i][1]
-        [void]$fig.Segments.Add((New-Object Windows.Media.LineSegment ((New-Object Windows.Point $x, $y), $true)))
-        $len += [Math]::Abs($x - [double]$pts[$i - 1][0]) + [Math]::Abs($y - [double]$pts[$i - 1][1])
-    }
-    if ($len -lt 1) { return $null }
-    $geo = New-Object Windows.Media.PathGeometry
-    [void]$geo.Figures.Add($fig)
-    return @{ Geo = $geo; Len = $len }
 }
 
 # put one edge into the state a measurement gave it (Get-SshLanFlowState): flow = dots run, offline = faint, anything else = still.
@@ -124,7 +68,7 @@ function Set-MapEdgeFlow([string]$FlowKey, $State) {
     $f.Sig = Get-SshLanFlowSig $State
     $canvas = Find-Map 'MapCanvas'
     foreach ($d in @($f.Dots)) {
-        foreach ($p in [Windows.Media.TranslateTransform]::XProperty, [Windows.Media.TranslateTransform]::YProperty) { $d.Tt.BeginAnimation($p, $null) }
+        [SshLanDraw]::StopDot($d.Tt)
         $canvas.Children.Remove($d.El)
     }
     $f.Dots = @()
@@ -133,14 +77,14 @@ function Set-MapEdgeFlow([string]$FlowKey, $State) {
     # an end that is down wins over any measurement: nothing runs to a machine that is off
     $kind = if ($f.Edge.Online -eq $false) { 'offline' } else { [string]$State.State }
     if ($kind -eq 'offline') {
-        $l.StrokeDashArray = [Windows.Media.DoubleCollection]::Parse('1,4'); $l.Opacity = 0.35
+        $l.StrokeDashArray = ([SshLanDraw]::Dash('1,4')); $l.Opacity = 0.35
     } else {
-        if ($f.Dash) { $l.StrokeDashArray = [Windows.Media.DoubleCollection]::Parse($f.Dash) } else { $l.ClearValue([Windows.Shapes.Shape]::StrokeDashArrayProperty) }
+        if ($f.Dash) { $l.StrokeDashArray = ([SshLanDraw]::Dash($f.Dash)) } else { $l.ClearValue([Windows.Shapes.Shape]::StrokeDashArrayProperty) }
         $l.Opacity = $f.Opacity
     }
     # the internet line has a ping, not a counter: green = got out, red dashed = did not, grey = no result
     $l.Stroke = New-MapBrush $(switch ([string]$State.Net) { 'up' { '#4ADE80' } 'down' { '#F87171' } default { $f.Color } })
-    if ($State.Net -eq 'down') { $l.StrokeDashArray = [Windows.Media.DoubleCollection]::Parse('6,4') }
+    if ($State.Net -eq 'down') { $l.StrokeDashArray = ([SshLanDraw]::Dash('6,4')) }
     if ($kind -ne 'flow' -or -not (Test-MapMotion)) { return }
     $runs = @()
     if ($State.Fixed) {
@@ -154,163 +98,43 @@ function Set-MapEdgeFlow([string]$FlowKey, $State) {
         if ($tx.Dots) { $runs += @{ Fwd = $false; Spec = $tx } }
     }
     $fill = if ($f.Edge.Style -eq 'ssh') { '#86EFAC' } else { '#8FB8FF' }
-    foreach ($run in $runs) {
-        $path = New-MapFlowPath $f.Edge.Points $run.Fwd
-        if (-not $path) { continue }
-        for ($k = 0; $k -lt $run.Spec.Dots; $k++) {
-            $dot = New-Object Windows.Shapes.Ellipse
-            $dot.Width = 9; $dot.Height = 9; $dot.Fill = New-MapBrush $fill
-            $dot.Stroke = New-MapBrush '#0B1220'; $dot.StrokeThickness = 1; $dot.IsHitTestVisible = $false
-            $tt = New-Object Windows.Media.TranslateTransform
-            $dot.RenderTransform = $tt
-            Add-MapChild $dot -4.5 -4.5 4
-            foreach ($axis in 'X', 'Y') {
-                $a = New-Object Windows.Media.Animation.DoubleAnimationUsingPath
-                $a.PathGeometry = $path.Geo; $a.Source = $axis
-                $a.Duration = [TimeSpan]::FromMilliseconds($run.Spec.Ms)
-                # dot k starts k/n of the trip in, now: a positive delay would leave it resting at the canvas corner until its turn
-                $begin = -[int]($k * $run.Spec.Ms / $run.Spec.Dots)
-                $a.BeginTime = [TimeSpan]::FromMilliseconds($begin)
-                $a.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
-                $tt.BeginAnimation($(if ($axis -eq 'X') { [Windows.Media.TranslateTransform]::XProperty } else { [Windows.Media.TranslateTransform]::YProperty }), $a)
-            }
-            $f.Dots += @{ El = $dot; Tt = $tt; Fwd = [bool]$run.Fwd; Begin = $begin }
-        }
-    }
+    foreach ($run in $runs) { foreach ($d in [SshLanDraw]::Dots($canvas, $f.Edge.Points, $run.Fwd, $run.Spec.Dots, $run.Spec.Ms, $fill)) { $f.Dots += $d } }
 }
 
 # the shared cabling under the router: spine and one bus per row
 function Add-MapTrunk([object[]]$Segments, [bool]$Intro) {
     foreach ($seg in $Segments) {
-        $l = New-Object Windows.Shapes.Line
+        $l = [Windows.Shapes.Line]::new()
         $l.X1 = $seg[0][0]; $l.Y1 = $seg[0][1]; $l.X2 = $seg[1][0]; $l.Y2 = $seg[1][1]
         $l.Stroke = New-MapBrush '#3A4560'; $l.StrokeThickness = 2
         Add-MapChild $l 0 0 0
-        if ($Intro -and (Test-MapMotion)) { Start-MapAnim $l ([Windows.UIElement]::OpacityProperty) 0 1 300 }
+        if ($Intro -and (Test-MapMotion)) { [SshLanDraw]::Move($l, [Windows.UIElement]::OpacityProperty, 0, 1, 300, 0, 0) }
     }
 }
 
-# a device: icon, name, address, audit dot, online pulse. Tiles in the group view are smaller
+# made once and shared by every device: PowerShell compiles a script block each time it becomes an event handler
+[SshLanDraw]::Enter = [Windows.Input.MouseEventHandler]{ param($s) Start-MapHover $s }
+[SshLanDraw]::Leave = [Windows.Input.MouseEventHandler]{ Stop-MapHover }
+[SshLanDraw]::Click = [Windows.Input.MouseButtonEventHandler]{ param($s) Select-MapNode ([string]$s.Tag) }
+[SshLanDraw]::Glyphs = $script:MapGlyph
+[SshLanDraw]::Colors = $script:MapColor
+if ($script:SshLanKinds) { [SshLanDraw]::Kinds = $script:SshLanKinds }
+
+# a device: icon, name, address, audit dot, online dot (drawn in ui-draw.cs)
 function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
-    $small = [bool]$Place.Small
-    $tile = [bool]$Place.Tile
-    $b = New-Object Windows.Controls.Border
-    $b.Width = $Place.W; $b.Height = $Place.H; $b.CornerRadius = $(if ($small) { 8 } else { 12 })
-    $b.Background = New-MapBrush $(if ($Node.IsSelf) { '#1C2540' } else { '#151C2C' })
-    $b.BorderThickness = 1
-    $b.BorderBrush = New-MapBrush $(if ($script:MapSelected -eq $Node.Key) { '#F5C451' } elseif ($Node.Color -eq 'red') { '#7F2D33' } else { '#2A3348' })
-    $b.Cursor = 'Hand'; $b.Tag = $Node.Key
-    $grid = New-Object Windows.Controls.Grid
-    if ($small) {
-        # glyph, then "name  os · age" trimmed to the room left; the state dot sits at the right edge
-        $row = New-Object Windows.Controls.DockPanel; $row.Margin = '8,0,24,0'; $row.VerticalAlignment = 'Center'; $row.LastChildFill = $true
-        $g = New-MapText ([string]$script:MapGlyph[$Node.Kind]) 14 '#C4B5FD' -Glyph; $g.Margin = '0,0,8,0'; $g.VerticalAlignment = 'Center'
-        [Windows.Controls.DockPanel]::SetDock($g, 'Left'); [void]$row.Children.Add($g)
-        $age = if ($Node.Online) { 'ออนไลน์' } elseif ($Node.TsSeen) { Format-MapAge $Node.TsSeen } else { 'ออฟไลน์' }
-        $t = New-Object Windows.Controls.TextBlock
-        $t.TextTrimming = 'CharacterEllipsis'; $t.VerticalAlignment = 'Center'
-        $r1 = New-Object Windows.Documents.Run "$($Node.Label)"; $r1.FontSize = 12; $r1.Foreground = New-MapBrush '#F4F7FB'
-        $r2 = New-Object Windows.Documents.Run "  $($Node.Os) · $age"; $r2.FontSize = 11; $r2.Foreground = New-MapBrush $(if ($Node.Online) { '#86EFAC' } else { '#8F9BB3' })
-        [void]$t.Inlines.Add($r1); [void]$t.Inlines.Add($r2)
-        $t.ToolTip = "$($Node.Label) · $($Node.Os) · $age"
-        [void]$row.Children.Add($t)
-        [void]$grid.Children.Add($row)
-    } else {
-        $st = New-Object Windows.Controls.StackPanel; $st.VerticalAlignment = 'Center'; $st.Margin = '6,0,6,0'
-        $g = New-MapText ([string]$script:MapGlyph[$Node.Kind]) $(if ($tile) { 20 } else { 28 }) $(if ($Node.IsRouter) { '#F5C451' } elseif ($Node.Kind -eq 'unknown') { '#6B7487' } else { '#DCE3F0' }) -Glyph
-        $g.HorizontalAlignment = 'Center'; $g.Margin = $(if ($tile) { '0,0,0,2' } else { '0,0,0,4' })
-        $n = New-MapText "$($Node.Label)" $(if ($tile) { 11 } else { 13 }) -Bold:(-not $tile); $n.HorizontalAlignment = 'Center'; $n.MaxWidth = $Place.W - 10
-        [void]$st.Children.Add($g); [void]$st.Children.Add($n)
-        if (-not $tile -or $Node.Name) {
-            $ip = New-MapText $(if ($Node.Name) { $Node.Ip } else { $script:SshLanKinds[$Node.Kind] }) $(if ($tile) { 10 } else { 11 }) '#8F9BB3'
-            $ip.HorizontalAlignment = 'Center'
-            [void]$st.Children.Add($ip)
-        }
-        [void]$grid.Children.Add($st)
-    }
-    # audit result in the corner
-    $dot = New-Object Windows.Shapes.Ellipse
-    $dot.Width = 10; $dot.Height = 10; $dot.Fill = New-MapBrush $script:MapColor[[string]$Node.Color]
-    $dot.HorizontalAlignment = 'Right'; $dot.VerticalAlignment = 'Top'; $dot.Margin = '0,6,6,0'
-    # in the Tailscale list the dot is the node's state in the tailnet (it was never audited from here)
-    if (-not $Node.InLan) { $dot.Fill = New-MapBrush $(if ($Node.Online) { '#4ADE80' } else { '#4B5568' }) }
-    if ($small) { $dot.VerticalAlignment = 'Center'; $dot.Margin = '0,0,8,0' }
-    [void]$grid.Children.Add($dot)
-    # online: a slow pulse; offline: faded
-    $live = New-Object Windows.Shapes.Ellipse
-    $live.Width = 7; $live.Height = 7; $live.HorizontalAlignment = 'Left'; $live.VerticalAlignment = 'Top'; $live.Margin = '7,7,0,0'
-    $live.Fill = New-MapBrush $(if ($Node.Online) { '#4ADE80' } else { '#4B5568' })
-    if (-not $small) { [void]$grid.Children.Add($live) }
-    if ($Node.Paired -and -not $small) {
-        $k = New-MapText ([string][char]0xE8D7) 10 '#4ADE80' -Glyph
-        $k.HorizontalAlignment = 'Left'; $k.ToolTip = "จับคู่ SSH แล้ว ($($Node.Alias))"
-        if ($tile) { $k.VerticalAlignment = 'Top'; $k.Margin = '18,4,0,0' } else { $k.VerticalAlignment = 'Bottom'; $k.Margin = '7,0,0,6' }
-        [void]$grid.Children.Add($k)
-    }
-    # purple mark = on the tailnet (membership). Top-right, left of the audit dot — never over the IP line.
-    if (@($Node.TsIps).Count -and $Node.InLan -ne $false -and -not $small) {
-        $tsMark = New-MapText 'TS' 9 '#C4B5FD' -Bold
-        $tsMark.HorizontalAlignment = 'Right'; $tsMark.VerticalAlignment = 'Top'; $tsMark.Margin = '0,4,18,0'
-        $tsMark.ToolTip = "มี Tailscale ($($Node.TsIps[0])) · ไม่ได้แปลว่าเข้าทุกบริการได้ ดูพอร์ตในแผงข้าง"
-        [void]$grid.Children.Add($tsMark)
-    }
-    $soon = $null
-    if ($Node.TempOpen -and -not $small) {
-        foreach ($t in $Node.TempOpen) {
-            if (-not $t -or -not $t.Expires) { continue }
-            if (-not $soon -or ([datetime]$t.Expires) -lt ([datetime]$soon.Expires)) { $soon = $t }
-        }
-    }
-    if ($soon) {
-        $badge = New-Object Windows.Controls.StackPanel
-        $badge.Orientation = 'Horizontal'
-        $badge.HorizontalAlignment = 'Left'
-        $badge.VerticalAlignment = 'Bottom'
-        $badge.Margin = '6,0,28,4'
-        $pulse = New-Object Windows.Shapes.Ellipse
-        $pulse.Width = 6; $pulse.Height = 6; $pulse.Fill = New-MapBrush '#F5C451'; $pulse.Margin = '0,0,4,0'; $pulse.VerticalAlignment = 'Center'
-        $tb = New-MapText ("เปิด $($soon.Port) · " + (Format-MapTempLeft $soon.Expires)) 9 '#F5C451'
-        $tb.VerticalAlignment = 'Center'
-        $tb.MaxWidth = [Math]::Max(40, $Place.W - 40)
-        $tipLines = New-Object System.Collections.Generic.List[string]
-        foreach ($t in $Node.TempOpen) { if ($t -and $t.Expires) { [void]$tipLines.Add("พอร์ต $($t.Port) เหลือ $(Format-MapTempLeft $t.Expires)") } }
-        $badge.ToolTip = ($tipLines -join "`n")
-        [void]$badge.Children.Add($pulse)
-        [void]$badge.Children.Add($tb)
-        [void]$grid.Children.Add($badge)
+    $key = [string]$Node.Key
+    $old = $script:MapPos[$key]
+    $made = [SshLanDraw]::Node((Get-MapCanvas), $Node, $Place, $Begin, $Intro, ($script:MapSelected -eq $key), (Test-MapMotion), $(if ($old) { $old.X } else { [double]::NaN }), $(if ($old) { $old.Y } else { [double]::NaN }))
+    $script:MapPos[$key] = @{ X = $Place.X; Y = $Place.Y }
+    $script:MapEls[$key] = $made.Box
+    if ($made.TempText) {
         if (-not $script:MapTempBadges) { $script:MapTempBadges = New-Object System.Collections.Generic.List[object] }
-        [void]$script:MapTempBadges.Add(@{ Block = $tb; Badge = $badge; NodeKey = $Node.Key })
-        if (Test-MapMotion) { Start-MapAnim $pulse ([Windows.UIElement]::OpacityProperty) 1 0.25 1200 0 -Forever -Reverse -Linear }
+        $script:MapTempBadges.Add(@{ Block = $made.TempText; Badge = $made.TempBadge; NodeKey = $key })
     }
-    $b.Child = $grid
-    if (-not $Node.Online) { $b.Opacity = 0.5 }
-    $tr = New-Object Windows.Media.TranslateTransform
-    $b.RenderTransform = $tr
-    $old = $script:MapPos[$Node.Key]
-    $startX = $Place.X; $startY = $Place.Y
-    if ($old -and -not $Intro -and (Test-MapMotion)) { $startX = $old.X; $startY = $old.Y }
-    Add-MapChild $b $startX $startY 5
-    $script:MapPos[$Node.Key] = @{ X = $Place.X; Y = $Place.Y }
-    $motion = Test-MapMotion
-    if ($motion) {
-        if ($Intro) {
-            # found: floats up at the end of its line
-            $b.Opacity = 0
-            Start-MapAnim $b ([Windows.UIElement]::OpacityProperty) 0 $(if ($Node.Online) { 1 } else { 0.5 }) 550 $Begin
-            Start-MapAnim $tr ([Windows.Media.TranslateTransform]::YProperty) 14 0 550 $Begin
-        } elseif ($startX -ne $Place.X -or $startY -ne $Place.Y) {
-            # regrouped: slides to its new place
-            Start-MapAnim $b ([Windows.Controls.Canvas]::LeftProperty) $startX $Place.X 600
-            Start-MapAnim $b ([Windows.Controls.Canvas]::TopProperty) $startY $Place.Y 600
-        }
-        if ($Node.Online -and -not $small) { Start-MapAnim $live ([Windows.UIElement]::OpacityProperty) 1 0.25 1200 0 -Forever -Reverse -Linear }
-        if ($Node.Color -eq 'red') { Start-MapAnim $dot ([Windows.UIElement]::OpacityProperty) 1 0.3 1000 0 -Forever -Reverse -Linear }
-    }
-    $b.Add_MouseEnter({ param($s) Start-MapHover $s })
-    $b.Add_MouseLeave({ Stop-MapHover })
-    $b.Add_MouseLeftButtonUp({ param($s) Select-MapNode ([string]$s.Tag) })
-    $script:MapEls[$Node.Key] = $b
 }
+
+# a device on the map as the row the actions in device-ui.ps1 take
+function ConvertTo-MapRow($Node) { [pscustomobject]@{ Alias = [string]$Node.Alias; Mac = [string]$Node.Mac; Name = [string]$Node.Label; Ip = [string]$Node.Ip; HostKey = [string]$Node.HostKey; Os = [string]$Node.Os; User = [string]$Node.User; Ports = @($Node.Ports) } }
 
 function Get-MapNode([string]$Key) { @(@($script:MapModel.Nodes) + @($script:MapModel.Tailscale) | Where-Object { $_.Key -eq $Key })[0] }
 
@@ -318,7 +142,7 @@ function Get-MapNode([string]$Key) { @(@($script:MapModel.Nodes) + @($script:Map
 function Start-MapHover($El) {
     Stop-MapHover
     $script:MapHoverEl = $El
-    $script:MapHoverTimer = New-Object Windows.Threading.DispatcherTimer
+    $script:MapHoverTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $script:MapHoverTimer.Interval = [TimeSpan]::FromMilliseconds(300)
     $script:MapHoverTimer.Add_Tick({ $script:MapHoverTimer.Stop(); Show-MapCard $script:MapHoverEl })
     $script:MapHoverTimer.Start()
@@ -342,10 +166,10 @@ function Get-MapSshWay($N) {
 function Show-MapCard($El) {
     $n = Get-MapNode ([string]$El.Tag)
     if (-not $n) { return }
-    $c = New-Object Windows.Controls.Border
+    $c = [Windows.Controls.Border]::new()
     $c.Width = 260; $c.Padding = '12,10'; $c.CornerRadius = 10; $c.Background = New-MapBrush '#1A2133'; $c.BorderBrush = New-MapBrush '#3A4560'; $c.BorderThickness = 1
     $c.IsHitTestVisible = $false
-    $st = New-Object Windows.Controls.StackPanel
+    $st = [Windows.Controls.StackPanel]::new()
     $line = { param($t, $s = 12, $col = '#C5CEDD', [switch]$b) $x = New-MapText $t $s $col -Bold:$b; $x.TextWrapping = 'Wrap'; $x.Margin = '0,0,0,3'; [void]$st.Children.Add($x) }
     & $line $n.Label 14 '#F4F7FB' -b
     & $line "$($script:SshLanKinds[$n.Kind]) · $($n.KindEvidence)" 11 '#8F9BB3'
@@ -370,20 +194,21 @@ function Show-MapCard($El) {
     $sv = Find-Map 'MapScroll'; $z = (Find-Map 'MapScale').ScaleX
     $bottom = if ($sv.ViewportHeight) { ($sv.VerticalOffset + $sv.ViewportHeight) / $z } else { $canvas.Height }
     $cy = [Math]::Max(0, [Math]::Min($y, [Math]::Min($canvas.Height, $bottom) - 250))
-    $tr = New-Object Windows.Media.TranslateTransform
+    $tr = [Windows.Media.TranslateTransform]::new()
     $c.RenderTransform = $tr
     Add-MapChild $c $cx $cy 50
     $script:MapCard = $c
     if (Test-MapMotion) {
-        Start-MapAnim $c ([Windows.UIElement]::OpacityProperty) 0 1 180
-        Start-MapAnim $tr ([Windows.Media.TranslateTransform]::YProperty) 6 0 180
+        [SshLanDraw]::Move($c, [Windows.UIElement]::OpacityProperty, 0, 1, 180, 0, 0)
+        [SshLanDraw]::Move($tr, [Windows.Media.TranslateTransform]::YProperty, 6, 0, 180, 0, 0)
     }
 }
 
 # --- click: the full record pinned in the side panel ---
 # one section of the record: a quiet heading, then label / value rows on a fixed grid; values never truncate
+function Get-SideInto { if ($script:MapSideInto -is [Windows.UIElement]) { $script:MapSideInto } else { Find-Map $(if ($script:MapSideInto) { $script:MapSideInto } else { 'SideBody' }) } }
 function Add-SideSection([string]$Title, [object[]]$Rows) {
-    $body = Find-Map 'SideBody'
+    $body = Get-SideInto
     $h = New-MapText $Title 11 '#8F9BB3' -Bold
     $h.Margin = $(if ($body.Children.Count) { '0,18,0,8' } else { '0,4,0,8' })
     [void]$body.Children.Add($h)
@@ -391,43 +216,22 @@ function Add-SideSection([string]$Title, [object[]]$Rows) {
 }
 
 function Add-SideRows([object[]]$Rows) {
-    $body = Find-Map 'SideBody'
+    $body = Get-SideInto
     foreach ($r in @($Rows)) {
         if (-not $r) { continue }
-        $g = New-Object Windows.Controls.Grid
-        $g.Margin = '0,0,0,7'
-        foreach ($w in 96, 1, 26) {
-            $c = New-Object Windows.Controls.ColumnDefinition
-            $c.Width = $(if ($w -eq 1) { New-Object Windows.GridLength 1, 'Star' } else { New-Object Windows.GridLength $w })
-            [void]$g.ColumnDefinitions.Add($c)
-        }
-        $k = New-MapText $r.K 12 '#8F9BB3'
-        $k.TextWrapping = 'Wrap'; $k.TextTrimming = 'None'; $k.Margin = '0,1,10,0'
-        [void]$g.Children.Add($k)
-        $textRow = New-Object Windows.Controls.StackPanel
-        $textRow.Orientation = 'Horizontal'
-        if ($r.Dot) {
-            $d = New-Object Windows.Shapes.Ellipse
-            $d.Width = 8; $d.Height = 8; $d.Fill = New-MapBrush $r.Dot; $d.Margin = '0,6,8,0'; $d.VerticalAlignment = 'Top'
-            [void]$textRow.Children.Add($d)
-        }
         $shown = [string]$r.V
         if ($r.Clock) { $shown = "พอร์ต $($r.Clock.Port) เหลือ $(Format-MapTempLeft $r.Clock.Expires)" }
-        $v = New-MapText $(if ($shown) { $shown } else { 'ไม่ทราบ' }) 13 $(if (-not $shown) { '#6B7487' } elseif ($r.C) { $r.C } else { '#E4E9F2' })
-        $v.TextWrapping = 'Wrap'; $v.TextTrimming = 'None'
-        $v.MaxWidth = 210 - $(if ($r.Dot) { 16 } else { 0 })
-        if ($r.Mono) { $v.FontFamily = 'Consolas, Leelawadee UI' }
-        [void]$textRow.Children.Add($v)
+        $g, $textRow, $v = [SshLanDraw]::Row([string]$r.K, $shown, [string]$r.Dot, [string]$r.C, [bool]$r.Mono)
         if ($r.Clock) {
             if (-not $script:MapTempRows) { $script:MapTempRows = New-Object System.Collections.Generic.List[object] }
             [void]$script:MapTempRows.Add(@{ Block = $v; Port = [int]$r.Clock.Port; Expires = [datetime]$r.Clock.Expires })
         }
         $cell = $textRow
         if ($r.Btn -and [string]$r.Btn.Label) {
-            $cell = New-Object Windows.Controls.StackPanel
+            $cell = [Windows.Controls.StackPanel]::new()
             [void]$cell.Children.Add($textRow)
-            $act = New-Object Windows.Controls.Button
-            $act.Style = $body.FindResource('MapTool')
+            $act = [Windows.Controls.Button]::new()
+            $act.Style = (Find-Map 'SideBody').FindResource('MapTool')
             $act.Content = [string]$r.Btn.Label
             $act.IsEnabled = [bool]$r.Btn.Enabled
             if ($r.Btn.Tip) { $act.ToolTip = [string]$r.Btn.Tip }
@@ -442,7 +246,7 @@ function Add-SideRows([object[]]$Rows) {
                     param($s, $e)
                     $b = $s.Tag
                     if (-not $b) { return }
-                    Start-MapControl -Key $b.Key -Mode $b.Mode -Finding $b.Finding -Switch $b.Switch -Label $b.Label -ChangeId $b.ChangeId -What $b.What -Port ([int]$b.Port) -Hours ([int]$b.Hours)
+                    Start-MapControl -Key $b.Key -Mode $b.Mode -Label $b.Label -ChangeId $b.ChangeId -What $b.What -Port ([int]$b.Port) -Hours ([int]$b.Hours)
                 })
             }
             [void]$cell.Children.Add($act)
@@ -450,10 +254,10 @@ function Add-SideRows([object[]]$Rows) {
         [Windows.Controls.Grid]::SetColumn($cell, 1)
         [void]$g.Children.Add($cell)
         if ($r.Copy) {
-            $btn = New-Object Windows.Controls.Button
-            $btn.Style = $body.FindResource('MapIcon')
+            $btn = [Windows.Controls.Button]::new()
+            $btn.Style = (Find-Map 'SideBody').FindResource('MapIcon')
             $btn.Content = [string][char]0xE8C8; $btn.Tag = [string]$r.Copy; $btn.ToolTip = "คัดลอก $($r.Copy)"; $btn.VerticalAlignment = 'Top'
-            $btn.Add_Click({ param($s) [Windows.Clipboard]::SetText([string]$s.Tag); Add-Log "คัดลอก $($s.Tag) แล้ว" })
+            $btn.Add_Click({ param($s) Copy-Text ([string]$s.Tag) "คัดลอก $($s.Tag) แล้ว" })
             [Windows.Controls.Grid]::SetColumn($btn, 2)
             [void]$g.Children.Add($btn)
         }
@@ -463,28 +267,15 @@ function Add-SideRows([object[]]$Rows) {
 
 # a small rounded label in the record header
 function Add-SideChip([string]$Text, [string]$Fg = '#C5CEDD', [string]$Bg = '#1C2539') {
-    $c = New-Object Windows.Controls.Border
+    $c = [Windows.Controls.Border]::new()
     $c.CornerRadius = 9; $c.Padding = '8,2,8,3'; $c.Margin = '0,0,6,4'; $c.Background = New-MapBrush $Bg
     $c.Child = New-MapText $Text 11 $Fg
     [void](Find-Map 'SideChips').Children.Add($c)
 }
 
-# "10 ชม. ก่อน" style age for Tailscale's last-seen
-function Format-MapAge($When) {
-    if (-not $When) { return '' }
-    $m = [int]((Get-Date) - [datetime]$When).TotalMinutes
-    if ($m -lt 2) { return 'เมื่อสักครู่' }
-    if ($m -lt 60) { return "$m นาทีก่อน" }
-    if ($m -lt 1440) { return "$([int]($m / 60)) ชม. ก่อน" }
-    return "$([int]($m / 1440)) วันก่อน"
-}
-
-function Format-MapTempLeft($Expires) {
-    $left = ([datetime]$Expires) - (Get-Date)
-    if ($left.TotalSeconds -lt 60) { return '0 ชม. 0 นาที' }
-    $h = [int][Math]::Floor($left.TotalHours)
-    return "$h ชม. $($left.Minutes) นาที"
-}
+# "10 ชม. ก่อน" style age for Tailscale's last-seen, and how long a port stays open
+function Format-MapAge($When) { if ($When) { [SshLanDraw]::Age([datetime]$When) } else { '' } }
+function Format-MapTempLeft($Expires) { [SshLanDraw]::Left([datetime]$Expires) }
 
 function ConvertTo-MapSwitchDevice($Node) {
     [pscustomobject]@{
@@ -510,14 +301,8 @@ function Get-MapFirewallOn($Node) {
     return $null
 }
 
-function Get-MapSwitchLabel($Switch) {
-    $label = [string]$Switch.Label
-    if (-not $label -and [string]$Switch.Action -ne 'none') { $label = [string]$Switch.Why }
-    return $label
-}
-
-function New-MapJob([string]$Key, [string]$Mode, $Finding, $Switch, [string]$Label, [string]$ChangeId, [string]$What, [int]$Port, [int]$Hours) {
-    @{ Key = $Key; Mode = $Mode; Finding = $Finding; Switch = $Switch; Label = $Label; ChangeId = $ChangeId; What = $What; Port = $Port; Hours = $Hours }
+function New-MapJob([string]$Key, [string]$Mode, [string]$Label, [string]$ChangeId, [string]$What, [int]$Port, [int]$Hours) {
+    @{ Key = $Key; Mode = $Mode; Label = $Label; ChangeId = $ChangeId; What = $What; Port = $Port; Hours = $Hours }
 }
 
 function New-MapProtectDo([string]$Key) {
@@ -531,7 +316,7 @@ function Invoke-MapProtect([string]$Key) {
     if (-not $n) { return }
     $device = ConvertTo-MapSwitchDevice $n
     $on = Test-SshLanProtected $device @(Get-SshLanProtected)
-    Set-SshLanProtected ([string]$n.Mac) ([string]$n.Ip) ([string]$n.Label) (-not $on)
+    try { Set-SshLanProtected ([string]$n.Mac) ([string]$n.Ip) ([string]$n.Label) (-not $on) } catch { Show-Problem ('บันทึกไม่สำเร็จ: ' + $_.Exception.Message); return }
     if ($on) { Add-Log "เลิกห้ามแก้ $($n.Label)" } else { Add-Log "ตั้ง $($n.Label) เป็นห้ามแก้" }
     Select-MapNode $Key
 }
@@ -552,7 +337,7 @@ function Format-MapChangeLine($Change) {
 }
 
 function Add-MapComboItem($Box, [string]$Text, $Tag) {
-    $it = New-Object Windows.Controls.ComboBoxItem
+    $it = [Windows.Controls.ComboBoxItem]::new()
     $it.Content = $Text; $it.Tag = $Tag
     [void]$Box.Items.Add($it)
 }
@@ -561,25 +346,25 @@ function Add-MapTempOpenPicker($Node) {
     $key = [string]$Node.Key
     $os = [string]$Node.Os
     if (-not $os -and $Node.IsSelf) { $os = 'Windows' }
-    $wrap = New-Object Windows.Controls.StackPanel
+    $wrap = [Windows.Controls.StackPanel]::new()
     $wrap.Margin = '0,2,0,8'
     $cap = New-MapText 'เปิดจากนอกบ้าน' 12 '#8F9BB3'
     $cap.Margin = '0,0,0,6'
     [void]$wrap.Children.Add($cap)
-    $row = New-Object Windows.Controls.StackPanel
+    $row = [Windows.Controls.StackPanel]::new()
     $row.Orientation = 'Horizontal'
-    $what = New-Object Windows.Controls.ComboBox
+    $what = [Windows.Controls.ComboBox]::new()
     $what.Width = 148; $what.Height = 32; $what.Margin = '0,0,8,0'; $what.VerticalContentAlignment = 'Center'
     Add-MapComboItem $what 'SSH' 'ssh'
     if ($os -match 'Windows') { Add-MapComboItem $what 'Remote Desktop' 'rdp' }
     Add-MapComboItem $what 'พอร์ตอื่น…' 'port'
     $what.SelectedIndex = 0
-    $hours = New-Object Windows.Controls.ComboBox
+    $hours = [Windows.Controls.ComboBox]::new()
     $hours.Width = 84; $hours.Height = 32; $hours.Margin = '0,0,8,0'; $hours.VerticalContentAlignment = 'Center'
     foreach ($h in 1, 2, 4, 8) { Add-MapComboItem $hours "$h ชม." $h }
     $hours.SelectedIndex = 0
-    $btn = New-Object Windows.Controls.Button
-    $btn.Style = (Find-Map 'SideBody').FindResource('MapTool')
+    $btn = [Windows.Controls.Button]::new()
+    $btn.Style = (Find-Map 'SideControl').FindResource('MapTool')
     $btn.Content = 'เปิด'; $btn.Height = 32; $btn.Padding = '12,0,12,0'
     $btn.Tag = @{ What = $what; Hours = $hours; Key = $key }
     $btn.Add_Click({
@@ -594,48 +379,27 @@ function Add-MapTempOpenPicker($Node) {
             if (-not "$text") { return }
             try { $port = ConvertTo-SshLanControlPort $text } catch { Add-Log ('[!] ' + $_.Exception.Message); return }
         }
-        Start-MapControl -Key $bag.Key -Mode 'temp-open' -Label "เปิดจากนอกบ้าน $span ชม." -What $picked -Port $port -Hours $span
+        $door = switch ($picked) { 'ssh' { ' SSH' } 'rdp' { ' Remote Desktop' } default { 'พอร์ต ' + $port } }
+        Start-MapControl -Key $bag.Key -Mode 'temp-open' -Label "เปิด$door จากนอกบ้าน $span ชม." -What $picked -Port $port -Hours $span
     })
     [void]$row.Children.Add($what); [void]$row.Children.Add($hours); [void]$row.Children.Add($btn)
     [void]$wrap.Children.Add($row)
-    [void](Find-Map 'SideBody').Children.Add($wrap)
+    [void](Find-Map 'SideControl').Children.Add($wrap)
 }
 
 function Show-MapControls($Node) {
     if (-not (Test-MapMember $Node)) {
-        Add-SideSection 'ควบคุม' @(@{ K = 'สถานะ'; V = 'ยังไม่ได้เข้าวง: ตั้งค่าได้ที่หน้าเว็บของอุปกรณ์' })
+        Add-SideSection 'ควบคุมพอร์ต' @(@{ K = 'สถานะ'; V = 'ต้องจับคู่ก่อน แอปจึงจะเปิดหรือปิดพอร์ตของเครื่องนี้ได้ (อุปกรณ์ที่ไม่มี SSH ตั้งที่หน้าเว็บของมันเอง)' })
         return
     }
     $device = ConvertTo-MapSwitchDevice $Node
-    $protected = @(Get-SshLanProtected)
-    $rules = New-Object System.Collections.Generic.List[object]
-    $rawRules = Get-SshLanBag $Node.Facts 'rules'
-    if ($rawRules) { foreach ($r in $rawRules) { if ($r) { [void]$rules.Add($r) } } }
     $fwOn = Get-MapFirewallOn $Node
-    $fwText = 'ไม่ทราบ'
-    if ($fwOn -eq $true) { $fwText = 'เปิดอยู่' }
-    if ($fwOn -eq $false) { $fwText = 'ปิดอยู่' }
-    $fwRow = @{ K = 'ไฟร์วอลล์'; V = $fwText; Dot = $(if ($fwOn -eq $false) { $script:MapColor['red'] } elseif ($fwOn -eq $true) { '#4ADE80' }) }
-    if ($fwOn -eq $false) {
-        $fwFinding = $null
-        foreach ($f in @($Node.Findings)) { if ("$($f.Reason)" -like 'ไฟร์วอลล์ปิด*') { $fwFinding = $f; break } }
-        if (-not $fwFinding) {
-            $fwFinding = [pscustomobject]@{ Port = 0; Os = [string]$Node.Os; Ip = [string]$Node.Ip; Machine = [string]$Node.Label; Reason = 'ไฟร์วอลล์ปิดอยู่'; Via = ''; Exposure = ''; Process = ''; Rule = '' }
-        }
-        $fwSwitch = Get-SshLanSwitch $fwFinding $device $true $false $protected $rules.ToArray()
-        $fwLabel = Get-MapSwitchLabel $fwSwitch
-        if ($fwLabel) {
-            $fwRow.Btn = @{
-                Label = $fwLabel; Enabled = [bool]$fwSwitch.Enabled; Tip = $(if ($fwSwitch.Why) { [string]$fwSwitch.Why } else { $fwLabel })
-                Job = (New-MapJob $Node.Key 'switch' $fwFinding $fwSwitch $fwLabel '' '' 0 0)
-            }
-        }
-    }
-    $prot = Test-SshLanProtected $device $protected
+    $fwText = if ($fwOn -eq $true) { 'เปิดอยู่' } elseif ($fwOn -eq $false) { 'ปิดอยู่ (เปิดได้ที่ปุ่มตรวจความปลอดภัยด้านบน)' } else { 'ไม่ทราบ' }
+    $prot = Test-SshLanProtected $device @(Get-SshLanProtected)
     $protLabel = if ($prot) { 'เลิกห้ามแก้' } else { 'ตั้งเป็นห้ามแก้' }
-    Add-SideSection 'ควบคุม' @(
-        $fwRow
-        @{ K = 'ห้ามแอปแก้'; V = $(if ($prot) { 'ห้ามแอปแก้ไว้' } else { 'แอปแก้ได้' }); Btn = @{ Label = $protLabel; Enabled = $true; Tip = $protLabel; Do = (New-MapProtectDo $Node.Key) } }
+    Add-SideSection 'ควบคุมพอร์ต' @(
+        @{ K = 'ไฟร์วอลล์'; V = $fwText; Dot = $(if ($fwOn -eq $false) { $script:MapColor['red'] } elseif ($fwOn -eq $true) { '#4ADE80' }) }
+        @{ K = 'ห้ามแอปแก้'; V = $(if ($prot) { 'ห้ามแอปแก้ไว้' } else { 'แอปแก้ได้' }); Btn = @{ Label = $protLabel; Enabled = $true; Tip = 'กันไม่ให้แอปนี้ปิดหรือเปิดพอร์ตของเครื่องนี้โดยไม่ตั้งใจ'; Do = (New-MapProtectDo $Node.Key) } }
     )
     Add-MapTempOpenPicker $Node
     $openRows = New-Object System.Collections.Generic.List[object]
@@ -643,19 +407,24 @@ function Show-MapControls($Node) {
         if (-not $t) { continue }
         [void]$openRows.Add(@{
             K = 'เปิดอยู่'; V = ''; Clock = @{ Port = [int]$t.Port; Expires = [datetime]$t.Expires }
-            Btn = @{ Label = 'ปิดตอนนี้'; Enabled = $true; Tip = 'ปิดการเปิดแบบมีเวลานี้'; Job = (New-MapJob $Node.Key 'temp-close' $null $null 'ปิดตอนนี้' ([string]$t.ChangeId) '' ([int]$t.Port) 0) }
+            Btn = @{ Label = 'ปิดตอนนี้'; Enabled = $true; Tip = 'ปิดการเปิดแบบมีเวลานี้'; Job = (New-MapJob $Node.Key 'temp-close' 'ปิดตอนนี้' ([string]$t.ChangeId) '' ([int]$t.Port) 0) }
         })
     }
     if ($openRows.Count) { Add-SideRows $openRows.ToArray() }
     $changeRows = New-Object System.Collections.Generic.List[object]
     $seen = @()
-    if ($Node.Mac) { $seen = @(Get-SshLanChanges ([string]$Node.Mac) 5) }
+    $i = 0
+    foreach ($c in @(Get-SshLanChanges)) {
+        if (-not (Test-SshLanSameMachine $device $c)) { continue }
+        $i++
+        if ($i -le 5 -or -not (Get-SshLanText $c 'undoneAt')) { $seen += $c }
+    }
     if (-not $seen.Count) { [void]$changeRows.Add(@{ K = 'รายการ'; V = 'ยังไม่มี' }) }
     foreach ($c in $seen) {
         $line = Format-MapChangeLine $c
         $row = @{ K = $line.When; V = $line.Text }
         if (-not (Get-SshLanText $c 'undoneAt')) {
-            $row.Btn = @{ Label = 'ย้อน'; Enabled = $true; Tip = 'ย้อนรายการนี้'; Job = (New-MapJob $Node.Key 'undo' $null $null 'ย้อน' ([string]$c.id) '' 0 0) }
+            $row.Btn = @{ Label = 'ย้อน'; Enabled = $true; Tip = 'ย้อนรายการนี้'; Job = (New-MapJob $Node.Key 'undo' 'ย้อน' ([string]$c.id) '' 0 0) }
         }
         [void]$changeRows.Add($row)
     }
@@ -665,21 +434,11 @@ function Show-MapControls($Node) {
 function Add-MapTempChange($Device, [string]$Os, [int]$Port, $Expires) {
     $minute = Get-SshLanTempMinute ([datetime]$Expires)
     $rule = Get-SshLanTempRuleName $Port $minute
-    Add-SshLanChange @{
+    $id = Add-SshLanChange @{
         machine = (Get-SshLanText $Device 'Name'); ip = (Get-SshLanText $Device 'Ip'); mac = (Get-SshLanText $Device 'Mac')
         os = $Os; action = 'temp-open'; port = $Port; rules = @($rule); before = @{}; expires = $minute.ToString('o')
-    } | Out-Null
-}
-
-function Start-MapSudo([string]$Alias, [string]$ScriptText) {
-    if ($Alias -notmatch '^[A-Za-z0-9._-]+$') { return $null }
-    $one = ((@($ScriptText -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join '; ')
-    $remote = "sudo sh -c '" + $one.Replace("'", "'\''") + "'"
-    $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
-    if (-not (Test-Path -LiteralPath $ssh)) { $ssh = 'ssh' }
-    $proc = Start-Process -FilePath $ssh -ArgumentList @('-t', $Alias, $remote) -PassThru
-    $null = $proc.Handle
-    return $proc
+    }
+    Complete-SshLanOlderTemp $Device $Port $id
 }
 
 function Complete-MapControl([bool]$Ok, [string]$Message) {
@@ -694,26 +453,21 @@ function Complete-MapControl([bool]$Ok, [string]$Message) {
     if ($script:MapActTimer) { $script:MapActTimer.Stop() }
     Stop-MapLoadMotion
     if ($script:MapWin) {
-        try { (Find-Map 'SideBody').IsEnabled = $true } catch {}
+        try { (Find-Map 'SideControl').IsEnabled = $true } catch {}
         try { (Find-Map 'BtnMapScan').IsEnabled = $true } catch {}
         if ($script:MapModel) { Update-MapModel }
+        # what was just done is no part of the picture, so nothing there says the panel is out of date: its undo and close-now buttons are
+        if ($script:MapSelected -and (Get-MapNode $script:MapSelected)) { Select-MapNode $script:MapSelected }
     }
 }
 
-function Start-MapControl([string]$Key, [string]$Mode, $Finding, $Switch, [string]$Label, [string]$ChangeId, [string]$What, [int]$Port, [int]$Hours) {
-    if ($script:MapBusy) { return }
+function Start-MapControl([string]$Key, [string]$Mode, [string]$Label, [string]$ChangeId, [string]$What, [int]$Port, [int]$Hours) {
+    if ($script:MapBusy) { Show-Problem 'กำลังเปลี่ยนการตั้งค่าอยู่ รอให้เสร็จแล้วกดอีกครั้ง'; return }
     $n = Get-MapNode $Key
     if (-not $n) { return }
     $device = ConvertTo-MapSwitchDevice $n
-    if ($Mode -eq 'switch') {
-        if (-not (Confirm-SshLanSwitch $device $Finding $Switch)) { return }
-        if (-not $Label) { $Label = Get-MapSwitchLabel $Switch }
-    } else {
-        $fake = @{ Action = $Mode; Enabled = $true; Label = $Label; AlsoPorts = @() }
-        $who = $Finding
-        if (-not $who) { $who = [pscustomobject]@{ Port = $Port; Os = [string]$n.Os; Ip = [string]$n.Ip; Machine = [string]$n.Label } }
-        if (-not (Confirm-SshLanSwitch $device $who $fake)) { return }
-    }
+    $who = [pscustomobject]@{ Port = $Port; Os = [string]$n.Os; Ip = [string]$n.Ip; Machine = [string]$n.Label }
+    if (-not (Confirm-SshLanSwitch $device $who @{ Action = $Mode; Enabled = $true; Label = $Label; AlsoPorts = @() })) { return }
     $os = [string]$n.Os
     if (-not $os -and $n.IsSelf) { $os = 'Windows' }
     $script:MapBusy = $true
@@ -721,23 +475,20 @@ function Start-MapControl([string]$Key, [string]$Mode, $Finding, $Switch, [strin
     $script:MapActMachine = [string]$n.Label
     $script:MapActIp = [string]$n.Ip
     $script:MapActDevice = $device
-    $script:MapActFinding = $Finding
-    $script:MapActSwitch = $Switch
     $script:MapActMode = $Mode
     $script:MapSudo = $null
     $script:MapSudoProc = $null
-    try { (Find-Map 'SideBody').IsEnabled = $false; (Find-Map 'BtnMapScan').IsEnabled = $false } catch {}
+    try { (Find-Map 'SideControl').IsEnabled = $false; (Find-Map 'BtnMapScan').IsEnabled = $false } catch {}
     Start-MapLoadMotion "กำลัง $Label บน $($n.Label)…"
     $script:MapActPs = [powershell]::Create()
     $null = $script:MapActPs.AddScript({
-        param($Root, $Mode, $Device, $Finding, $Switch, $Os, $What, $Port, $Hours, $ChangeId)
+        param($Root, $Mode, $Device, $Os, $What, $Port, $Hours, $ChangeId)
         $ErrorActionPreference = 'Continue'
         $env:SSH_LAN_UI = '1'
         . (Join-Path $Root 'scripts\ssh-lan-common.ps1')
         . (Join-Path $Root 'scripts\ssh-lan\ssh-lan.ps1')
         $sudo = 'ต้องใส่รหัสของเครื่องนั้น'
         try {
-            if ($Mode -eq 'switch') { return (Invoke-SshLanSwitch $Device $Finding $Switch) }
             if ($Mode -eq 'temp-open') {
                 $osName = ConvertTo-SshLanControlOs $Os
                 $target = Resolve-SshLanTempTarget $osName $What $Port
@@ -769,8 +520,9 @@ function Start-MapControl([string]$Key, [string]$Mode, $Finding, $Switch, [strin
             if ($Mode -eq 'undo') {
                 $row = Get-SshLanChangeById $ChangeId
                 if (-not $row) { return @{ Ok = $false; Message = "ไม่พบรายการ $ChangeId"; ChangeId = $ChangeId } }
-                $action = Get-SshLanText $row 'action'
-                if ($action -eq 'close') {
+                # not $action: ssh-lan.ps1, loaded above, only lets that name hold one of its own commands
+                $did = Get-SshLanText $row 'action'
+                if ($did -eq 'close') {
                     $rule = ''
                     foreach ($r in $row.rules) { if ($r) { $rule = [string]$r; break } }
                     $finding = [pscustomobject]@{ Port = [int](Get-SshLanText $row 'port'); Os = (Get-SshLanText $row 'os'); Ip = (Get-SshLanText $row 'ip'); Machine = (Get-SshLanText $row 'machine'); Rule = $rule }
@@ -784,7 +536,7 @@ function Start-MapControl([string]$Key, [string]$Mode, $Finding, $Switch, [strin
                     }
                     return $result
                 }
-                if ($action -eq 'firewall-on') {
+                if ($did -eq 'firewall-on') {
                     $osName = ConvertTo-SshLanControlOs (Get-SshLanText $row 'os')
                     $keep = New-Object System.Collections.Generic.List[int]
                     $ids = New-Object System.Collections.Generic.List[string]
@@ -804,7 +556,7 @@ function Start-MapControl([string]$Key, [string]$Mode, $Finding, $Switch, [strin
                     Set-SshLanChangeUndone $ChangeId
                     return @{ Ok = $true; Message = 'ย้อนแล้ว'; ChangeId = $ChangeId }
                 }
-                if ($action -eq 'upnp-delete') {
+                if ($did -eq 'upnp-delete') {
                     $loc = Find-SshLanIgd 1500
                     if (-not $loc) { return @{ Ok = $false; Message = 'เราเตอร์ไม่ตอบ UPnP'; ChangeId = $ChangeId } }
                     $desc = ConvertFrom-SshLanWebContent (Invoke-WebRequest $loc -UseBasicParsing -TimeoutSec 3)
@@ -818,11 +570,11 @@ function Start-MapControl([string]$Key, [string]$Mode, $Finding, $Switch, [strin
         } catch {
             return @{ Ok = $false; Message = $_.Exception.Message; ChangeId = '' }
         }
-    }).AddArgument($root).AddArgument($Mode).AddArgument($device).AddArgument($Finding).AddArgument($Switch).AddArgument($os).AddArgument($What).AddArgument($Port).AddArgument($Hours).AddArgument($ChangeId)
+    }).AddArgument($root).AddArgument($Mode).AddArgument($device).AddArgument($os).AddArgument($What).AddArgument($Port).AddArgument($Hours).AddArgument($ChangeId)
     $script:MapActHandle = $script:MapActPs.BeginInvoke()
     if ($script:MapActTimer) { $script:MapActTimer.Stop() }
     $gen = ++$script:MapActGen
-    $script:MapActTimer = New-Object Windows.Threading.DispatcherTimer
+    $script:MapActTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $script:MapActTimer.Interval = [TimeSpan]::FromMilliseconds(250)
     $script:MapActTimer.Tag = $gen
     $script:MapActTimer.Add_Tick({
@@ -869,9 +621,8 @@ function Watch-MapControl {
         if ($ask) {
             $proc = $null
             try {
-                if ($result.Script) { $proc = Start-MapSudo ([string]$result.Alias) ([string]$result.Script) }
+                if ($result.Script) { $proc = Start-SshLanSudoWindow ([string]$result.Alias) ([string]$result.Script) }
                 elseif ($result.Finding) { $proc = Start-AuditSudoWindow $script:MapActDevice $result.Finding $result.Switch }
-                elseif ($script:MapActMode -eq 'switch') { $proc = Start-AuditSudoWindow $script:MapActDevice $script:MapActFinding $script:MapActSwitch }
             } catch { $proc = $null; Add-Log ('[!] ' + $_.Exception.Message) }
             if ($proc) {
                 $script:MapSudoProc = $proc
@@ -921,14 +672,14 @@ function Update-MapTempClocks {
 
 function Start-MapTempClock {
     if ($script:MapTempTimer) { return }
-    $script:MapTempTimer = New-Object Windows.Threading.DispatcherTimer
+    $script:MapTempTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $script:MapTempTimer.Interval = [TimeSpan]::FromSeconds(30)
     $script:MapTempTimer.Add_Tick({ if ($script:MapWin) { Update-MapTempClocks } })
     $script:MapTempTimer.Start()
 }
 
 # --- live traffic: one sample every 2.5 s in a runspace of its own, then each line takes the state its measurement gave ---
-$script:MapFlowPrev = $null; $script:MapFlowNow = $null; $script:MapFlowState = @{}
+$script:MapFlowPrev = $null; $script:MapFlowNow = $null; $script:MapFlowState = @{}; $script:MapStill = $null; $script:MapStillSig = ''
 $script:MapFlowRs = $null; $script:MapFlowPs = $null; $script:MapFlowReady = $false; $script:MapFlowLast = [datetime]::MinValue; $script:MapFlowSwept = [datetime]::MinValue
 
 function Format-MapRate($Bps) {
@@ -963,7 +714,8 @@ function Get-MapTsPickRows($Peers, [string[]]$Linked, [string]$NodeIp) {
 # the picker window; returns the chosen peer name or $null (double-click or Enter picks, Esc cancels)
 function Show-MapTsPicker([string]$Label, $Rows) {
     $w = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ssh-lan-tspick.xaml'), [Text.Encoding]::UTF8))
-    if ($script:MapWin -and $script:MapWin.IsLoaded) { $w.Owner = $script:MapWin }
+    # without an owner it can open behind the app
+    if ($script:MapShell -and $script:MapShell.IsLoaded) { $w.Owner = $script:MapShell }
     $w.FindName('PickTitle').Text = "จับคู่ $Label กับ Tailscale"
     $list = $w.FindName('PickList'); $ok = $w.FindName('PickOk')
     $list.ItemsSource = @($Rows)
@@ -1001,15 +753,16 @@ function Get-MapNodeFlowText($Node) {
 }
 
 # a new sample in: every line whose measurement now looks different gets its dots started, changed or stopped (no redraw)
-function Add-MapFlowSample($Sample) {
+function Add-MapFlowSample($Sample, [switch]$Spread) {
     $script:MapFlowPrev = $script:MapFlowNow
     $script:MapFlowNow = $Sample
-    Update-MapFlowStates
+    Update-MapFlowStates -Spread:$Spread
 }
 
 # every state re-read against the newest sample and the clock. Also runs when no sample arrives, so a stopped sampler stops the dots.
 # This PC's card and the internet card are always kept (the group view draws no lines, the cards still read them)
-function Update-MapFlowStates([datetime]$Now = (Get-Date)) {
+# -Spread: each line that changes is redrawn in a turn of its own, so a sample never costs more than one frame at a time
+function Update-MapFlowStates([datetime]$Now = (Get-Date), [switch]$Spread) {
     foreach ($c in @{ FlowKey = 'nic'; Online = $true; PeerIp = '' }, @{ FlowKey = 'internet'; Online = $true; PeerIp = '' }) {
         $script:MapFlowState[$c.FlowKey] = Get-SshLanFlowState $c $script:MapFlowPrev $script:MapFlowNow $Now
     }
@@ -1037,17 +790,15 @@ function Update-MapFlowStates([datetime]$Now = (Get-Date)) {
         $script:MapFlowState[$k] = $m.St
         if ($f) {
             if ($cls -eq 'lan:') { $f.Still = $true }
-            if ($f.Sig -ne $m.Sig) { Set-MapEdgeFlow $k $m.St }
+            if ($f.Sig -ne $m.Sig) { if ($Spread) { Add-UiLater { param($x) Set-MapEdgeFlow $x.K $x.St } @{ K = $k; St = $m.St } } else { Set-MapEdgeFlow $k $m.St } }
         }
     }
 }
 
-# a forever-running dot clock stays alive in WPF after its element leaves the canvas: stop them before a redraw drops the elements
+# a dot keeps being moved after its element leaves the canvas: stop them before a redraw drops the elements
 function Stop-MapFlowDots {
     foreach ($f in @($script:MapFlow.Values)) {
-        foreach ($d in @($f.Dots)) {
-            foreach ($p in [Windows.Media.TranslateTransform]::XProperty, [Windows.Media.TranslateTransform]::YProperty) { $d.Tt.BeginAnimation($p, $null) }
-        }
+        foreach ($d in @($f.Dots)) { [SshLanDraw]::StopDot($d.Tt) }
         $f.Dots = @()
     }
 }
@@ -1083,25 +834,38 @@ function Update-MapFlow {
     if (-not $script:MapWin) { return }
     try { Clear-MapFlowOld } catch { }
     $now = Get-Date
-    # no new sample for over 10 s (tab hidden, reads failing): re-read the states so the dots stop instead of running on the last one
-    if ($script:MapFlowNow -and ($now - [datetime]$script:MapFlowNow.Time).TotalSeconds -gt 10 -and ($now - $script:MapFlowSwept).TotalSeconds -gt 2) {
+    # dots nobody can see (another tab, the list, a minimised window) are work for nothing. They stop here and start again on return
+    $hidden = -not (Find-Map 'MapScroll').IsVisible -or ($window -and "$($window.WindowState)" -eq 'Minimized')
+    if ($hidden) { foreach ($f in @($script:MapFlow.Values)) { if ($f.Dots.Count) { foreach ($d in @($f.Dots)) { [SshLanDraw]::StopDot($d.Tt); (Find-Map 'MapCanvas').Children.Remove($d.El) }; $f.Dots = @(); $f.Sig = '' } } }
+    elseif ($script:MapFlowHidden -and -not $hidden) { Update-MapFlowStates $now }
+    $script:MapFlowHidden = $hidden
+    # while the progress bar slides the dots rest (ui-draw.cs) and the bar is what the person watches: reading the counters every 2.5 s made
+    # its movement stutter, so they are read less often until it ends
+    $bar = "$((Find 'BusyBar').Visibility)" -eq 'Visible'
+    # no new sample for a while (tab hidden, reads failing): re-read the states so the dots stop instead of running on the last one
+    if (-not $hidden -and $script:MapFlowNow -and ($now - [datetime]$script:MapFlowNow.Time).TotalSeconds -gt $(if ($bar) { 25 } else { 10 }) -and ($now - $script:MapFlowSwept).TotalSeconds -gt 2) {
         $script:MapFlowSwept = $now
         Update-MapFlowStates $now
     }
     if ($script:MapFlowPs) {
         if ($script:MapFlowHandle.IsCompleted) {
-            try { $s = @($script:MapFlowPs.EndInvoke($script:MapFlowHandle))[0]; if ($s) { $script:MapFlowReady = $true; Add-MapFlowSample $s } } catch { }
+            try { $s = @($script:MapFlowPs.EndInvoke($script:MapFlowHandle))[0]; if ($s) { $script:MapFlowReady = $true; Add-UiLater { param($s) Add-MapFlowSample $s -Spread } $s } } catch { }
             $script:MapFlowPs.Dispose(); $script:MapFlowPs = $null
         } elseif (($now - $script:MapFlowStarted).TotalSeconds -gt $(if ($script:MapFlowReady) { 2 } else { 8 })) {
             Stop-MapFlowRead   # a read that hangs costs this round only; the next one starts clean
         }
         return
     }
-    if (($now - $script:MapFlowLast).TotalSeconds -lt 2.5) { return }
-    if (-not (Find-Map 'MapScroll').IsVisible) { return }
+    if (($now - $script:MapFlowLast).TotalSeconds -lt $(if ($bar) { 10 } else { 2.5 })) { return }
+    if ($hidden) { return }
     if (-not $script:MapFlowRs) {
-        $script:MapFlowRs = [runspacefactory]::CreateRunspace()
-        $script:MapFlowRs.Open()
+        # a worker that already has the app's functions, when one is free: nothing to open or load
+        if (-not $script:UiIdle.Count) {
+            # none: have one made in the background and look again at the next tick
+            if (-not $script:MapFlowAsked) { $script:MapFlowAsked = $true; Initialize-UiWorkers 1 }
+            return
+        }
+        $script:MapFlowRs = Get-UiWorker; $script:MapFlowAsked = $false
     }
     $script:MapFlowPs = [powershell]::Create()
     $script:MapFlowPs.Runspace = $script:MapFlowRs
@@ -1122,10 +886,85 @@ function Update-MapFlow {
 
 function Start-MapFlowTimer {
     if ($script:MapFlowTimer) { return }
-    $script:MapFlowTimer = New-Object Windows.Threading.DispatcherTimer
+    # the first sample waits its turn behind the window's own start
+    $script:MapFlowLast = Get-Date
+    $script:MapFlowTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $script:MapFlowTimer.Interval = [TimeSpan]::FromMilliseconds(500)
     $script:MapFlowTimer.Add_Tick({ try { Update-MapFlow } catch { } })
     $script:MapFlowTimer.Start()
+}
+
+function Show-MapSideIdentity($n) {
+    # rows with nothing to say are left out, except the ones that answer "is it known?"
+    $names = @($n.Names | Select-Object -Skip 1 | ForEach-Object { "$($_.name) ($($_.from))" }) -join ', '
+    Add-SideSection 'ตัวตน' @(
+        @{ K = 'ชื่อ'; V = $(if ($n.Name) { "$($n.Name) · จาก $(@($n.Names)[0].from)" } else { '' }) }
+        $(if ($names) { @{ K = 'ชื่ออื่น'; V = $names } })
+        $(if ($n.TsPeer) { @{ K = 'จับคู่ TS'; V = $n.TsPeer } })
+        @{ K = 'ชนิด'; V = "$($script:SshLanKinds[$n.Kind]) · $($n.KindEvidence)" }
+        @{ K = 'ระบบ'; V = $(if ($n.Os) { "$($n.Os) · $($n.OsFrom)" } else { '' }) })
+}
+
+function Show-MapSideNetwork($n) {
+    $subnet = if ($n.Ip -match '^(\d+\.\d+\.\d+)\.') { "$($Matches[1]).0/24" } else { '' }
+    $tsText = if (@($n.TsIps).Count) {
+        (@($n.TsIps) -join ', ') + $(if ($n.TsOnline) { ' · ออนไลน์' } else { ' · ออฟไลน์' + $(if ($n.TsSeen) { ' (เห็นล่าสุด ' + (Format-MapAge $n.TsSeen) + ')' }) })
+    } else { 'ไม่ได้อยู่ใน tailnet' }
+    Add-SideSection 'เครือข่าย' @(
+        @{ K = 'IP'; V = $n.Ip; Copy = $n.Ip; Mono = $true }
+        $(if ($n.Clash) { @{ K = 'IP ชน'; V = $n.Clash; Dot = $script:MapColor['amber'] } })
+        @{ K = 'วง IP'; V = $subnet; Mono = $true }
+        @{ K = 'MAC'; V = $(if ($n.Mac) { $n.Mac + $(if ($n.RandomMac) { '  สุ่ม' }) } else { '' }); Copy = $n.Mac; Mono = $true }
+        @{ K = 'ต่อแบบ'; V = @{ wired = 'สายแลน'; wifi = 'Wi-Fi'; tailscale = 'Tailscale เท่านั้น'; unknown = '' }["$($n.Link)"] }
+        @{ K = 'Tailscale'; V = $tsText; Dot = $(if (@($n.TsIps).Count) { if ($n.TsOnline) { '#4ADE80' } else { '#4B5568' } }) }
+        @{ K = 'ทราฟฟิก'; V = (Get-MapNodeFlowText $n) }
+        @{ K = 'หลักฐาน'; V = $n.Evidence })
+}
+
+function Show-MapSidePorts($n) {
+    $portRows = if (@($n.Findings).Count) {
+        @($n.Findings | Sort-Object { -$script:SshLanAuditRank[[string]$_.Color] }, Port | ForEach-Object {
+            @{ K = $(if ($_.Port) { "พอร์ต $($_.Port)" } else { 'ทั้งเครื่อง' }); Dot = $script:MapColor[[string]$_.Color]
+               V = ((@("$($_.Service)".Trim(), "$($_.Process)".Trim(), "$($_.OpenTo)".Trim()) | Where-Object { $_ -and $_ -ne 'ไม่ทราบ' }) -join ' · ') + "`n" + $_.Reason }
+        }) + @(if ($n.Red -or $n.Amber) { @{ K = ''; V = 'ปิดพอร์ตได้ที่ปุ่มตรวจความปลอดภัยด้านบน'; C = '#8F9BB3' } })
+    } elseif (@($n.Ports).Count) {
+        @(@{ K = 'จากสแกน'; V = $(if ($n.Services) { $n.Services } else { @($n.Ports) -join ', ' }) }, @{ K = ''; V = 'กดตรวจความปลอดภัยเพื่อดูโปรเซสและกฎที่เปิดให้'; C = '#8F9BB3' })
+    } else { @(@{ K = 'พอร์ต'; V = 'ไม่พบพอร์ตที่เปิด' }) }
+    Add-SideSection 'พอร์ตที่เปิด' $portRows
+}
+
+function Show-MapSideLinks($n) {
+    Add-SideSection 'การเชื่อมต่อ' @(
+        @{ K = 'ที่อยู่'; V = $(if ($n.Alias) { "$($n.Alias) → $($n.Ip)" } else { $n.Ip }); Mono = $true }
+        $(if ($n.MovedFrom) { @{ K = 'ย้ายที่อยู่'; V = "จาก $($n.MovedFrom) · แก้ ssh config ให้แล้ว" + $(if ($n.MovedAt) { " (เมื่อ $(Format-MapAge $n.MovedAt))" } else { '' }); Dot = '#4ADE80' } })
+        $(if ($n.HostKey) { @{ K = 'กุญแจเครื่อง'; V = $n.HostKey; Mono = $true } })
+        @{ K = 'SSH'; V = $(if ($n.Paired) { 'จับคู่กุญแจแล้ว' } else { 'ยังไม่จับคู่' }); Dot = $(if ($n.Paired) { '#4ADE80' } else { '#4B5568' }) }
+        $(if ($n.Alias) { @{ K = 'ชื่อใน ssh'; V = $n.Alias; Copy = $n.Alias; Mono = $true } })
+        $(if ($n.User) { @{ K = 'ผู้ใช้'; V = $n.User } }))
+}
+
+function Show-MapSideSafety($n) {
+    $audited = @{ red = 'แก้ด่วน'; amber = 'ควรตรวจ'; green = 'ปลอดภัย'; gray = 'ตรวจไม่ได้' }
+    Add-SideSection 'ความปลอดภัย' @(
+        @{ K = 'ผล audit'; V = $(if ($n.Audited) { "$($audited[[string]$n.Color]) · แดง $($n.Red) · เหลือง $($n.Amber)" } else { 'ยังไม่ได้ตรวจ' }); Dot = $script:MapColor[[string]$n.Color] }
+        $(if ($n.AuditError) { @{ K = 'สาเหตุ'; V = $n.AuditError } })
+        $(if ($n.FactsFrom) { @{ K = 'ข้อมูลเครื่อง'; V = "จากรอบที่เข้าถึงได้ล่าสุด $(Format-MapAge ([datetime]$n.FactsFrom))"; C = '#A8B3C7' } })
+        @{ K = 'ตรวจล่าสุด'; V = $(if ($script:MapModel.AuditTime) { ($script:MapModel.AuditTime -replace 'T', ' ') -replace ':\d\d$', '' } else { '' }) })
+}
+
+function Show-MapSideControls($n) {
+    Show-MapControls $n
+}
+
+function Show-MapSideKind($n) {
+    $kb = Find-Map 'SideKind'
+    $script:MapKindLoading = $true
+    $kb.Items.Clear()
+    $auto = New-Object Windows.Controls.ComboBoxItem; $auto.Content = 'อัตโนมัติ'; $auto.ToolTip = 'ตามหลักฐานที่ตรวจพบ'; $auto.Tag = ''; [void]$kb.Items.Add($auto)
+    foreach ($k in $script:SshLanKinds.Keys) { $it = New-Object Windows.Controls.ComboBoxItem; $it.Content = $script:SshLanKinds[$k]; $it.Tag = $k; [void]$kb.Items.Add($it) }
+    $userKind = (Get-SshLanDeviceKinds)[$n.Key]
+    $kb.SelectedItem = @($kb.Items | Where-Object { $_.Tag -eq $(if ($userKind) { $userKind } else { '' }) })[0]
+    $script:MapKindLoading = $false
 }
 
 function Select-MapNode([string]$Key) {
@@ -1133,6 +972,7 @@ function Select-MapNode([string]$Key) {
     if (-not $n) { return }
     $prev = $script:MapSelected
     $script:MapSelected = $Key
+    $script:MapKindLoading = $true   # until the kind box holds this machine's own kind
     foreach ($k in @($prev, $Key) | Where-Object { $_ }) {
         $el = $script:MapEls[$k]; $nn = Get-MapNode $k
         if ($el -and $nn) { $el.BorderBrush = New-MapBrush $(if ($k -eq $Key) { '#F5C451' } elseif ($nn.Color -eq 'red') { '#7F2D33' } else { '#2A3348' }) }
@@ -1151,172 +991,215 @@ function Select-MapNode([string]$Key) {
     $tsBtn = Find-Map 'BtnSideTs'
     if ($n.InLan -and -not $n.IsSelf) {
         $tsBtn.Visibility = 'Visible'
-        $tsBtn.Content = $(if ($n.TsPeer) { "เลิกจับคู่ Tailscale ($($n.TsPeer))" } else { 'จับคู่ Tailscale…' })
+        $tsBtn.Content = $(if ($n.TsPeer) { "เลิกผูกกับ Tailscale ($($n.TsPeer))" } else { 'ผูกกับ Tailscale…' })
     } else { $tsBtn.Visibility = 'Collapsed' }
-    (Find-Map 'SideUser').Text = $(if ($n.User) { $n.User } else { $env:USERNAME })
-    $body = Find-Map 'SideBody'
-    $body.Children.Clear()
+    # a name typed for this machine stays while the map refreshes itself behind it
+    if ($prev -ne $Key -or -not (Find-Map 'SideUser').Text.Trim()) { (Find-Map 'SideUser').Text = $(if ($n.User) { $n.User } else { $env:USERNAME }) }
+    (Find-Map 'SideBody').Children.Clear(); (Find-Map 'SideControl').Children.Clear()
     $script:MapTempRows = New-Object System.Collections.Generic.List[object]
-    $audited = @{ red = 'แก้ด่วน'; amber = 'ควรตรวจ'; green = 'ปลอดภัย'; gray = 'ตรวจไม่ได้' }
-    # rows with nothing to say are left out, except the ones that answer "is it known?"
-    $names = @($n.Names | Select-Object -Skip 1 | ForEach-Object { "$($_.name) ($($_.from))" }) -join ', '
-    Add-SideSection 'ตัวตน' @(
-        @{ K = 'ชื่อ'; V = $(if ($n.Name) { "$($n.Name) · จาก $(@($n.Names)[0].from)" } else { '' }) }
-        $(if ($names) { @{ K = 'ชื่ออื่น'; V = $names } })
-        $(if ($n.TsPeer) { @{ K = 'จับคู่ TS'; V = $n.TsPeer } })
-        @{ K = 'ชนิด'; V = "$($script:SshLanKinds[$n.Kind]) · $($n.KindEvidence)" }
-        @{ K = 'ระบบ'; V = $(if ($n.Os) { "$($n.Os) · $($n.OsFrom)" } else { '' }) })
-    $subnet = if ($n.Ip -match '^(\d+\.\d+\.\d+)\.') { "$($Matches[1]).0/24" } else { '' }
-    $tsText = if (@($n.TsIps).Count) {
-        (@($n.TsIps) -join ', ') + $(if ($n.TsOnline) { ' · ออนไลน์' } else { ' · ออฟไลน์' + $(if ($n.TsSeen) { ' (เห็นล่าสุด ' + (Format-MapAge $n.TsSeen) + ')' }) })
-    } else { 'ไม่ได้อยู่ใน tailnet' }
-    Add-SideSection 'เครือข่าย' @(
-        @{ K = 'IP'; V = $n.Ip; Copy = $n.Ip; Mono = $true }
-        $(if ($n.Clash) { @{ K = 'IP ชน'; V = $n.Clash; Dot = $script:MapColor['amber'] } })
-        @{ K = 'วง IP'; V = $subnet; Mono = $true }
-        @{ K = 'MAC'; V = $(if ($n.Mac) { $n.Mac + $(if ($n.RandomMac) { '  สุ่ม' }) } else { '' }); Copy = $n.Mac; Mono = $true }
-        @{ K = 'ต่อแบบ'; V = @{ wired = 'สายแลน'; wifi = 'Wi-Fi'; tailscale = 'Tailscale เท่านั้น'; unknown = '' }[$n.Link] }
-        @{ K = 'Tailscale'; V = $tsText; Dot = $(if (@($n.TsIps).Count) { if ($n.TsOnline) { '#4ADE80' } else { '#4B5568' } }) }
-        @{ K = 'ทราฟฟิก'; V = (Get-MapNodeFlowText $n) }
-        @{ K = 'หลักฐาน'; V = $n.Evidence })
-    $mapDevice = ConvertTo-MapSwitchDevice $n
-    $mapMember = Test-MapMember $n
-    $mapFw = Get-MapFirewallOn $n
-    $mapFwFlag = $(if ($null -eq $mapFw) { $true } else { [bool]$mapFw })
-    $mapProtected = @(Get-SshLanProtected)
-    $mapRules = New-Object System.Collections.Generic.List[object]
-    $rawRules = Get-SshLanBag $n.Facts 'rules'
-    if ($rawRules) { foreach ($rr in $rawRules) { if ($rr) { [void]$mapRules.Add($rr) } } }
-    $portRows = if (@($n.Findings).Count) {
-        @($n.Findings | Sort-Object { -$script:SshLanAuditRank[[string]$_.Color] }, Port | ForEach-Object {
-            $sw = Get-SshLanSwitch $_ $mapDevice $mapMember $mapFwFlag $mapProtected $mapRules.ToArray()
-            $label = Get-MapSwitchLabel $sw
-            $row = @{ K = $(if ($_.Port) { "พอร์ต $($_.Port)" } else { 'ทั้งเครื่อง' }); Dot = $script:MapColor[[string]$_.Color]
-               V = ((@("$($_.Service)".Trim(), "$($_.Process)".Trim(), "$($_.OpenTo)".Trim()) | Where-Object { $_ -and $_ -ne 'ไม่ทราบ' }) -join ' · ') + "`n" + $_.Reason }
-            if ($label) {
-                $tip = if ($sw.Why) { [string]$sw.Why } else { $label }
-                $row.Btn = @{ Label = $label; Enabled = [bool]$sw.Enabled; Tip = $tip; Job = (New-MapJob ([string]$n.Key) 'switch' $_ $sw $label '' '' 0 0) }
-            }
-            $row
-        })
-    } elseif (@($n.Ports).Count) {
-        @(@{ K = 'จากสแกน'; V = $(if ($n.Services) { $n.Services } else { @($n.Ports) -join ', ' }) }, @{ K = ''; V = 'กดตรวจความปลอดภัยเพื่อดูโปรเซสและกฎที่เปิดให้'; C = '#8F9BB3' })
-    } else { @(@{ K = 'พอร์ต'; V = 'ไม่พบพอร์ตที่เปิด' }) }
-    Add-SideSection 'พอร์ตที่เปิด' $portRows
-    Add-SideSection 'การเชื่อมต่อ' @(
-        @{ K = 'ที่อยู่'; V = $(if ($n.Alias) { "$($n.Alias) → $($n.Ip)" } else { $n.Ip }); Mono = $true }
-        $(if ($n.MovedFrom) { @{ K = 'ย้ายที่อยู่'; V = "จาก $($n.MovedFrom) · แก้ ssh config ให้แล้ว" + $(if ($n.MovedAt) { " (เมื่อ $(Format-MapAge $n.MovedAt))" } else { '' }); Dot = '#4ADE80' } })
-        $(if ($n.HostKey) { @{ K = 'กุญแจเครื่อง'; V = $n.HostKey; Mono = $true } })
-        @{ K = 'SSH'; V = $(if ($n.Paired) { 'จับคู่กุญแจแล้ว' } else { 'ยังไม่จับคู่' }); Dot = $(if ($n.Paired) { '#4ADE80' } else { '#4B5568' }) }
-        $(if ($n.Alias) { @{ K = 'ชื่อใน ssh'; V = $n.Alias; Copy = $n.Alias; Mono = $true } })
-        $(if ($n.User) { @{ K = 'ผู้ใช้'; V = $n.User } }))
-    Add-SideSection 'ความปลอดภัย' @(
-        @{ K = 'ผล audit'; V = $(if ($n.Audited) { "$($audited[[string]$n.Color]) · แดง $($n.Red) · เหลือง $($n.Amber)" } else { 'ยังไม่ได้ตรวจ' }); Dot = $script:MapColor[[string]$n.Color] }
-        $(if ($n.AuditError) { @{ K = 'สาเหตุ'; V = $n.AuditError } })
-        $(if ($n.FactsFrom) { @{ K = 'ข้อมูลเครื่อง'; V = "จากรอบที่เข้าถึงได้ล่าสุด $(Format-MapAge ([datetime]$n.FactsFrom))"; C = '#A8B3C7' } })
-        @{ K = 'ตรวจล่าสุด'; V = $(if ($script:MapModel.AuditTime) { ($script:MapModel.AuditTime -replace 'T', ' ') -replace ':\d\d$', '' } else { '' }) })
-    Show-MapControls $n
-    $kb = Find-Map 'SideKind'
-    $script:MapKindLoading = $true
-    $kb.Items.Clear()
-    $auto = New-Object Windows.Controls.ComboBoxItem; $auto.Content = 'อัตโนมัติ'; $auto.ToolTip = 'ตามหลักฐานที่ตรวจพบ'; $auto.Tag = ''; [void]$kb.Items.Add($auto)
-    foreach ($k in $script:SshLanKinds.Keys) { $it = New-Object Windows.Controls.ComboBoxItem; $it.Content = $script:SshLanKinds[$k]; $it.Tag = $k; [void]$kb.Items.Add($it) }
-    $userKind = (Get-SshLanDeviceKinds)[$n.Key]
-    $kb.SelectedItem = @($kb.Items | Where-Object { $_.Tag -eq $(if ($userKind) { $userKind } else { '' }) })[0]
-    $script:MapKindLoading = $false
-    (Find-Map 'BtnSideSsh').IsEnabled = [bool]($n.Alias -or $n.InLan)
-    (Find-Map 'BtnSidePair').IsEnabled = [bool]($n.InLan -and -not $n.IsSelf -and -not $n.IsRouter)
+    Update-DeviceActions $n
+    # the name, state and buttons are there with the click; the record under them is built a section at a time, so the
+    # click is never stuck behind it (all of it in one go held the window for a quarter of a second)
+    $script:MapSideNode = $n
+    $script:MapSideQ = New-Object 'System.Collections.Generic.Queue[string]'
+    foreach ($part in 'Identity', 'Network', 'Ports', 'Links', 'Safety', 'Controls', 'Kind') { $script:MapSideQ.Enqueue($part) }
+    Start-MapStep
 }
 
 function Start-MapLoadMotion([string]$Label = 'กำลังสแกน...') {
-    try { Start-SshLanBusyMotion } catch { }
-    $emptyLoad = Find-Map 'MapEmptyLoad'
-    $slide = Find-Map 'MapEmptySlide'
-    if ($emptyLoad) {
-        $emptyLoad.Visibility = 'Visible'
-        if ($slide -and (Test-MapMotion)) {
-            $a = New-Object Windows.Media.Animation.DoubleAnimation
-            $a.From = -36; $a.To = 96
-            $a.Duration = [TimeSpan]::FromSeconds(1.8)
-            $a.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
-            $ease = New-Object Windows.Media.Animation.SineEase
-            $ease.EasingMode = 'EaseInOut'
-            $a.EasingFunction = $ease
-            $slide.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $a)
-        }
+    Start-SshLanBusyMotion
+    # it slides already: starting it over is a jump back, and costs 50 to 100 ms
+    if ("$((Find-Map 'MapEmptyLoad').Visibility)" -ne 'Visible') {
+        (Find-Map 'MapEmptyLoad').Visibility = 'Visible'
+        if (Test-MapMotion) { [SshLanDraw]::Slide((Find-Map 'MapEmptySlide'), -36, 96, 1.8) }
     }
-    try { (Find-Map 'MapStatus').Text = $Label } catch { }
+    (Find-Map 'MapStatus').Text = $Label
 }
 
 function Stop-MapLoadMotion {
-    $slide = Find-Map 'MapEmptySlide'
-    if ($slide) { $slide.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $null); $slide.X = -36 }
-    $emptyLoad = Find-Map 'MapEmptyLoad'
-    if ($emptyLoad) { $emptyLoad.Visibility = 'Collapsed' }
-    try { if (-not $script:Busy) { Stop-SshLanBusyMotion } } catch { }
+    [SshLanDraw]::StopSlide((Find-Map 'MapEmptySlide'), -36)
+    (Find-Map 'MapEmptyLoad').Visibility = 'Collapsed'
+    if (-not $script:Busy) { Stop-SshLanBusyMotion }
 }
 
 # --- data: scan + Tailscale + latest audit in the background, then draw ---
-# The first scan waits a moment for the window's own start-up work: run together, the scan takes the CPU and every
-# start-up call on the window's thread gets 2-3 times slower (measured). The empty map says what is about to happen.
-function Start-MapFirstScan {
-    (Find-Map 'MapEmptyText').Text = 'กำลังสแกนวง LAN ราว 10-20 วินาที...'
-    (Find-Map 'MapEmpty').Visibility = 'Visible'
-    $t = New-Object Windows.Threading.DispatcherTimer
-    $t.Interval = [TimeSpan]::FromMilliseconds(2500)
-    $t.Add_Tick({ param($s, $e) $s.Stop(); if ($script:MapWin -and -not $script:MapPs) { Start-MapRefresh $script:MapDevices } })
-    $t.Start()
+# The first time a drawing function or a font is used it has to be loaded. The first machines would pay for all of that at once, as
+# a freeze, so each is used once on a canvas nobody sees, one at a time, while the scan is still waiting for answers
+$script:MapWarm = {
+    param($What)
+    if (-not $script:MapWin) { return }
+    # with the window's own font: left to itself, text outside a window goes through every font of Windows to find one with Thai letters
+    $script:MapInto = [Windows.Controls.Canvas]::new(); [Windows.Documents.TextElement]::SetFontFamily($script:MapInto, $window.FontFamily)
+    $spot = @{ X = 0; Y = 0; W = 120; H = 90 }
+    try {
+        switch ($What) {
+            'text' { Add-MapChild (New-MapText 'ก a' 12 '#8F9BB3' -Bold) 0 0; Add-MapChild (New-MapText 'ก a' 11) 0 0 }
+            'glyph' { Add-MapChild (New-MapText ([string][char]0xE774) 20 '#8FB8FF' -Glyph) 0 0 }
+            'internet' { Add-MapInternetBox @{ internet = $spot } }
+            'edge' { Add-MapEdge @{ Style = 'unknown'; X1 = 0; Y1 = 0; X2 = 9; Y2 = 9; Points = @(@(0, 0), @(9, 9)) } 0 $true }
+            { $_ -in 'Identity', 'Network', 'Ports', 'Links', 'Safety' } {
+                # the record of a machine, so the first click on one is as quick as the second
+                $script:MapSideInto = [Windows.Controls.StackPanel]::new(); $script:MapInto = $null
+                [Windows.Documents.TextElement]::SetFontFamily($script:MapSideInto, $window.FontFamily)
+                & "Show-MapSide$What" ([pscustomobject]@{ Key = 'warm'; Label = 'x'; Name = 'x'; Names = @(@{ name = 'x'; from = 'x' }); Ip = '192.0.2.1'; Mac = '02-00-00-00-00-01'; Kind = 'computer'; Color = 'gray'; Online = $false; InLan = $true; Link = 'unknown'; TsIps = @() })
+                $script:MapSideInto.Measure([Windows.Size]::new(340, 900))
+                return
+            }
+            'node' { Add-MapNode ([pscustomobject]@{ Key = 'warm'; Label = 'x'; Name = 'x'; Ip = ''; Kind = 'computer'; Color = 'gray'; Online = $false; InLan = $true; TsIps = @() }) $spot 0 $true }
+        }
+        # measured as well: the first time a font is used it is read from disk
+        $script:MapInto.Measure([Windows.Size]::new(400, 400))
+    } catch { } finally { $script:MapInto = $null; $script:MapSideInto = $null; $script:MapEls.Remove('warm'); $script:MapPos.Remove('warm') }
 }
-function Start-MapRefresh([object[]]$Devices) {
-    if ($script:MapPs) { return }
-    (Find-Map 'BtnMapScan').IsEnabled = $false
-    # first scan: say what is happening instead of an empty map
-    if (-not $script:MapModel) {
-        (Find-Map 'MapEmptyText').Text = 'กำลังสแกนวง LAN ราว 10–20 วินาที...'
-        (Find-Map 'MapEmpty').Visibility = 'Visible'
+
+# The first scan starts as soon as the window is up
+function Start-MapFirstScan {
+    (Find-Map 'MapEmptyText').Text = 'กำลังมองหาเครื่องในวง LAN...'
+    (Find-Map 'MapEmpty').Visibility = 'Visible'
+    Add-UiLater { if ($script:MapWin) { Start-MapLoadMotion } }
+    Add-UiLater { if ($script:MapWin -and -not $script:MapPs) { Start-MapRefresh $script:MapDevices } }
+    # with room between them: the start has enough to do, and two of these after one another are a freeze on a slow PC
+    $script:MapWarmQ = [Collections.Generic.Queue[string]]::new([string[]]('text', 'glyph', 'node', 'edge', 'internet', 'Identity', 'Network', 'Ports', 'Links', 'Safety'))
+    $script:MapWarmTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
+    $script:MapWarmTimer.Interval = [TimeSpan]::FromMilliseconds(120)
+    $script:MapWarmStep = [Action]{
+        # the fonts are being read from disk on a thread of their own: the first text drawn here would wait for all of that
+        if (-not [SshLanDraw]::FontsRead) { return }
+        if ($script:MapDrawQ -or ($script:MapSideQ -and $script:MapSideQ.Count) -or $script:UiLater.Count) { return }
+        # the machines are there already: drawing them has done these
+        while ($script:MapWarmQ.Count -and $script:MapEls.Count -and $script:MapWarmQ.Peek() -cmatch '^[a-z]') { [void]$script:MapWarmQ.Dequeue() }
+        if ($script:MapWarmQ.Count) { & $script:MapWarm $script:MapWarmQ.Dequeue() }
+        if (-not $script:MapWarmQ.Count) { $script:MapWarmTimer.Stop() }
     }
-    Start-MapLoadMotion 'กำลังสแกน...'
-    $script:MapPs = [powershell]::Create()
-    $layView = $script:MapView; $layGroup = $script:MapGroupBy; $layWidth = Get-MapLayoutWidth
-    $null = $script:MapPs.AddScript({
-        param($Root, $Devices, $View, $GroupBy, $Width)
-        $env:SSH_LAN_UI = '1'
-        . (Join-Path $Root 'scripts\ssh-lan-common.ps1')
-        . (Join-Path $Root 'scripts\ssh-lan\ssh-lan.ps1')
-        if (-not @($Devices).Count) { $Devices = @(Find-SshLanLanDevices '') }
-        $peers = @(Get-SshLanTailscalePeers); $audit = Get-SshLanLatestAudit; $local = Get-SshLanLocalKindFacts; $ssh = Get-SshLanSshTraffic
-        # the model (and its signature) are built here, off the window's thread
-        $model = Get-SshLanTopologyModel $Devices $audit $peers (Get-SshLanDeviceKinds) $local $ssh (Get-SshLanTsLinks)
+    # at the end of the line, as in Add-UiLater: after a slow piece of the start this is due at once, ahead of a click that came in during it
+    $script:MapWarmTimer.Add_Tick({ [void]$script:MapWarmTimer.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Input, $script:MapWarmStep) })
+    $script:MapWarmTimer.Start()
+}
+
+# the worker's part: rows -> model, signature and layout, so the window's thread only draws
+$script:MapWork = {
+    $draw = {
+        param($Rows, $Data)
+        $model = Get-SshLanTopologyModel $Rows $Data.Audit @($Data.Peers) (Get-SshLanDeviceKinds) $Data.Local $Data.Ssh (Get-SshLanTsLinks)
         $layout = $null
-        try { if (@($model.Nodes).Count -or @($model.Tailscale).Count) { $layout = Get-SshLanTopologyLayout $model $View $GroupBy $Width } } catch { $layout = $null }
-        @{ Devices = $Devices; Peers = $peers; Audit = $audit; Local = $local; Ssh = $ssh; Model = $model; Sig = (Get-SshLanMapSignature $model); Layout = $layout; LayoutKey = "$View|$GroupBy|$Width" }
-    }).AddArgument($root).AddArgument(@($Devices | Where-Object { $_ })).AddArgument($layView).AddArgument($layGroup).AddArgument($layWidth)
-    $script:MapHandle = $script:MapPs.BeginInvoke()
+        try { if (@($model.Nodes).Count -or @($model.Tailscale).Count) { $layout = Get-SshLanTopologyLayout $model $view $groupBy $width } } catch { $layout = $null }
+        @{ Devices = @($Rows); Peers = @($Data.Peers); Audit = $Data.Audit; Local = $Data.Local; Ssh = $Data.Ssh; Model = $model; Sig = (Get-SshLanMapSignature $model); Layout = $layout; LayoutKey = "$view|$groupBy|$width" }
+    }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    if ($data) { return (& $draw $devices $data) }
+    $none = @{ Peers = @(); Audit = $null; Local = $null; Ssh = $null }
+    if (-not @($devices).Count) {
+        $script:sent = 0
+        # nothing on screen yet: draw the machines of the last scan at once, then the ones that answer, while the scan goes on
+        $devices = @(Find-SshLanLanDevices $scanRange $(if ($first -or $tableOn) { {
+            param($r)
+            if ($tableOn) { Send-Ui 'rows' @($r) }
+            # at most 60 of them: working out a picture of a full network twice would hold the scan itself up by a second
+            if ($first -and @($r).Count -and $script:sent -lt 2) { $script:sent++; Send-Ui 'map' (& $draw @($r | Select-Object -First 60) $(if ($box.Facts) { $box.Facts } else { $none })) }
+        } } else { $null }))
+    }
+    $Out.Scan = $clock.ElapsedMilliseconds; $Out.Marks = @($script:SshLanScanMarks.GetEnumerator() | ForEach-Object { "$($_.Key) $($_.Value)" }) -join ', '
+    [void]$box.Ready.WaitOne(30000)
+    $Out.Facts = $clock.ElapsedMilliseconds
+    & $draw $devices $(if ($box.Facts) { $box.Facts } else { $none })
+    $Out.Done = $clock.ElapsedMilliseconds
+}
+
+# what the picture needs besides the machines: Tailscale, the last audit, SSH logins, this PC's own kind. Read while the scan runs,
+# not after it. What this PC is does not change while the app is open, so that part is read once; it takes a second or more, so the
+# picture does not wait for it
+$script:MapFacts = {
+    try {
+        $box.Facts = @{ Peers = @(Get-SshLanTailscalePeers); Audit = (Get-SshLanLatestAudit); Local = $local; Ssh = (Get-SshLanSshTraffic) }
+    } finally { [void]$box.Ready.Set() }
+    if (-not $local) { $Out.Local = Get-SshLanLocalKindFacts }
+}
+
+# $Devices given = those machines, no scan. -Keep = the data already read, only the picture is worked out again
+function Start-MapRefresh([object[]]$Devices, [switch]$Keep) {
+    if ($script:MapPs) {
+        # asked while one is running: done as soon as that one is over, never dropped
+        if ($Keep) { $script:MapAgain = $true }
+        elseif (-not ($script:MapNext -and $script:MapNext.Scan)) { $script:MapNext = @{ Scan = -not @($Devices | Where-Object { $_ }).Count; Range = $script:MapRange } }
+        return
+    }
+    $script:MapAgain = $false
+    if (-not $Keep) {
+        (Find-Map 'BtnMapScan').IsEnabled = $false
+        # first scan: say what is happening instead of an empty map
+        if (-not $script:MapModel) { (Find-Map 'MapEmptyText').Text = 'กำลังมองหาเครื่องในวง LAN...'; (Find-Map 'MapEmpty').Visibility = 'Visible' }
+        Start-MapLoadMotion 'กำลังสแกน...'
+    }
+    $script:MapQuiet = [bool]$Keep
     $script:MapStarted = Get-Date
-    $script:MapTimer = New-Object Windows.Threading.DispatcherTimer
-    $script:MapTimer.Interval = [TimeSpan]::FromMilliseconds(250)
-    $script:MapTimer.Add_Tick({
-        if (-not $script:MapWin) { $script:MapTimer.Stop(); Stop-MapLoadMotion; return }
-        $secs = [int]((Get-Date) - $script:MapStarted).TotalSeconds
-        if (-not $script:MapHandle.IsCompleted) { (Find-Map 'MapStatus').Text = "กำลังสแกน... $secs วินาที"; return }
-        $script:MapTimer.Stop()
-        try {
-            $out = @($script:MapPs.EndInvoke($script:MapHandle))[0]
-            $script:MapDevices = @($out.Devices)
-            $script:MapData = $out
-            Update-MapModel $out.Model ([string]$out.Sig) $out.Layout ([string]$out.LayoutKey)
-        } catch {
-            $e = $_.Exception
-            while ($e.InnerException) { $e = $e.InnerException }
-            (Find-Map 'MapStatus').Text = '[!] ' + $e.Message
-        } finally {
+    $box = [hashtable]::Synchronized(@{ Facts = $null; Ready = New-Object Threading.ManualResetEvent $false })
+    $script:MapPs = Start-UiWork -Quick:$Keep $script:MapWork @{
+        devices = @($Devices | Where-Object { $_ }); scanRange = $script:MapRange; tableOn = ($script:MapView -eq 'list'); view = (Get-MapPicture); groupBy = $script:MapGroupBy; width = (Get-MapLayoutWidth)
+        first = -not $script:MapModel; data = $(if ($Keep) { $script:MapData } else { $null }); box = $box
+    } {
+        param($j)
+        $script:MapPs = $null
+        if (-not $script:MapWin) { return }
+        if (-not $script:MapQuiet) {
+            if ($script:MapTimer) { $script:MapTimer.Stop() }
             Stop-MapLoadMotion
-            $script:MapPs.Dispose()
-            $script:MapPs = $null
             (Find-Map 'BtnMapScan').IsEnabled = $true
         }
+        $out = @($j.Result | Where-Object { $_ -is [hashtable] -and $_.Model })[-1]
+        $script:MapTimes = $j.Out
+        if ($out) { $script:MapData = $out; $script:MapDevices = @($out.Devices); Set-MapModel $out }
+        elseif ($j.Error) {
+            (Find-Map 'MapStatus').Text = "[!] $($j.Error)"
+            if (-not $script:MapModel) { (Find-Map 'MapEmptyText').Text = 'สแกนไม่สำเร็จ กดสแกนใหม่'; (Find-Map 'MapEmpty').Visibility = 'Visible' }
+        }
+        if ($script:MapLocalLate -and $out) { $script:MapLocalLate = $false; $script:MapData.Local = $script:MapLocal; $script:MapAgain = $true }
+        if ($script:MapNext) { $next = $script:MapNext; $script:MapNext = $null; $script:MapRange = $next.Range; Start-MapRefresh $(if (-not $next.Scan) { $script:MapDevices }) }
+        elseif ($script:MapAgain) { Start-MapRefresh $script:MapDevices -Keep }
+    } {
+        param($Kind, $Data)
+        if (-not $script:MapWin) { return }
+        if ($Kind -eq 'map') { Add-UiLater { param($d) if ($script:MapPs) { Set-MapModel $d -Early } } $Data }
+        elseif ($Kind -eq 'rows' -and $script:MapView -eq 'list') { Set-MapRows $Data }
+    }
+    if ($Keep) { return }
+    [void](Start-UiWork $script:MapFacts @{ box = $box; local = $script:MapLocal } {
+        param($j)
+        if (-not $j.Out.Local) { return }
+        $script:MapLocal = $j.Out.Local
+        # the map is up already: put this PC's own kind on it. Still being worked out: the next picture has it
+        if ($script:MapWin -and $script:MapData -and -not $script:MapPs) { $script:MapData.Local = $script:MapLocal; Update-MapModel }
+        else { $script:MapLocalLate = $true }
     })
+    if (-not $script:MapTimer) {
+        $script:MapTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
+        $script:MapTimer.Interval = [TimeSpan]::FromMilliseconds(500)
+        $script:MapTimer.Add_Tick({
+            if (-not $script:MapWin -or -not $script:MapPs) { $script:MapTimer.Stop(); return }
+            (Find-Map 'MapStatus').Text = "กำลังสแกน... $([int]((Get-Date) - $script:MapStarted).TotalSeconds) วินาที"
+        })
+    }
     $script:MapTimer.Start()
+}
+
+# the scan button, Enter in the range box and F5: a typing mistake in the range is said at once, not after the scan has started
+function Start-MapScan {
+    $box = Find-Map 'RangeBox'
+    $range = $box.Text.Trim()
+    $box.Tag = $null
+    if ($range) {
+        try { [void](Get-SshLanScanTargets $range) } catch {
+            $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }
+            $box.Tag = 'invalid'; Show-Problem $e.Message; if ($box.IsVisible) { [void]$box.Focus() }
+            return
+        }
+    }
+    # what is on screen stays named after the range it came from: a new one takes over when its own scan starts
+    if ($script:MapPs) {
+        if ($script:MapQuiet -or $range -ne "$($script:MapRange)") { $script:MapNext = @{ Scan = $true; Range = $range }; Show-Toast 'จะสแกนให้ทันทีที่รอบนี้เสร็จ' $true }
+        return
+    }
+    $script:MapRange = $range
+    Start-MapRefresh @()
 }
 
 # writes the map on screen to one file; the button is only a file dialog around this, so it can be tested alone
@@ -1332,44 +1215,190 @@ function Save-MapSvgFile([string]$Path) {
     return $true
 }
 
-function Update-MapModel([object]$Model = $null, [string]$Sig = '', [object]$Layout = $null, [string]$LayoutKey = '') {
-    $script:MapModel = if ($Model) { $Model } else { Get-SshLanTopologyModel $script:MapDevices $script:MapData.Audit @($script:MapData.Peers) (Get-SshLanDeviceKinds) $script:MapData.Local $script:MapData.Ssh (Get-SshLanTsLinks) }
+# something the picture depends on was changed here (a kind, a Tailscale link, a port): work it out again from the same data
+function Update-MapModel { if ($script:MapData) { Start-MapRefresh $script:MapDevices -Keep } }
+
+# put a finished model on screen. -Early = machines seen so far, the scan is still running
+function Set-MapModel($Ready, [switch]$Early) {
+    $Sig = [string]$Ready.Sig; $Layout = $Ready.Layout; $LayoutKey = [string]$Ready.LayoutKey
+    Start-MapFlowTimer   # nothing to show traffic on before this
+    $script:MapModel = $Ready.Model
     $nodes = @($script:MapModel.Nodes)
-    $on = @($nodes | Where-Object { $_.Online }).Count
+    $on = 0; foreach ($n in $nodes) { if ($n.Online) { $on++ } }
     $st = Find-Map 'MapStatus'
-    $st.Inlines.Clear()
-    $st.Inlines.Add((New-Object Windows.Documents.Run "$($nodes.Count) เครื่องในวง LAN · ออนไลน์ $on · Tailscale นอกวง $(@($script:MapModel.Tailscale).Count) · อัปเดต $(Get-Date -Format 'HH:mm:ss') · "))
-    # the colours on the map are only as fresh as the last audit: say how old it is, and when it predates this PC's address
-    $warn = ''
-    if (-not $script:MapModel.AuditTime) { $msg = 'ยังไม่เคยตรวจความปลอดภัย'; $warn = 'สีบนแผนผังยังเป็นเทาทั้งหมด' }
-    else {
-        $at = [datetime]$script:MapModel.AuditTime
-        $msg = "ตรวจความปลอดภัยล่าสุด $(Format-MapAge $at) ($($at.ToString('HH:mm')))"
-        $self = @($nodes | Where-Object { $_.IsSelf })[0]
-        if ($self -and -not $self.Audited) { $warn = 'ตรวจก่อนเครื่องนี้เปลี่ยน IP กดตรวจใหม่' }
-        elseif (((Get-Date) - $at).TotalHours -ge 6) { $warn = 'ผลเก่าแล้ว กดตรวจใหม่' }
+    if (-not $Early) {
+        $st.Inlines.Clear()
+        $st.Inlines.Add((New-Object Windows.Documents.Run "$($nodes.Count) เครื่อง$(if ($script:MapRange) { "ในช่วง $($script:MapRange)" } else { 'ในวง LAN' }) · ออนไลน์ $on$(if (@($script:MapModel.Tailscale).Count) { " · Tailscale นอกวง $(@($script:MapModel.Tailscale).Count)" }) · อัปเดต $(Get-Date -Format 'HH:mm:ss') · "))
+        # the colours on the map are only as fresh as the last audit: say how old it is, and when it predates this PC's address
+        $warn = ''
+        if (-not $script:MapModel.AuditTime) { $msg = ''; $warn = 'ยังไม่เคยตรวจความปลอดภัย สีจึงเป็นเทา' }
+        else {
+            $at = [datetime]$script:MapModel.AuditTime
+            $msg = "ตรวจความปลอดภัยล่าสุด $(Format-MapAge $at) ($($at.ToString('HH:mm')))"
+            $self = @($nodes | Where-Object { $_.IsSelf })[0]
+            if ($self -and -not $self.Audited) { $warn = 'ตรวจก่อนเครื่องนี้เปลี่ยน IP กดตรวจใหม่' }
+            elseif (((Get-Date) - $at).TotalHours -ge 6) { $warn = 'ผลเก่าแล้ว กดตรวจใหม่' }
+        }
+        $st.Inlines.Add((New-Object Windows.Documents.Run $msg))
+        if ($warn) { $r = New-Object Windows.Documents.Run "$(if ($msg) { '  ·  ' })$warn"; $r.Foreground = New-MapBrush '#F5C451'; $st.Inlines.Add($r) }
     }
-    $st.Inlines.Add((New-Object Windows.Documents.Run $msg))
-    if ($warn) { $r = New-Object Windows.Documents.Run "  ·  $warn"; $r.Foreground = New-MapBrush '#F5C451'; $st.Inlines.Add($r) }
+    if ($script:MapView -eq 'list') {
+        # the table is on screen: the picture is drawn when someone goes back to it
+        $script:MapDrawnSig = ''
+        $script:MapPre = if ($Layout) { @{ Model = $script:MapModel; Layout = $Layout; Key = $LayoutKey } } else { $null }
+        if (-not $Early) {
+            Set-MapRows $Ready.Devices
+            # nothing new: the panel is left alone, with whatever the person has chosen or typed in it
+            if ($Sig -ne $script:MapListSig -and $script:MapSelected -and (Get-MapNode $script:MapSelected)) { Select-MapNode $script:MapSelected }
+            $script:MapListSig = $Sig
+        }
+        (Find-Map 'MapEmpty').Visibility = 'Collapsed'
+        return
+    }
     # a scan that found nothing new draws the same picture: keep what is on screen instead of rebuilding every
     # element (the rebuild is what froze the window for ~1 s after each of the 30-second rescans)
     if ($Sig -and $Sig -eq $script:MapDrawnSig -and $script:MapEls -and $script:MapEls.Count) { return }
     $script:MapDrawnSig = $Sig
     $script:MapPre = if ($Layout) { @{ Model = $script:MapModel; Layout = $Layout; Key = $LayoutKey } } else { $null }
-    Show-MapLayout
-    if ($script:MapSelected -and (Get-MapNode $script:MapSelected)) { Select-MapNode $script:MapSelected }
+    if ($Early) { Add-UiLater { if ($script:MapWin) { Show-MapLayout } }; return }
+    # on a turn of its own: taking the result in is a tenth of a second on a slow PC, and a click that came meanwhile goes first.
+    # The empty list says that a drawing is on its way
+    $script:MapDrawQ = New-Object System.Collections.Generic.Queue[object]
+    [void]([Windows.Threading.Dispatcher]::CurrentDispatcher).BeginInvoke([Windows.Threading.DispatcherPriority]::Input, $script:MapLayoutAction)
+}
+$script:MapLayoutAction = [Action]{
+    if (-not $script:MapWin) { return }
+    try {
+        # back in the table meanwhile: nothing to draw
+        if ($script:MapView -eq 'list') { $script:MapDrawQ = $null; $script:MapDrawnSig = ''; return }
+        Show-MapLayout
+        if ($script:MapSelected -and (Get-MapNode $script:MapSelected)) { Select-MapNode $script:MapSelected }
+    } catch { $script:MapDrawQ = $null; Add-Log ('[!] ' + $_.Exception.Message) }
 }
 
 function Get-MapLayoutWidth {
-    $avail = (Find-Map 'MapScroll').ActualWidth
-    if (-not $avail) { $avail = 1000 }
+    # the frame, not the picture inside it: that has no width while the table is showing
+    $avail = (Find-Map 'MapFrame').ActualWidth - 2
+    if ($avail -le 0) { $avail = 1000 }
     return [Math]::Max(500, [int]($avail / (Find-Map 'MapScale').ScaleX) - 24)
 }
 
+# the boxes behind the devices in the group view
+function Add-MapGroups($Groups) {
+    foreach ($g in $Groups) {
+        $gb = [Windows.Controls.Border]::new()
+        $gb.Width = $g.W; $gb.Height = $g.H; $gb.CornerRadius = 12; $gb.BorderThickness = 1
+        $gb.BorderBrush = New-MapBrush $(if ($g.Label -like 'Tailscale*') { '#5B4B8A' } else { '#232C40' }); $gb.Background = New-MapBrush '#101521'
+        $t = New-MapText $g.Label 12 '#8F9BB3' -Bold; $t.Margin = '14,7,0,0'; $gb.Child = $t
+        Add-MapChild $gb $g.X $g.Y 0
+    }
+}
+
+# what stands above the devices in the connection view: the internet, the LAN when no router was found, the Tailscale list
+function Add-MapInternetBox($a) {
+    $inet = [Windows.Controls.Border]::new()
+    $inet.Width = $a.internet.W; $inet.Height = $a.internet.H; $inet.CornerRadius = 28; $inet.Background = New-MapBrush '#121826'; $inet.BorderBrush = New-MapBrush '#2A3348'; $inet.BorderThickness = 1
+    $ip = [Windows.Controls.StackPanel]::new(); $ip.Orientation = 'Horizontal'; $ip.HorizontalAlignment = 'Center'; $ip.VerticalAlignment = 'Center'
+    $gl = New-MapText ([string][char]0xE774) 20 '#8FB8FF' -Glyph; $gl.Margin = '0,0,8,0'
+    [void]$ip.Children.Add($gl); [void]$ip.Children.Add((New-MapText 'อินเทอร์เน็ต' 13 -Bold))
+    $inet.Child = $ip
+    $inet.ToolTip = 'จุดออกอินเทอร์เน็ตของวงนี้ (ไม่ใช่เครื่อง)'
+    Add-MapChild $inet $a.internet.X $a.internet.Y 3
+}
+
+function Add-MapLanBox($a) {
+    $hub = [Windows.Controls.Border]::new()
+    $hub.Width = $a.router.W; $hub.Height = $a.router.H; $hub.CornerRadius = 12; $hub.BorderBrush = New-MapBrush '#993A4560'; $hub.BorderThickness = 1
+    $hub.Background = New-MapBrush '#0E121B'
+    $ht = New-MapText 'วง LAN (สแกนไม่พบเราเตอร์)' 11 '#8F9BB3'; $ht.TextWrapping = 'Wrap'; $ht.TextAlignment = 'Center'; $ht.VerticalAlignment = 'Center'; $ht.Margin = '6'
+    $hub.Child = $ht
+    Add-MapChild $hub $a.router.X $a.router.Y 3
+}
+
+function Add-MapTailscaleBox($a) {
+    $tb = [Windows.Controls.Border]::new()
+    $tb.Width = $a.tailscale.W; $tb.Height = $a.tailscale.H; $tb.CornerRadius = 12; $tb.BorderThickness = 1
+    $tb.BorderBrush = New-MapBrush '#5B4B8A'; $tb.Background = New-MapBrush '#141026'
+    $tt = [Windows.Controls.StackPanel]::new(); $tt.Orientation = 'Horizontal'; $tt.Margin = '12,10,0,0'; $tt.VerticalAlignment = 'Top'
+    $tg = New-MapText ([string][char]0xE7EF) 14 '#C4B5FD' -Glyph; $tg.Margin = '0,0,8,0'
+    [void]$tt.Children.Add($tg)
+    [void]$tt.Children.Add((New-MapText "Tailscale · เครื่องนอกวงนี้ $(@($script:MapModel.Tailscale).Count)" 12 '#C4B5FD' -Bold))
+    $tb.Child = $tt
+    Add-MapChild $tb $a.tailscale.X $a.tailscale.Y 3
+}
+
+# the picture that is worked out: the table has none of its own, so the one it was opened from stays ready behind it
+function Get-MapPicture { if ($script:MapView -eq 'list') { $script:MapPicture } else { $script:MapView } }
+
+# each view brings only its own controls
+function Set-MapToolbar([string]$View) {
+    foreach ($b in @{ BtnMapLink = 'link'; BtnMapGroup = 'group'; BtnMapList = 'list' }.GetEnumerator()) { (Find-Map $b.Key).Tag = $(if ($b.Value -eq $View) { 'on' } else { '' }) }
+    $show = { param($Name, $On) (Find-Map $Name).Visibility = $(if ($On) { 'Visible' } else { 'Collapsed' }) }
+    $list = $View -eq 'list'
+    & $show 'MapGroupPanel' ($View -eq 'group')
+    & $show 'MapRangePanel' $list
+    & $show 'BtnExport' $list
+    foreach ($n in 'MapZoomPanel', 'BtnMapSvg', 'BtnMapLegend', 'MapScroll') { & $show $n (-not $list) }
+    & $show 'MapListHost' $list
+}
+
+function Show-MapView([string]$View) {
+    if ($View -eq 'list' -and $script:MapView -ne 'list') { $script:MapPicture = $script:MapView }
+    $script:MapView = $View
+    if ($View -ne 'list') { Set-MapToolbar $View; if ($script:MapModel) { Show-MapLayout }; return }
+    Set-MapToolbar 'list'
+    if (-not $script:MapGrid) {
+        $script:MapGrid = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ssh-lan-list.xaml'), [Text.Encoding]::UTF8))
+        (Find-Map 'MapListHost').Child = $script:MapGrid
+        $script:MapGrid.Add_SelectionChanged({ if (-not $script:MapRowsBusy -and $script:MapGrid.SelectedItem) { Select-MapRow $script:MapGrid.SelectedItem } })
+        # only on a row: a double-click on a heading or the scroll bar is not one
+        $script:MapGrid.Add_MouseDoubleClick({ param($s, $e) if ([Windows.Controls.ItemsControl]::ContainerFromElement($s, $e.OriginalSource)) {
+            # only the machine that is really chosen: a row still being scanned cannot be yet, and must not open the one chosen before it
+            $row = $s.SelectedItem
+            if ($row -and $script:MapSelected -in [string]$row.Mac, [string]$row.Ip) { Open-DeviceSsh } } })
+    }
+    if ($script:MapDevices) { Set-MapRows $script:MapDevices; (Find-Map 'MapEmpty').Visibility = 'Collapsed' }
+}
+
+function Close-MapSide {
+    (Find-Map 'MapSide').Visibility = 'Collapsed'
+    $old = $script:MapSelected; $script:MapSelected = $null
+    if ($script:MapGrid) { $script:MapRowsBusy = $true; $script:MapGrid.SelectedItem = $null; $script:MapRowsBusy = $false }
+    $el = if ($old) { $script:MapEls[[string]$old] }; $n = if ($old -and $script:MapModel) { Get-MapNode $old }
+    if ($el -and $n) { $el.BorderBrush = New-MapBrush $(if ($n.Color -eq 'red') { '#7F2D33' } else { '#2A3348' }) }
+}
+
+function Select-MapRow($Row) {
+    $key = if ($Row.Mac) { [string]$Row.Mac } else { [string]$Row.Ip }
+    if ($script:MapModel -and (Get-MapNode $key)) { Select-MapNode $key } else { Close-MapSide; Show-Problem 'กำลังสแกนอยู่ รอสักครู่แล้วเลือกเครื่องนี้อีกครั้ง' }
+}
+
+# new rows in the table: the chosen machine stays chosen, the order someone picked stays, and it does not jump back to the top
+function Set-MapRows([object[]]$Rows) {
+    $grid = $script:MapGrid
+    if (-not $grid) { return }
+    $sig = @(foreach ($r in $Rows) { "$($r.Ip)|$($r.Mac)|$($r.Online)|$($r.Name)|$($r.Os)|$($r.Services)|$($r.Alias)|$($r.Note)" }) -join "`n"
+    if ($sig -eq $script:MapRowsSig -and $grid.ItemsSource) { return }
+    $script:MapRowsSig = $sig
+    $view = if ($grid.Template) { $grid.Template.FindName('DG_ScrollViewer', $grid) }
+    $at = if ($view) { $view.VerticalOffset } else { 0 }
+    $order = @($grid.Items.SortDescriptions)
+    $script:MapRowsBusy = $true
+    try {
+        $grid.ItemsSource = @($Rows)
+        foreach ($o in $order) {
+            $grid.Items.SortDescriptions.Add($o)
+            foreach ($col in $grid.Columns) { if ($col.SortMemberPath -eq $o.PropertyName) { $col.SortDirection = $o.Direction } }
+        }
+        foreach ($r in $Rows) { if ($script:MapSelected -and $script:MapSelected -in [string]$r.Mac, [string]$r.Ip) { $grid.SelectedItem = $r; break } }
+        if ($view -and $at) { $view.ScrollToVerticalOffset($at) }
+    } finally { $script:MapRowsBusy = $false }
+}
+
 function Show-MapLayout {
+    if ($script:MapView -eq 'list') { return }
     $canvas = Find-Map 'MapCanvas'
     # a build still running for the previous drawing must not land its elements on the canvas about to be cleared
-    if ($script:MapDrawTimer) { $script:MapDrawTimer.Stop() }
     $script:MapDrawQ = $null
     Stop-MapHover
     Stop-MapFlowDots
@@ -1382,147 +1411,126 @@ function Show-MapLayout {
     (Find-Map 'MapEmpty').Visibility = $(if ($nodes.Count) { 'Collapsed' } else { 'Visible' })
     if (-not $nodes.Count -and -not @($script:MapModel.Tailscale).Count) { return }
     $width = Get-MapLayoutWidth
+    $script:MapDrawnWidth = $width
     # the scan already laid this model out (in its own runspace, ~0.1 s saved here) for the view, grouping and width that
     # are still current: use that. Anything else (another view, a resize) is laid out now.
     $pre = $script:MapPre; $script:MapPre = $null
-    $lay = if ($pre -and [object]::ReferenceEquals($pre.Model, $script:MapModel) -and $pre.Key -eq "$($script:MapView)|$($script:MapGroupBy)|$width") { $pre.Layout }
-           else { Get-SshLanTopologyLayout $script:MapModel $script:MapView $script:MapGroupBy $width }
+    $lay = if ($pre -and [object]::ReferenceEquals($pre.Model, $script:MapModel) -and $pre.Key -eq "$(Get-MapPicture)|$($script:MapGroupBy)|$width") { $pre.Layout }
+           else { Get-SshLanTopologyLayout $script:MapModel (Get-MapPicture) $script:MapGroupBy $width }
     $script:MapLayout = $lay
     $canvas.Width = $lay.Width; $canvas.Height = [Math]::Max($lay.Height, 400)
-    $link = $lay.View -eq 'link'
-    # the active half of the view switch
-    (Find-Map 'BtnMapLink').Tag = $(if ($link) { 'on' } else { '' })
-    (Find-Map 'BtnMapGroup').Tag = $(if ($link) { '' } else { 'on' })
-    $first = $script:MapSeen.Count -eq 0
-    $stagger = if ($link) { 80 } else { 12 }
+    Set-MapToolbar $lay.View
+    # what there is to draw is written down in the first slice, then drawn in the ones after it
+    $script:MapDrawQ = New-Object System.Collections.Generic.Queue[object]
+    $script:MapDrawQ.Enqueue(@{ Plan = $lay })
+    $script:MapDrawClock = [Diagnostics.Stopwatch]::StartNew()
+    Start-MapStep
+}
 
-    foreach ($g in @($lay.Groups)) {
-        $gb = New-Object Windows.Controls.Border
-        $gb.Width = $g.W; $gb.Height = $g.H; $gb.CornerRadius = 12; $gb.BorderThickness = 1
-        $gb.BorderBrush = New-MapBrush $(if ($g.Label -like 'Tailscale*') { '#5B4B8A' } else { '#232C40' }); $gb.Background = New-MapBrush '#101521'
-        $t = New-MapText $g.Label 12 '#8F9BB3' -Bold; $t.Margin = '14,7,0,0'; $gb.Child = $t
-        Add-MapChild $gb $g.X $g.Y 0
-    }
-    if ($link) {
-        $a = $lay.Anchors
-        $inet = New-Object Windows.Controls.Border
-        $inet.Width = $a.internet.W; $inet.Height = $a.internet.H; $inet.CornerRadius = 28; $inet.Background = New-MapBrush '#121826'; $inet.BorderBrush = New-MapBrush '#2A3348'; $inet.BorderThickness = 1
-        $ip = New-Object Windows.Controls.StackPanel; $ip.Orientation = 'Horizontal'; $ip.HorizontalAlignment = 'Center'; $ip.VerticalAlignment = 'Center'
-        $gl = New-MapText ([string][char]0xE774) 20 '#8FB8FF' -Glyph; $gl.Margin = '0,0,8,0'
-        [void]$ip.Children.Add($gl); [void]$ip.Children.Add((New-MapText 'อินเทอร์เน็ต' 13 -Bold))
-        $inet.Child = $ip
-        $inet.ToolTip = 'จุดออกอินเทอร์เน็ตของวงนี้ (ไม่ใช่เครื่อง)'
-        Add-MapChild $inet $a.internet.X $a.internet.Y 3
-        if (-not $script:MapModel.Router) {
-            $hub = New-Object Windows.Controls.Border
-            $hub.Width = $a.router.W; $hub.Height = $a.router.H; $hub.CornerRadius = 12; $hub.BorderBrush = New-MapBrush '#3A4560'; $hub.BorderThickness = 1
-            $hub.BorderBrush.Opacity = 0.6; $hub.Background = New-MapBrush '#0E121B'
-            $ht = New-MapText 'วง LAN (สแกนไม่พบเราเตอร์)' 11 '#8F9BB3'; $ht.TextWrapping = 'Wrap'; $ht.TextAlignment = 'Center'; $ht.VerticalAlignment = 'Center'; $ht.Margin = '6'
-            $hub.Child = $ht
-            Add-MapChild $hub $a.router.X $a.router.Y 3
-        }
-        if ($a.tailscale) {
-            $tb = New-Object Windows.Controls.Border
-            $tb.Width = $a.tailscale.W; $tb.Height = $a.tailscale.H; $tb.CornerRadius = 12; $tb.BorderThickness = 1
-            $tb.BorderBrush = New-MapBrush '#5B4B8A'; $tb.Background = New-MapBrush '#141026'
-            $tt = New-Object Windows.Controls.StackPanel; $tt.Orientation = 'Horizontal'; $tt.Margin = '12,10,0,0'; $tt.VerticalAlignment = 'Top'
-            $tg = New-MapText ([string][char]0xE7EF) 14 '#C4B5FD' -Glyph; $tg.Margin = '0,0,8,0'
-            [void]$tt.Children.Add($tg)
-            [void]$tt.Children.Add((New-MapText "Tailscale · เครื่องนอกวงนี้ $(@($script:MapModel.Tailscale).Count)" 12 '#C4B5FD' -Bold))
-            $tb.Child = $tt
-            Add-MapChild $tb $a.tailscale.X $a.tailscale.Y 3
-        }
-    }
+# Edges first, then devices, queued and built a few milliseconds at a time: all of it in one go froze the window for 0.6-0.9 s on the
+# first draw and ~0.2 s whenever the network changed
+function Add-MapPlan($lay, $q) {
+    $link = $lay.View -eq 'link'
+    $first = $script:MapSeen.Count -eq 0
+    $stagger = if ($link) { 25 } else { 8 }
+
     $i = 0
+    # the first dozen float in, which is a whole home; on a bigger network the rest are simply there. Every machine that fades in is a
+    # picture of its own to mix in on each frame, and without a graphics card forty of them held a click up for a quarter of a second
     $order = @{}
     foreach ($p in $lay.Places) { $order[$p.Key] = $i; $i++ }
     # one lookup table instead of a pipeline over all nodes for every place (same first-match rule as Get-MapNode)
     $byKey = @{}
     foreach ($x in (@($script:MapModel.Nodes) + @($script:MapModel.Tailscale))) { if ($x -and -not $byKey.ContainsKey([string]$x.Key)) { $byKey[[string]$x.Key] = $x } }
-    # Edges first, then devices (the same order as before), but queued and built a few milliseconds at a time: all of it
-    # in one go froze the window for 0.6-0.9 s on the first draw and ~0.2 s whenever the network changed. The group
-    # boxes, anchors and trunk above are the cheap header and are still built at once.
-    $q = New-Object System.Collections.Generic.Queue[object]
+    if (@($lay.Groups).Count) { $q.Enqueue(@{ Groups = @($lay.Groups) }) }
+    if ($link) {
+        $q.Enqueue(@{ Box = 'Add-MapInternetBox'; At = $lay.Anchors })
+        if (-not $script:MapModel.Router) { $q.Enqueue(@{ Box = 'Add-MapLanBox'; At = $lay.Anchors }) }
+        if ($lay.Anchors.tailscale) { $q.Enqueue(@{ Box = 'Add-MapTailscaleBox'; At = $lay.Anchors }) }
+    }
     if ($link -and $lay.Anchors.trunk) { $q.Enqueue(@{ Trunk = $lay.Anchors.trunk; First = $first }) }
     foreach ($e in @($lay.Edges)) {
-        $intro = -not $script:MapSeen.ContainsKey([string]$e.To)
+        $intro = -not $script:MapSeen.ContainsKey([string]$e.To) -and [int]$order[[string]$e.To] -lt 12
         $q.Enqueue(@{ Edge = $e; Begin = $(if ($order.ContainsKey([string]$e.To)) { $order[[string]$e.To] * $stagger } else { 0 }); Intro = $intro })
     }
     foreach ($p in $lay.Places) {
         $n = $byKey[[string]$p.Key]
         if (-not $n) { continue }
-        $intro = -not $script:MapSeen.ContainsKey($n.Key)
-        $q.Enqueue(@{ Node = $n; Place = $p; Begin = ($order[$n.Key] * $stagger + $(if ($link) { 300 } else { 0 })); Intro = $intro })
+        $intro = -not $script:MapSeen.ContainsKey($n.Key) -and [int]$order[$n.Key] -lt 12
+        $q.Enqueue(@{ Node = $n; Place = $p; Begin = ($order[$n.Key] * $stagger + $(if ($link) { 120 } else { 0 })); Intro = $intro })
     }
-    if (-not $script:MapDrawTimer) {
-        $script:MapDrawTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Background)
-        $script:MapDrawTimer.Interval = [TimeSpan]::FromMilliseconds(1)
-        $script:MapDrawTimer.Add_Tick({
-            try { Step-MapDraw } catch { $script:MapDrawQ = $null; $script:MapDrawTimer.Stop(); Add-Log ('[!] ' + $_.Exception.Message) }
-        })
-    }
-    $script:MapDrawQ = $q
-    $script:MapDrawClock = [Diagnostics.Stopwatch]::StartNew()
-    $script:MapDrawTimer.Start()
 }
 
-# Builds the queued edges and devices for ~15 ms, then lets input and rendering through (the timer runs at Background
+# the next slice of drawing or of the side panel, behind any waiting click or frame. Posted straight after the one before:
+# a timer only fires every 16 ms, so with one the window sat idle half of the time a map took to appear
+$script:MapStepAction = [Action]{
+    $script:MapStepping = $false
+    try {
+        if ($script:MapDrawQ) { Step-MapDraw }
+        elseif ($script:MapWin -and $script:MapSideQ -and $script:MapSideQ.Count) {
+            $part = $script:MapSideQ.Dequeue()
+            $script:MapSideInto = $(if ($part -eq 'Controls') { 'SideControl' } else { 'SideBody' })
+            & "Show-MapSide$part" $script:MapSideNode
+        }
+    } catch { $script:MapDrawQ = $null; Add-Log ('[!] ' + $_.Exception.Message) }
+    if ($script:MapDrawQ -or ($script:MapWin -and $script:MapSideQ -and $script:MapSideQ.Count)) { Start-MapStep }
+}
+function Start-MapStep {
+    if ($script:MapStepping) { return }
+    $script:MapStepping = $true
+    [void]([Windows.Threading.Dispatcher]::CurrentDispatcher).BeginInvoke([Windows.Threading.DispatcherPriority]::Input, $script:MapStepAction)
+}
+
+# Builds the queued edges and devices for ~15 ms, then lets input and rendering through (Start-MapStep runs at Background
 # priority). The entrance timeline of the one-turn build is kept: time already spent counts against each delay.
 function Step-MapDraw {
     $q = $script:MapDrawQ
-    if (-not $q -or -not $script:MapWin) { $script:MapDrawQ = $null; $script:MapDrawTimer.Stop(); return }
+    if (-not $q -or -not $script:MapWin) { $script:MapDrawQ = $null; return }
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($q.Count) {
         $w = $q.Dequeue()
         $begin = [Math]::Max(0, [int]$w.Begin - [int]$script:MapDrawClock.ElapsedMilliseconds)
-        if ($w.Trunk) { Add-MapTrunk $w.Trunk $w.First }
+        if ($w.Plan) { Add-MapPlan $w.Plan $q }
+        elseif ($w.Groups) { Add-MapGroups $w.Groups }
+        elseif ($w.Box) { & $w.Box $w.At }
+        elseif ($w.Flow) { if ($script:MapFlow[$w.Flow]) { Set-MapEdgeFlow $w.Flow (Get-SshLanFlowState $script:MapFlow[$w.Flow].Edge $script:MapFlowPrev $script:MapFlowNow) } }
+        elseif ($w.Trunk) { Add-MapTrunk $w.Trunk $w.First }
         elseif ($w.Edge) { Add-MapEdge $w.Edge $begin $w.Intro }
         else { Add-MapNode $w.Node $w.Place $begin $w.Intro; $script:MapSeen[$w.Node.Key] = $true }
-        if ($sw.ElapsedMilliseconds -ge 15) { break }
+        if ($sw.ElapsedMilliseconds -ge 30) { break }
     }
-    if (-not $q.Count) { $script:MapDrawTimer.Stop(); $script:MapDrawQ = $null }
+    if (-not $q.Count) { $script:MapDrawQ = $null }
 }
 
-# $Into = a ContentControl in the main window: the map lives there (the first thing the app shows);
-# without it the map opens as a window of its own
+# the side panel has two pages: what the machine is, and what can be done with it
+function Show-SideTab([string]$Tab) {
+    $acts = $Tab -eq 'acts'
+    (Find-Map 'SideTabInfo').Tag = $(if ($acts) { '' } else { 'on' }); (Find-Map 'SideTabActs').Tag = $(if ($acts) { 'on' } else { '' })
+    (Find-Map 'SideInfo').Visibility = $(if ($acts) { 'Collapsed' } else { 'Visible' }); (Find-Map 'SideActs').Visibility = $(if ($acts) { 'Visible' } else { 'Collapsed' })
+}
+
+# $Into = a ContentControl in the main window: the map lives there, the first thing the app shows
 function Show-MapWindow([object[]]$Devices, $Into) {
-    if ($script:MapWin) {
-        if ($script:MapEmbedded) {
-            Show-MainTab 'map'
-            if (@($Devices | Where-Object { $_ }).Count) { $script:MapDevices = @($Devices | Where-Object { $_ }); Start-MapRefresh $script:MapDevices }
-            # scan window often sits on top of the main window: flash Topmost so แผนผัง is visible
-            $window.WindowState = 'Normal'
-            $window.Activate() | Out-Null
-            $window.Topmost = $true; $window.Topmost = $false
-        } else {
-            $script:MapWin.WindowState = 'Normal'
-            $script:MapWin.Activate() | Out-Null
-            $script:MapWin.Topmost = $true; $script:MapWin.Topmost = $false
-        }
-        return
-    }
     $res = [regex]::Match($markup, '(?s)<Window\.Resources>.*?</Window\.Resources>').Value
     $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ssh-lan-topology.xaml'), [Text.Encoding]::UTF8).Replace('<!--RESOURCES-->', $res)
     $reader = [Xml.XmlReader]::Create([IO.StringReader]::new($text))
     try { $script:MapWin = [Windows.Markup.XamlReader]::Load($reader) } finally { $reader.Dispose() }
-    $script:MapEmbedded = [bool]$Into
-    if ($Into) {
-        # names stay registered on the loaded window, so Find-Map keeps working after the move
-        $content = $script:MapWin.Content
-        $script:MapWin.Content = $null
-        $content.Margin = '0'
-        $Into.Content = $content
-        $script:MapShell = $window
-    } else {
-        $owner = if ($script:ScanWin) { $script:ScanWin } elseif ($window.IsLoaded) { $window } else { $null }
-        if ($owner) { $script:MapWin.Owner = $owner }
-        if ($window.Icon) { $script:MapWin.Icon = $window.Icon }
-        $script:MapShell = $script:MapWin
-    }
+    # names stay registered on the loaded window, so Find-Map keeps working after the move
+    $content = $script:MapWin.Content
+    $script:MapWin.Content = $null
+    $content.Margin = '0'
+    $Into.Content = $content
+    $script:MapShell = $window
     $script:MapSeen = @{}; $script:MapPos = @{}; $script:MapSelected = $null; $script:MapEls = @{}
     $script:MapDevices = @($Devices | Where-Object { $_ })
 
-    (Find-Map 'BtnMapScan').Add_Click({ Start-MapRefresh @() })
+    (Find-Map 'BtnMapScan').Add_Click({ Start-MapScan })
+    (Find-Map 'RangeBox').Add_PreviewKeyDown({ param($s, $e) if ("$($e.Key)" -eq 'Return') { $e.Handled = $true; Start-MapScan } })
+    (Find-Map 'BtnAudit').Add_Click({ Show-AuditWindow $script:MapDevices })
+    (Find-Map 'BtnExport').Add_Click({ Export-DeviceCsv })
+    (Find-Map 'SideTabInfo').Add_Click({ Show-SideTab 'info' })
+    (Find-Map 'SideTabActs').Add_Click({ Show-SideTab 'acts' })
+    Initialize-DeviceActions
     # the map as one shareable file: the layout on screen, addresses replaced so the file can leave this PC
     (Find-Map 'BtnMapSvg').Add_Click({
         if (-not $script:MapModel) { (Find-Map 'MapStatus').Text = '[!] ยังไม่มีแผนผัง กดสแกนใหม่ก่อน'; return }
@@ -1531,8 +1539,7 @@ function Show-MapWindow([object[]]$Devices, $Into) {
         $dlg.Title = 'บันทึกแผนผังเป็น SVG (IP/MAC ถูกแทนที่)'
         $dlg.Filter = 'SVG image (*.svg)|*.svg'
         $dlg.FileName = "ssh-lan-map-$(Get-Date -Format 'yyyyMMdd-HHmm').svg"
-        $ok = if ($script:MapShell -is [Windows.Window]) { $dlg.ShowDialog($script:MapShell) } else { $dlg.ShowDialog() }
-        if ($ok -ne $true) { return }
+        if ($dlg.ShowDialog($script:MapShell) -ne $true) { return }
         try {
             if (-not (Save-MapSvgFile $dlg.FileName)) { throw 'ยังไม่มีแผนผังให้บันทึก' }
             (Find-Map 'MapStatus').Text = "บันทึกแล้ว: $($dlg.FileName) · IP/MAC ถูกแทนที่ (ส่งต่อได้)"
@@ -1542,13 +1549,12 @@ function Show-MapWindow([object[]]$Devices, $Into) {
             (Find-Map 'MapStatus').Text = '[!] บันทึก SVG ไม่สำเร็จ: ' + $e.Message
         }
     })
-    (Find-Map 'BtnMapLink').Add_Click({ $script:MapView = 'link'; if ($script:MapModel) { Show-MapLayout } })
-    (Find-Map 'BtnMapGroup').Add_Click({ $script:MapView = 'group'; if ($script:MapModel) { Show-MapLayout } })
+    (Find-Map 'BtnMapLink').Add_Click({ Show-MapView 'link' })
+    (Find-Map 'BtnMapGroup').Add_Click({ Show-MapView 'group' })
+    (Find-Map 'BtnMapList').Add_Click({ Show-MapView 'list' })
     (Find-Map 'MapGroupBy').Add_SelectionChanged({
         $script:MapGroupBy = [string](Find-Map 'MapGroupBy').SelectedItem.Tag
-        # choosing how to group only means something in the group view: go there (the box used to be switched off in
-        # the line view while still looking usable, so picking did nothing)
-        if ($script:MapModel) { $script:MapView = 'group'; Show-MapLayout }
+        if ($script:MapModel) { Show-MapView 'group' }
     })
     (Find-Map 'MapZoom').Add_ValueChanged({ $s = Find-Map 'MapScale'; $s.ScaleX = $s.ScaleY = (Find-Map 'MapZoom').Value })
     (Find-Map 'MapScroll').Add_PreviewMouseWheel({
@@ -1557,12 +1563,11 @@ function Show-MapWindow([object[]]$Devices, $Into) {
             $z = Find-Map 'MapZoom'; $z.Value = [Math]::Max($z.Minimum, [Math]::Min($z.Maximum, $z.Value + $e.Delta / 1200)); $e.Handled = $true
         }
     })
-    (Find-Map 'BtnSideClose').Add_Click({
-        (Find-Map 'MapSide').Visibility = 'Collapsed'
-        $old = $script:MapSelected; $script:MapSelected = $null
-        $el = $script:MapEls[$old]; $n = Get-MapNode $old
-        if ($el -and $n) { $el.BorderBrush = New-MapBrush $(if ($n.Color -eq 'red') { '#7F2D33' } else { '#2A3348' }) }
-    })
+    # a press while the box is open closes it by itself first (a press outside it): that press must not open it again
+    (Find-Map 'MapLegendPop').PlacementTarget = Find-Map 'BtnMapLegend'
+    (Find-Map 'MapLegendPop').Add_Closed({ $script:MapLegendShut = Get-Date })
+    (Find-Map 'BtnMapLegend').Add_Click({ if (-not $script:MapLegendShut -or ((Get-Date) - $script:MapLegendShut).TotalMilliseconds -gt 300) { (Find-Map 'MapLegendPop').IsOpen = $true } })
+    (Find-Map 'BtnSideClose').Add_Click({ Close-MapSide })
     (Find-Map 'SideKind').Add_SelectionChanged({
         if ($script:MapKindLoading -or -not $script:MapSelected) { return }
         $kind = [string](Find-Map 'SideKind').SelectedItem.Tag
@@ -1579,7 +1584,7 @@ function Show-MapWindow([object[]]$Devices, $Into) {
             return
         }
         $avail = @(Get-MapTsPickRows $script:MapData.Peers @((Get-SshLanTsLinks).Values) ([string]$n.Ip))
-        if (-not $avail.Count) { Add-Log '[!] ไม่มีเครื่อง Tailscale ที่ยังว่างให้จับคู่'; return }
+        if (-not $avail.Count) { Show-Problem 'ไม่มีเครื่อง Tailscale ที่ยังว่างให้จับคู่'; return }
         $pick = Show-MapTsPicker ([string]$n.Label) $avail
         if (-not $pick) { return }
         try {
@@ -1588,76 +1593,24 @@ function Show-MapWindow([object[]]$Devices, $Into) {
             Add-Log "จับคู่ $($n.Label) กับ Tailscale $pick แล้ว"
         } catch { Add-Log ('[!] ' + $_.Exception.Message) }
     })
-    (Find-Map 'BtnSideSsh').Add_Click({
-        $n = Get-MapNode $script:MapSelected
-        if (-not $n) { return }
-        $user = (Find-Map 'SideUser').Text.Trim()
-        # the scan is a cache: ask Windows where the machine is right now before opening a session
-        $ip = [string]$n.Ip
-        if (-not $n.Alias) {
-            $t = Resolve-SshLanTarget '' $n.Mac $n.Label $n.Ip
-            if ($t.Ip) { $ip = $t.Ip }
-            if ($ip -ne $n.Ip) { Add-Log "ที่อยู่ของ $($n.Label) คือ $ip ($($t.How))" }
-            # a name was pinned to another machine's key: opening this address would be the wrong machine
-            if (-not $t.Ip -and $t.Why) { Add-Log "[!] $($t.Why)"; Show-MainTab 'log'; return }
-        }
-        $target = if ($n.Alias) { $n.Alias } else { "$user@$ip" }
-        if ($target -notmatch '^([A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*$') { Add-Log '[!] ชื่อผู้ใช้ไม่ถูกต้อง'; return }
-        # a paired alias may use another port (ssh config knows it); a bare address must answer on 22
-        $why = if ($n.Alias) { Get-SshLanAliasNoSshReason $n.Alias } else { Get-SshLanNoSshReason $ip }
-        if ($why) { Add-Log "[!] $why"; Show-MainTab 'log'; return }
-        $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
-        Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList '-NoExit', '-NoProfile', '-EncodedCommand', (ConvertTo-SshLanEncodedCommand "& '$ssh' '$target'")
-        Add-Log "เปิด SSH ไปที่ $target"
-    })
-    (Find-Map 'BtnSidePair').Add_Click({
-        $n = Get-MapNode $script:MapSelected
-        if (-not $n) { return }
-        $user = (Find-Map 'SideUser').Text.Trim()
-        # pair with the machine that is there now, not the address the last scan remembered
-        $t = Resolve-SshLanTarget '' $n.Mac $n.Label $n.Ip
-        $ip = if ($t.Ip) { $t.Ip } else { [string]$n.Ip }
-        if ($t.Ip -and $ip -ne $n.Ip) { Add-Log "ที่อยู่ของ $($n.Label) คือ $ip ($($t.How))" }
-        if (-not $t.Ip -and $t.Why) { Add-Log "[!] $($t.Why)"; Show-MainTab 'log'; return }
-        $why = Get-SshLanNoSshReason $ip
-        if ($why) {
-            # nothing to log in to, so pairing by password cannot even start. Say it where the person is looking
-            # (the log is another tab) and offer the way that works without SSH on that machine: swap keys
-            Add-Log "[!] $why"
-            $ask = Show-AppMessage ("จับคู่จากแผนผังไม่ได้ตอนนี้`n`n$why`n`nแลกกุญแจกับเครื่องนั้นแทนไหม`n(ส่งกุญแจของเครื่องนี้ให้เขาผ่าน Blip/แชท แล้วเอากุญแจของเขามาวาง ใช้ได้ทั้งสองทาง)") 'YesNo' 'Question'
-            if ($ask -eq 'Yes') { Start-KeyExchange } else { Show-MainTab 'log' }
-            return
-        }
-        if ($user -notmatch '^[A-Za-z0-9._-]+$') { Add-Log '[!] ใส่ชื่อผู้ใช้ของเครื่องนั้นก่อน (ช่อง "ผู้ใช้" ใต้ปุ่ม)'; Show-MainTab 'log'; return }
-        Invoke-Logged { Add-Log "กำลังจับคู่กับ $user@$ip ..."; Invoke-SshLanPair -Target "$user@$ip" -Both -Mac $n.Mac -Name $n.Label }
-        Start-MapRefresh @()
-    })
-    (Find-Map 'BtnSideDiagnose').Add_Click({
-        $n = Get-MapNode $script:MapSelected
-        if (-not $n) { return }
-        $user = (Find-Map 'SideUser').Text.Trim()
-        $t = Resolve-SshLanTarget '' $n.Mac $n.Label $n.Ip
-        $ip = if ($t.Ip) { $t.Ip } else { [string]$n.Ip }
-        Invoke-Logged { Add-Log "ตรวจเส้นทางไปที่ $ip ..."; Test-SshLanReach $ip $user $n.Alias }
-    })
-    (Find-Map 'BtnSideAudit').Add_Click({ Show-AuditWindow $script:MapDevices })
-
     # every 30 s: rescan quietly; known devices stay still, new ones arrive with their entrance
-    $script:MapAuto = New-Object Windows.Threading.DispatcherTimer
+    $script:MapAuto = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $script:MapAuto.Interval = [TimeSpan]::FromSeconds(30)
-    $script:MapAuto.Add_Tick({ if ($script:MapWin -and -not $script:MapPs -and $script:MapShell.IsActive -and (Find-Map 'MapScroll').IsVisible) { Start-MapRefresh @() } })
+    $script:MapAuto.Add_Tick({ if ($script:MapWin -and -not $script:MapPs -and -not $script:MapRange -and $script:MapShell.IsActive -and (Find-Map 'MapFrame').IsVisible) { Start-MapRefresh @() } })
     # the map area changed size (window resized, side panel opened or closed): lay it out again for the new width
-    (Find-Map 'MapScroll').Add_SizeChanged({ param($s, $e) if ($script:MapModel -and $e.WidthChanged) { Show-MapLayout } })
+    # (once the size has settled: while an edge is being dragged every step would start the whole drawing again)
+    $script:MapSizeTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
+    $script:MapSizeTimer.Interval = [TimeSpan]::FromMilliseconds(120)
+    $script:MapSizeTimer.Add_Tick({ $script:MapSizeTimer.Stop(); if ($script:MapWin -and $script:MapModel -and $script:MapView -ne 'list' -and (Get-MapLayoutWidth) -ne $script:MapDrawnWidth) { Show-MapLayout } })
+    (Find-Map 'MapFrame').Add_SizeChanged({ param($s, $e) if ($script:MapModel -and $e.WidthChanged) { $script:MapSizeTimer.Stop(); $script:MapSizeTimer.Start() } })
     $script:MapShell.Add_Closed({
-        foreach ($t in $script:MapTimer, $script:MapAuto, $script:MapHoverTimer, $script:MapTempTimer, $script:MapActTimer, $script:MapFlowTimer, $script:MapDrawTimer) { try { if ($t) { $t.Stop() } } catch {} }
+        foreach ($t in $script:MapTimer, $script:MapAuto, $script:MapHoverTimer, $script:MapTempTimer, $script:MapActTimer, $script:MapFlowTimer, $script:MapSizeTimer, $script:MapWarmTimer) { try { if ($t) { $t.Stop() } } catch {} }
         Stop-MapFlowRead
-        try { if ($script:MapPs) { $script:MapPs.Stop(); $script:MapPs.Dispose() } } catch {}
-        try { if ($script:MapActPs) { $script:MapActPs.Stop(); $script:MapActPs.Dispose() } } catch {}
+        # a job still running ends in its own thread; waiting for it here would hold the window open
+        try { if ($script:MapActPs) { [void]$script:MapActPs.BeginStop($null, $null) } } catch {}
         $script:MapPs = $null
         $script:MapActPs = $null
         $script:MapWin = $null
     })
-    if ($script:MapShell.IsLoaded) { Start-MapFirstScan; $script:MapAuto.Start(); Start-MapTempClock; Start-MapFlowTimer }
-    else { $script:MapShell.Add_Loaded({ Start-MapFirstScan; $script:MapAuto.Start(); Start-MapTempClock; Start-MapFlowTimer }) }
-    if (-not $script:MapEmbedded) { $script:MapWin.Show() }
+    $script:MapShell.Add_Loaded({ Start-MapFirstScan; $script:MapAuto.Start(); Start-MapTempClock })
 }

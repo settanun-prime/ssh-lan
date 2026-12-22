@@ -121,8 +121,20 @@ Set-MapEdgeFlow 'nic' (& $flow 0 2000000)
 Assert-Equal (@($script:MapFlow['nic'].Dots | Where-Object { $_.Fwd }).Count) 0 'upload only: every dot runs back'
 Set-MapEdgeFlow 'nic' (& $flow 2000000 0)
 $kept = @($script:MapFlow['nic'].Dots)
+Assert-Equal ([SshLanDraw]::Walking) 3 'only the dots on the map are moved: the replaced ones were let go'
+Assert-Equal (@($kept | Where-Object { $_.Tt.HasAnimatedProperties }).Count) 0 'no endless WPF animation behind a dot (it makes every click wait)'
+Assert-True (@($kept | ForEach-Object { "$([int]$_.Tt.X),$([int]$_.Tt.Y)" } | Select-Object -Unique).Count -eq 3) 'the dots are spread over the route from the first moment'
+# while the progress bar slides it is the one thing that moves: the dots leave the map, and are back when it ends
+$light = [Windows.Media.TranslateTransform]::new()
+[SshLanDraw]::Slide($light, -56, 480, 2.4)
+Assert-Equal (@($kept | Where-Object { "$($_.El.Visibility)" -ne 'Hidden' }).Count) 0 'no dot on the map while the bar slides'
+Set-MapEdgeFlow 'nic' (& $flow 0 2000000)
+$kept = @($script:MapFlow['nic'].Dots)
+Assert-Equal (@($kept | Where-Object { "$($_.El.Visibility)" -ne 'Hidden' }).Count) 0 'a dot that is new while the bar slides waits as well'
+[SshLanDraw]::StopSlide($light, -56)
+Assert-Equal (@($kept | Where-Object { "$($_.El.Visibility)" -ne 'Visible' }).Count) 0 'the bar is gone: every dot is back'
 Stop-MapFlowDots
-Assert-Equal (@($kept | Where-Object { $_.Tt.HasAnimatedProperties }).Count) 0 'before a redraw every dot clock is stopped (a forever clock left behind keeps ticking)'
+Assert-Equal ([SshLanDraw]::Walking) 0 'before a redraw every dot is let go'
 
 # this PC's card and the internet card have their state even when the view draws no lines (group view)
 $script:MapLayout = $null; $script:MapFlowPrev = $null; $script:MapFlowNow = $null; $script:MapFlowState = @{}

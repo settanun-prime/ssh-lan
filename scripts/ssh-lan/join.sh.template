@@ -13,17 +13,38 @@ printf 'Same code? [y/N] '
 read -r ok </dev/tty
 [ "$ok" = y ] || [ "$ok" = Y ] || { echo 'Cancelled, nothing changed.'; exit 1; }
 
-if [ "$(uname)" = Darwin ]; then sudo systemsetup -setremotelogin on
-elif command -v apt-get >/dev/null 2>&1; then sudo apt-get install -y openssh-server && sudo systemctl enable --now ssh
-elif command -v dnf >/dev/null 2>&1; then sudo dnf install -y openssh-server && sudo systemctl enable --now sshd
-else echo 'Install openssh-server with your package manager, then run this again.'; exit 1
+# root (Proxmox, a small Debian) may have no sudo
+if [ "$(id -u)" = 0 ]; then sudo() { "$@"; }; fi
+# stopped here, nothing has been changed yet: a machine without a server must not be reported as joined
+stop() { echo "SSH LAN: $1"; exit 1; }
+if [ "$(uname)" = Darwin ]; then
+  sudo systemsetup -setremotelogin on || stop 'Remote Login could not be turned on. Turn it on in System Settings > General > Sharing, then run this again.'
+else
+  if ! command -v sshd >/dev/null 2>&1 && [ ! -x /usr/sbin/sshd ]; then
+    if command -v apt-get >/dev/null 2>&1; then sudo apt-get install -y openssh-server || { sudo apt-get update && sudo apt-get install -y openssh-server; } || stop 'the SSH server could not be installed (see the lines above).'
+    elif command -v dnf >/dev/null 2>&1; then sudo dnf install -y openssh-server || stop 'the SSH server could not be installed (see the lines above).'
+    else stop 'install openssh-server with your package manager, then run this again.'
+    fi
+  fi
+  sudo systemctl enable --now ssh 2>/dev/null || sudo systemctl enable --now sshd 2>/dev/null || sudo rc-service sshd start 2>/dev/null || stop 'the SSH server is installed but does not start.'
+fi
+
+# a firewall that is on would turn the inviting PC away: let this network (and Tailscale) in, nobody else
+if command -v ufw >/dev/null 2>&1 && sudo ufw status | grep -q '^Status: active'; then
+  for net in $(ip -o -4 route show scope link | awk '$1 ~ /\// && $3 !~ /^(docker|br-|virbr|veth|tailscale)/ {print $1}') 100.64.0.0/10; do
+    sudo ufw allow from "$net" to any port 22 proto tcp comment ssh-lan
+  done
 fi
 
 umask 077
 mkdir -p "$HOME/.ssh"
 touch "$HOME/.ssh/authorized_keys"
+# a file someone edited by hand may end without a line break: two keys on one line let nobody in
+[ -z "$(tail -c1 "$HOME/.ssh/authorized_keys")" ] || echo >> "$HOME/.ssh/authorized_keys"
 grep -qxF "$PUB" "$HOME/.ssh/authorized_keys" || echo "$PUB" >> "$HOME/.ssh/authorized_keys"
 [ -f "$KEY.pub" ] || ssh-keygen -q -t ed25519 -N '' -f "$KEY"
+# umask is not enough where the home folder hands its own access list down (a NAS): ssh refuses a key that others can read
+chmod 700 "$HOME/.ssh"; chmod 600 "$HOME/.ssh/authorized_keys" "$KEY"
 
 IPS=$(hostname -I 2>/dev/null || ipconfig getifaddr en0 2>/dev/null || true)
 CHASSIS=$(cat /sys/class/dmi/id/chassis_type 2>/dev/null || true)

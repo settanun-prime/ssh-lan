@@ -21,6 +21,7 @@ function Get-NetFirewallRule {
     param($Name)
     [void]$fw.Add("get $Name")
     if ($Name -eq '*OpenSSH-Server*') { return ,[pscustomobject]@{ Name = 'OpenSSH-Server-In-TCP' } }
+    if ($Name -eq 'sshlan-keep-22') { return ,[pscustomobject]@{ Name = 'sshlan-keep-22' } }
     if ($Name -eq 'sshd-lan') { return ,[pscustomobject]@{ Name = 'sshd-lan' } }
     if ($Name -eq 'sshlan-temp-22-*') { return ,[pscustomobject]@{ Name = 'sshlan-temp-22-202001011200' } }
     return @()
@@ -38,6 +39,7 @@ $env:SSH_LAN_UI = '1'
 $out = Invoke-SshLanRemove *>&1 | Out-String
 Assert-True ($fw -contains 'get *OpenSSH-Server*') "strips Windows OpenSSH any-address rules: $fw"
 Assert-True ($fw -contains 'remove OpenSSH-Server-In-TCP') "removes OpenSSH-Server-In-TCP: $fw"
+Assert-True (($fw -contains 'remove sshlan-keep-22') -or ($fw -contains 'remove-name sshlan-keep-22')) "and the one made when the firewall was switched on: $fw"
 Assert-True ($fw -contains 'get sshd-lan') "looks up sshd-lan: $fw"
 Assert-True (($fw -contains 'remove sshd-lan') -or ($fw -contains 'remove-name sshd-lan')) "removes sshd-lan: $fw"
 Assert-True ($fw -contains 'get sshlan-temp-22-*') "looks up temp open on 22: $fw"

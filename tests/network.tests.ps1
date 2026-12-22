@@ -9,6 +9,15 @@ Assert-True ($mode -in 'static', 'dhcp') "mode for this PC: $mode"
 $expect = if ("$((Get-NetIPAddress -AddressFamily IPv4 -IPAddress $ip).PrefixOrigin)" -eq 'Manual') { 'static' } else { 'dhcp' }
 Assert-Equal $mode $expect 'mode follows the adapter'
 Assert-Equal (Get-SshLanIpMode '203.0.113.9') $null 'an address this PC does not have = unknown'
+# read without Windows' own network commands, which are slow to load: the answers are the same
+$same = { param($a, $b, $what) Assert-Equal ((@($a) | Sort-Object) -join ' ') ((@($b) | Sort-Object) -join ' ') $what }
+& $same (Get-SshLanNet NetIPAddress | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)/$($_.SkipAsSource)" }) (Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)/$($_.SkipAsSource)" }) 'addresses'
+& $same (Get-SshLanNet NetRoute "DestinationPrefix = '0.0.0.0/0'" | ForEach-Object { $_.NextHop }) (Get-NetRoute -DestinationPrefix '0.0.0.0/0' | ForEach-Object { $_.NextHop }) 'gateways'
+& $same (Get-SshLanNeighbors | Where-Object { $_.State -eq 'Permanent' } | ForEach-Object { "$($_.IPAddress)=$($_.LinkLayerAddress)" }) (Get-NetNeighbor -AddressFamily IPv4 -State Permanent | ForEach-Object { "$($_.IPAddress)=$($_.LinkLayerAddress)" }) 'neighbours'
+Assert-True (@(Get-SshLanNeighbors | Where-Object { -not $_.State }).Count -eq 0) 'every state has a name'
+$some = @(Get-NetFirewallRule -Direction Inbound | Select-Object -First 1)[0]
+& $same (Get-SshLanRuleFrom $some.Name) (@(($some | Get-NetFirewallAddressFilter).RemoteAddress) | ForEach-Object { "$_" }) 'who a rule lets in'
+Assert-Equal (Get-SshLanRuleFrom 'no-such-rule') $null 'no rule, no answer'
 
 # refused and timed out mean different things to a person fixing it
 $listen = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
@@ -149,14 +158,30 @@ $env:SSH_LAN_DATA_DIR = Join-Path $env:TEMP ('ssh-lan-ipchoices-' + [guid]::NewG
 try {
     New-Item -ItemType Directory -Path $env:SSH_LAN_DATA_DIR | Out-Null
     $ghost = '192.168.1.199'
+    # the router of the machine running the test, whatever its network is
+    $router = [string]@(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | ForEach-Object { $_.NextHop } | Where-Object { $_ -and $_ -ne '0.0.0.0' })[0]
+    if (-not $router) { $router = '192.168.1.0' }
     @(
         [pscustomobject]@{ Ip = $ghost; Mac = '02-00-00-00-00-99'; Name = 'ghost'; LastSeen = (Get-Date).ToString('o') }
-        [pscustomobject]@{ Ip = '192.168.1.1'; Mac = '02-00-00-00-00-01'; Name = 'router'; LastSeen = (Get-Date).ToString('o') }
+        [pscustomobject]@{ Ip = $router; Mac = '02-00-00-00-00-01'; Name = 'router'; LastSeen = (Get-Date).ToString('o') }
     ) | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:SSH_LAN_DATA_DIR 'devices.json') -Encoding UTF8
     $cidrs = @(Get-SshLanIpChoices | ForEach-Object { $_.Cidr })
     Assert-True ($cidrs -contains "$ghost/32") "scan hit in choices: $($cidrs -join ',')"
-    Assert-True ($cidrs -notcontains '192.168.1.1/32') 'gateway still out of /32 picks'
+    Assert-True ($cidrs -notcontains "$router/32") 'gateway still out of /32 picks'
+    # a rule that lets in several places gives one line each, not one line with all of them in it
+    function Get-SshLanRuleFrom { return , @('LocalSubnet', '10.9.8.0/255.255.255.0', '10.9.7.6') }
+    $cidrs = @(Get-SshLanIpChoices | ForEach-Object { $_.Cidr })
+    foreach ($c in 'LocalSubnet', '10.9.8.0/24', '10.9.7.6/32') { Assert-True ($cidrs -contains $c) "open now, in the choices: $c of $($cidrs -join ',')" }
 } finally {
     Remove-Item -LiteralPath $env:SSH_LAN_DATA_DIR -Recurse -Force -ErrorAction SilentlyContinue
     $env:SSH_LAN_DATA_DIR = $oldData
+}
+
+# set-lan-ip.ps1 also runs on its own (README): everything it calls must come from the one file it loads
+$names = { param($File) [Management.Automation.Language.Parser]::ParseFile((Join-Path $TestRoot $File), [ref]$null, [ref]$null) }
+$has = @((& $names 'scripts\ssh-lan-common.ps1').FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { $_.Name })
+$own = & $names 'scripts\ssh-lan\set-lan-ip.ps1'
+$has += @($own.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { $_.Name })
+foreach ($c in @($own.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() } | Where-Object { $_ -match 'SshLan' } | Select-Object -Unique)) {
+    Assert-True ($has -contains $c) "set-lan-ip.ps1 can find $c when it runs alone"
 }

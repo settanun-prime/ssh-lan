@@ -11,7 +11,10 @@ function Read-SshLanJsonArray([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return @() }
     # Windows PowerShell passes a JSON array down the pipeline as one object: unroll it first
     try {
-        $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+        $text = [string](Read-SshLanText $Path)
+        # what a power cut in the middle of a write leaves behind: a file of nothing, or of zeros. That is an empty list, not an error
+        if (-not $text.Trim([char]0, [char]0xFEFF, ' ', "`r", "`n")) { return @() }
+        $raw = $text | ConvertFrom-Json
     } catch {
         throw "อ่าน $Path ไม่ได้: $($_.Exception.Message)"
     }
@@ -30,7 +33,17 @@ function Write-SshLanJsonArray([string]$Path, $Items) {
     $json = if ($list.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject $list.ToArray() -Depth 5 }
     $dir = Split-Path -Parent $Path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    Set-Content -LiteralPath $Path -Value $json -Encoding UTF8
+    Write-SshLanText $Path $json
+}
+
+# read, change and write as one step: the window and its workers (and a second window) keep the same lists
+function Invoke-SshLanLocked([string]$Name, [scriptblock]$Do) {
+    $gate = New-Object Threading.Mutex($false, "Local\SshLan$Name")
+    $held = $false
+    try {
+        try { $held = $gate.WaitOne(5000) } catch [Threading.AbandonedMutexException] { $held = $true }
+        & $Do
+    } finally { if ($held) { $gate.ReleaseMutex() }; $gate.Dispose() }
 }
 
 function ConvertTo-SshLanRuleList($Value) {
@@ -50,18 +63,20 @@ function Get-SshLanProtected {
 
 function Set-SshLanProtected([string]$Mac, [string]$Ip, [string]$Label, [bool]$On) {
     $path = Join-Path (Initialize-SshLanDataDirectory) 'protected.json'
-    $kept = New-Object System.Collections.Generic.List[object]
-    foreach ($p in @(Read-SshLanJsonArray $path)) {
-        if ($null -eq $p) { continue }
-        $same = if ($Mac) {
-            [string]::Equals((Get-SshLanText $p 'mac'), $Mac, [StringComparison]::OrdinalIgnoreCase)
-        } else {
-            (Get-SshLanText $p 'ip') -eq $Ip -and -not (Get-SshLanText $p 'mac')
+    Invoke-SshLanLocked 'Protected' {
+        $kept = New-Object System.Collections.Generic.List[object]
+        foreach ($p in @(Read-SshLanJsonArray $path)) {
+            if ($null -eq $p) { continue }
+            $same = if ($Mac) {
+                [string]::Equals((Get-SshLanText $p 'mac'), $Mac, [StringComparison]::OrdinalIgnoreCase)
+            } else {
+                (Get-SshLanText $p 'ip') -eq $Ip -and -not (Get-SshLanText $p 'mac')
+            }
+            if (-not $same) { [void]$kept.Add($p) }
         }
-        if (-not $same) { [void]$kept.Add($p) }
+        if ($On) { [void]$kept.Add([pscustomobject]@{ mac = $Mac; ip = $Ip; label = $Label }) }
+        Write-SshLanJsonArray $path $kept
     }
-    if ($On) { [void]$kept.Add([pscustomobject]@{ mac = $Mac; ip = $Ip; label = $Label }) }
-    Write-SshLanJsonArray $path $kept
 }
 
 function Test-SshLanProtected($Device, [object[]]$List) {
@@ -121,10 +136,15 @@ function Add-SshLanChange([hashtable]$Entry) {
         undoneAt = ''
     }
     $path = Join-Path (Initialize-SshLanDataDirectory) 'changes.json'
-    $all = New-Object System.Collections.Generic.List[object]
-    foreach ($i in @(Read-SshLanJsonArray $path)) { if ($null -ne $i) { [void]$all.Add($i) } }
-    [void]$all.Add($row)
-    Write-SshLanJsonArray $path $all
+    Invoke-SshLanLocked 'Changes' {
+        $all = New-Object System.Collections.Generic.List[object]
+        # what can still be undone always stays; of what was undone already, the newest 200
+        $old = @(Read-SshLanJsonArray $path | Where-Object { $null -ne $_ })
+        $over = @($old | Where-Object { Get-SshLanText $_ 'undoneAt' }).Count - 200
+        foreach ($i in $old) { if ($over -gt 0 -and (Get-SshLanText $i 'undoneAt')) { $over--; continue }; [void]$all.Add($i) }
+        [void]$all.Add($row)
+        Write-SshLanJsonArray $path $all
+    }
     return $id
 }
 
@@ -141,15 +161,17 @@ function Get-SshLanChanges([string]$Mac = '', [int]$Last = 0) {
 
 function Set-SshLanChangeUndone([string]$Id) {
     $path = Join-Path (Initialize-SshLanDataDirectory) 'changes.json'
-    $items = @(Read-SshLanJsonArray $path)
-    $hit = $null
-    foreach ($e in $items) {
-        if ($e -and [string]$e.id -eq $Id) { $hit = $e; break }
+    Invoke-SshLanLocked 'Changes' {
+        $items = @(Read-SshLanJsonArray $path)
+        $hit = $null
+        foreach ($e in $items) {
+            if ($e -and [string]$e.id -eq $Id) { $hit = $e; break }
+        }
+        if (-not $hit) { throw "ไม่พบรายการ $Id" }
+        if (Get-SshLanText $hit 'undoneAt') { throw 'ย้อนรายการนี้ไปแล้ว' }
+        $hit | Add-Member -NotePropertyName undoneAt -NotePropertyValue (Get-Date).ToString('o') -Force
+        Write-SshLanJsonArray $path $items
     }
-    if (-not $hit) { throw "ไม่พบรายการ $Id" }
-    if (Get-SshLanText $hit 'undoneAt') { throw 'ย้อนรายการนี้ไปแล้ว' }
-    $hit | Add-Member -NotePropertyName undoneAt -NotePropertyValue (Get-Date).ToString('o') -Force
-    Write-SshLanJsonArray $path $items
 }
 
 function Test-SshLanPendingClose($Device, [int]$Port) {
@@ -271,6 +293,12 @@ function ConvertTo-SshLanControlPort($Value) {
     return $n
 }
 
+# a rule made by Windows or an installer: {GUID}, or TCP Query User{GUID}C:\...\app.exe. Any name on one line, quoted where it is used
+function ConvertTo-SshLanWindowsRule([string]$Value) {
+    if (-not $Value.Trim() -or $Value.Length -gt 1000 -or $Value -match '[\x00-\x1f]') { throw "ชื่อกฎไม่ถูกต้อง: $Value" }
+    return "'" + ($Value -replace "['\u2018\u2019\u201a\u201b]", '$0$0') + "'"
+}
+
 function ConvertTo-SshLanControlRule([string]$Value) {
     if ($Value -notmatch '^[\w .()-]+$') { throw "ชื่อกฎไม่ถูกต้อง: $Value" }
     return $Value
@@ -305,37 +333,31 @@ function Get-SshLanLinuxControlText([string]$Body) {
 }
 
 function Get-SshLanWindowsCloseScript([string]$Rule) {
-    $q = "'" + $Rule + "'"
+    $q = ConvertTo-SshLanWindowsRule $Rule
     $filter = '$_.Enabled -eq ''True'' -and $_.Direction -eq ''Inbound'' -and $_.Action -eq ''Allow'''
     return @(
         '$ErrorActionPreference = ''Stop'''
         ('$rules = @(Get-NetFirewallRule -DisplayName {0} | Where-Object {{ {1} }})' -f $q, $filter)
-        '$rules | ForEach-Object { Disable-NetFirewallRule -Name $_.Name; $_.Name }'
+        '$rules | ForEach-Object { Disable-NetFirewallRule -InputObject $_; ''SSHLAN-RULE '' + $_.Name }'
     ) -join "`n"
 }
 
 function Get-SshLanWindowsReopenScript([string[]]$RuleIds) {
-    $quoted = ($RuleIds | ForEach-Object { "'" + $_ + "'" }) -join ','
+    $quoted = ($RuleIds | ForEach-Object { ConvertTo-SshLanWindowsRule $_ }) -join ','
     return @(
         '$ErrorActionPreference = ''Stop'''
-        "Enable-NetFirewallRule -Name $quoted | Out-Null"
+        # an older version of this app noted the shown name for some rules, not the one Windows keeps
+        "foreach (`$n in $quoted) { `$r = @(Get-NetFirewallRule -Name `$n -ErrorAction SilentlyContinue); if (-not `$r) { `$r = @(Get-NetFirewallRule -DisplayName `$n -ErrorAction SilentlyContinue) }; if (-not `$r) { throw `"no rule: `$n`" }; `$r | Enable-NetFirewallRule }"
     ) -join "`n"
 }
 
+# always a rule of its own, not "is it covered already": a rule for one program or one kind of network looks like cover and is none, and
+# asking Windows for every rule's ports took so long that the call was cut off half way
 function Get-SshLanWindowsKeepLines([int]$Port) {
     $name = "sshlan-keep-$Port"
     return @(
-        ('$named = @(Get-NetFirewallRule -Name ''{0}'' -ErrorAction SilentlyContinue)' -f $name)
-        ('if ($named) {{ ''{0}'' }} else {{' -f $name)
-        '  $covered = @(Get-NetFirewallRule -Enabled True -Direction Inbound -Action Allow -ErrorAction SilentlyContinue | Where-Object {'
-        '    $f = $_ | Get-NetFirewallPortFilter'
-        ('    "$($f.Protocol)" -in @(''TCP'',''Any'') -and (@($f.LocalPort) -contains ''{0}'' -or @($f.LocalPort) -contains ''Any'')' -f $Port)
-        '  })'
-        '  if (-not $covered) {'
-        ('    New-NetFirewallRule -Name ''{0}'' -DisplayName ''{0}'' -Direction Inbound -Protocol TCP -LocalPort {1} -RemoteAddress @(''LocalSubnet'',''100.64.0.0/10'') -Action Allow | Out-Null' -f $name, $Port)
-        ('    ''{0}''' -f $name)
-        '  }'
-        '}'
+        ('if (-not @(Get-NetFirewallRule -Name ''{0}'' -ErrorAction SilentlyContinue)) {{ New-NetFirewallRule -Name ''{0}'' -DisplayName ''{0}'' -Direction Inbound -Protocol TCP -LocalPort {1} -RemoteAddress @(''LocalSubnet'',''100.64.0.0/10'') -Action Allow | Out-Null }}' -f $name, $Port)
+        ('''{0}''' -f $name)
     )
 }
 
@@ -346,7 +368,13 @@ function Get-SshLanWindowsFirewallOnScript([int[]]$Keep) {
     [void]$lines.Add('foreach ($name in ''Domain'',''Private'',''Public'') { $before[$name] = [bool](Get-NetFirewallProfile -Name $name).Enabled }')
     [void]$lines.Add('$pairs = foreach ($name in ''Domain'',''Private'',''Public'') { "$name=$($before[$name])" }')
     [void]$lines.Add("'SSHLAN-BEFORE ' + (`$pairs -join ';')")
-    foreach ($p in @($Keep)) { foreach ($line in (Get-SshLanWindowsKeepLines $p)) { [void]$lines.Add($line) } }
+    # SSH first: with the firewall off it needed no rule, and without one this would be the last thing done to that PC from here
+    # A PC that already has this app's own SSH rule keeps the range chosen there; only the machine asking, if it asks over SSH, is added
+    [void]$lines.Add('$own = @(Get-NetFirewallRule -Name ''sshd-lan'' -ErrorAction SilentlyContinue | Where-Object { "$($_.Enabled)" -eq ''True'' })')
+    [void]$lines.Add('$who = ("$env:SSH_CONNECTION" -split '' '')[0] -replace ''%.*$''')
+    [void]$lines.Add('$from = if (-not $own) { @(''LocalSubnet'',''100.64.0.0/10'') } elseif ($who -as [Net.IPAddress]) { @($who) } else { @() }')
+    [void]$lines.Add('if ($from) { if (-not @(Get-NetFirewallRule -Name ''sshlan-keep-22'' -ErrorAction SilentlyContinue)) { New-NetFirewallRule -Name ''sshlan-keep-22'' -DisplayName ''sshlan-keep-22'' -Direction Inbound -Protocol TCP -LocalPort 22 -RemoteAddress $from -Action Allow | Out-Null }; ''sshlan-keep-22'' }')
+    foreach ($p in @(@($Keep) | Where-Object { $_ -ne 22 } | Select-Object -Unique)) { foreach ($line in (Get-SshLanWindowsKeepLines $p)) { [void]$lines.Add($line) } }
     [void]$lines.Add('Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True | Out-Null')
     return ($lines.ToArray() -join "`n")
 }
@@ -384,7 +412,7 @@ function Get-SshLanWindowsFirewallUndoScript($Before, [string[]]$Names) {
     $safe = @(foreach ($n in @($Names)) { if ($n -and $n -match '^sshlan-keep-') { ConvertTo-SshLanControlRule $n } })
     if (@($safe).Count -gt 0) {
         $quoted = ($safe | ForEach-Object { "'" + $_ + "'" }) -join ','
-        [void]$lines.Add("Remove-NetFirewallRule -Name $quoted")
+        [void]$lines.Add("Remove-NetFirewallRule -Name $quoted -ErrorAction SilentlyContinue")   # "turn SSH on" may have taken one away already
     }
     return ($lines.ToArray() -join "`n")
 }
@@ -446,13 +474,13 @@ function Get-SshLanControlScript([string]$Os, [string]$Action, [hashtable]$Arg) 
     if ($portText -and $portText -ne '0') { $port = ConvertTo-SshLanControlPort $portText }
     elseif ($needsPort) { throw 'พอร์ตไม่ถูกต้อง: ' }
     $rule = ''
-    if ($Arg.ContainsKey('Rule') -and "$($Arg['Rule'])") { $rule = ConvertTo-SshLanControlRule ([string]$Arg['Rule']) }
+    if ($Arg.ContainsKey('Rule') -and "$($Arg['Rule'])") { $rule = [string]$Arg['Rule']; if ($Os -eq 'Windows') { [void](ConvertTo-SshLanWindowsRule $rule) } else { $rule = ConvertTo-SshLanControlRule $rule } }
     $lan = ''
     if ($Arg.ContainsKey('Lan') -and "$($Arg['Lan'])") { $lan = ConvertTo-SshLanControlLan ([string]$Arg['Lan']) }
     $keep = [int[]]@()
     if ($Arg.ContainsKey('Keep') -and $null -ne $Arg['Keep']) { $keep = Get-SshLanControlPorts $Arg['Keep'] }
     $ids = [string[]]@()
-    if ($Arg.ContainsKey('RuleIds') -and $null -ne $Arg['RuleIds']) { $ids = Get-SshLanControlRuleIds $Arg['RuleIds'] }
+    if ($Arg.ContainsKey('RuleIds') -and $null -ne $Arg['RuleIds']) { $ids = if ($Os -eq 'Windows' -and $Action -eq 'reopen') { [string[]]@($Arg['RuleIds'] | Where-Object { "$_" }) } else { Get-SshLanControlRuleIds $Arg['RuleIds'] } }
 
     if ($Os -eq 'Windows' -and $Action -eq 'close') {
         if (-not $rule) { throw 'ชื่อกฎไม่ถูกต้อง: ' }
@@ -540,9 +568,25 @@ function ConvertFrom-SshLanRemoteEncodedText([string]$Out) {
     try { return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$b64)) } catch { return $Out }
 }
 
+# the same script when that machine wants its sudo password: a window where the person types it. The script travels as base64, because
+# quotes inside it would not survive the way through the Windows command line, ssh and two shells
+function Get-SshLanSudoCommand([string]$ScriptText) {
+    $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($ScriptText -replace "`r", '')))
+    return "sudo sh -c 'printf %s $b64|base64 -d|sh'"
+}
+
+function Start-SshLanSudoWindow([string]$Alias, [string]$ScriptText) {
+    if ($Alias -notmatch '^[A-Za-z0-9._-]+$') { return $null }
+    $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+    if (-not (Test-Path -LiteralPath $ssh)) { $ssh = 'ssh' }
+    $proc = Start-Process -FilePath $ssh -ArgumentList "-t $Alias `"$(Get-SshLanSudoCommand $ScriptText)`"" -PassThru
+    $null = $proc.Handle
+    return $proc
+}
+
 function Invoke-SshLanControlLinuxRemote($Device, [string]$Script) {
     $opts = Get-SshLanControlAlias (Get-SshLanText $Device 'Alias')
-    return Invoke-SshLanSshCapture ($opts + 'sh -s') $Script
+    return Invoke-SshLanSshCapture ($opts + 'sh -s') $Script 60
 }
 
 function Invoke-SshLanControlWindowsRemote($Device, [string]$Script) {
@@ -550,7 +594,7 @@ function Invoke-SshLanControlWindowsRemote($Device, [string]$Script) {
     $boot = '$b = [Console]::In.ReadToEnd(); $s = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b.Trim())); $o = & ([scriptblock]::Create($s)) | Out-String; [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($o.Trim()))'
     $command = 'powershell -NoProfile -NonInteractive -EncodedCommand ' + (ConvertTo-SshLanEncodedCommand $boot)
     $stdin = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Script)) + "`n"
-    $ran = Invoke-SshLanSshCapture ($opts + $command) $stdin
+    $ran = Invoke-SshLanSshCapture ($opts + $command) $stdin 90   # each firewall rule takes Windows a second or so
     return @{ Code = $ran.Code; Out = (ConvertFrom-SshLanRemoteEncodedText $ran.Out); Err = $ran.Err }
 }
 
@@ -581,7 +625,7 @@ function Invoke-SshLanControlElevated([string]$Script) {
     $enc = ConvertTo-SshLanEncodedCommand $wrapper
     $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     try {
-        $proc = Start-Process -FilePath $exe -ArgumentList @('-NoProfile', '-EncodedCommand', $enc) -Verb RunAs -Wait -PassThru
+        $proc = Start-Process -FilePath $exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc) -Verb RunAs -Wait -PassThru
         $code = 1
         $out = ''
         $err = ''
@@ -648,7 +692,8 @@ function ConvertFrom-SshLanControlOutput([string]$Out) {
             }
             continue
         }
-        if ($t -match '^[\w .()-]+$') { [void]$rules.Add($t) }
+        if ($t -match '^SSHLAN-RULE (.+)$') { [void]$rules.Add($Matches[1]) }
+        elseif ($t -match '^[\w .()-]+$') { [void]$rules.Add($t) }
     }
     return @{ Rules = (ConvertTo-SshLanRuleList $rules.ToArray()); Before = $before }
 }
@@ -834,6 +879,20 @@ function Invoke-SshLanSwitch($Device, $Finding, $Switch, [scriptblock]$Runner = 
     return @{ Ok = $false; Message = "ยังเปิดอยู่: กฎ $who ยังให้เข้า"; ChangeId = $changeId }
 }
 
+# the same record for a change made in the password window (Linux only), where the answer of the script is not seen
+function Add-SshLanSudoChange($Device, $Finding, [string]$Did) {
+    if ($Did -notin 'close', 'firewall-on') { return }
+    $port = 0; $rules = @(); $before = @{ enabled = $true }
+    if ($Did -eq 'close') { $port = [int](Get-SshLanText $Finding 'Port'); $rules = @("sshlan-close-$port") }
+    else {
+        $before = @{ firewallOn = $false }; $rules = @('sshlan-keep-ssh', 'sshlan-keep-tailscale')
+        foreach ($p in @((Get-SshLanFirewallOnPlan (Get-SshLanSwitchFacts $Device) '').Keep)) { if ($p) { $rules += "sshlan-keep-$p" } }
+    }
+    $machine = Get-SshLanText $Device 'Name'; if (-not $machine) { $machine = Get-SshLanText $Finding 'Machine' }
+    $ip = Get-SshLanText $Device 'ip'; if (-not $ip) { $ip = Get-SshLanText $Finding 'Ip' }
+    [void](Add-SshLanChange @{ machine = $machine; ip = $ip; mac = (Get-SshLanText $Device 'mac'); os = 'Linux'; action = $Did; port = $port; rules = $rules; before = $before; expires = '' })
+}
+
 function Undo-SshLanIgdChange([string]$Id, [scriptblock]$Soap) {
     $row = Get-SshLanChangeById $Id
     if (-not $row) { throw "ไม่พบรายการ $Id" }
@@ -898,17 +957,32 @@ function Get-SshLanTempMinute([datetime]$Expires) {
 }
 
 function Get-SshLanLinuxTempOpenBody([string]$Name, [int]$Port, [datetime]$Expires) {
-    $when = $Expires.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)
-    $allow = '$S ufw allow from 100.64.0.0/10 to any port {0} proto tcp comment ''{1}''' -f $Port, $Name
-    $timer = '$S systemd-run --unit={0} --on-calendar=''{1}'' /usr/sbin/ufw delete allow from 100.64.0.0/10 to any port {2} proto tcp' -f $Name, $when, $Port
-    return (($allow, $timer) -join "`n")
+    # written in UTC: that machine may keep another time zone. The timer is in place before the port opens, and is a file, so that a
+    # restart of that machine does not leave the port open. Opening again while still open replaces the older time
+    $when = $Expires.ToUniversalTime().ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)
+    $unit = "/etc/systemd/system/$Name"
+    $rule = "allow from 100.64.0.0/10 to any port $Port proto tcp"
+    return @(
+        'set -e'
+        # the owner's own rule of the same kind stays: a timer here would take it away
+        "if `$S ufw show added | grep -F `"ufw $rule`" | grep -qv sshlan-temp; then echo 'already open' >&2; exit 3; fi"
+        "for t in /etc/systemd/system/sshlan-temp-$Port-*.timer; do [ -e `"`$t`" ] || continue; `$S systemctl disable --now `"`$(basename `"`$t`")`" || true; `$S rm -f `"`$t`" `"`${t%.timer}.service`"; done"
+        "printf '%s\n' '[Unit]' 'Description=SSH LAN: close port $Port again' '[Timer]' 'OnCalendar=$when UTC' 'Persistent=true' '[Install]' 'WantedBy=timers.target' | `$S tee $unit.timer >/dev/null"
+        "printf '%s\n' '[Unit]' 'Description=SSH LAN: close port $Port again' '[Service]' 'Type=oneshot' 'ExecStart=/usr/sbin/ufw delete $rule' 'ExecStartPost=-/bin/systemctl disable $Name.timer' 'ExecStartPost=-/bin/rm -f $unit.timer $unit.service' | `$S tee $unit.service >/dev/null"
+        '$S systemctl daemon-reload'
+        "`$S systemctl enable --now $Name.timer"
+        "`$S ufw $rule comment '$Name'"
+    ) -join "`n"
 }
 
 function Get-SshLanWindowsTempOpenScript([string]$Name, [int]$Port, [datetime]$Expires, [bool]$Rdp) {
-    $at = $Expires.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+    $at = $Expires.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)   # UTC: that PC may keep another time zone
     $lines = New-Object System.Collections.Generic.List[string]
     [void]$lines.Add('$ErrorActionPreference = ''Stop''')
+    $older = 'Get-ScheduledTask -TaskName ''SSH LAN expire sshlan-temp-{0}-*'' -ErrorAction SilentlyContinue | Where-Object {{ $_.TaskName -ne ''SSH LAN expire {1}'' }}' -f $Port, $Name
     if ($Rdp) {
+        # opened once more while still open: end the first one now, so that what is read below is how this PC was before either
+        [void]$lines.Add("$older | ForEach-Object { Start-Process powershell.exe -ArgumentList (`$_.Actions[0].Arguments) -WindowStyle Hidden -Wait }")
         [void]$lines.Add('$ts = Get-ItemProperty ''HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server''')
         [void]$lines.Add('$tcp = Get-ItemProperty ''HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp''')
         [void]$lines.Add('$deny = [int]$ts.fDenyTSConnections')
@@ -917,7 +991,6 @@ function Get-SshLanWindowsTempOpenScript([string]$Name, [int]$Port, [datetime]$E
         [void]$lines.Add('Set-ItemProperty -Path ''HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'' -Name fDenyTSConnections -Value 0')
         [void]$lines.Add('Set-ItemProperty -Path ''HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'' -Name UserAuthentication -Value 1')
     }
-    [void]$lines.Add(('New-NetFirewallRule -Name ''{0}'' -DisplayName ''{0}'' -Direction Inbound -Protocol TCP -LocalPort {1} -RemoteAddress 100.64.0.0/10 -Action Allow | Out-Null' -f $Name, $Port))
     $mid = ''
     if ($Rdp) {
         $mid = 'Set-ItemProperty -Path ''HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'' -Name fDenyTSConnections -Value $deny; Set-ItemProperty -Path ''HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'' -Name UserAuthentication -Value $nla; '
@@ -925,9 +998,13 @@ function Get-SshLanWindowsTempOpenScript([string]$Name, [int]$Port, [datetime]$E
     $commandLine = '$command = "Remove-NetFirewallRule -Name ''{0}''; {1}Unregister-ScheduledTask -TaskName ''SSH LAN expire {0}'' -Confirm:`$false"' -f $Name, $mid
     [void]$lines.Add($commandLine)
     [void]$lines.Add('$action = New-ScheduledTaskAction -Execute ''powershell.exe'' -Argument "-NoProfile -Command `"$command`""')
-    [void]$lines.Add(('$trigger = New-ScheduledTaskTrigger -Once -At ([datetime]::ParseExact(''{0}'', ''yyyy-MM-dd HH:mm:ss'', [Globalization.CultureInfo]::InvariantCulture))' -f $at))
-    [void]$lines.Add('$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable')
+    [void]$lines.Add(('$trigger = New-ScheduledTaskTrigger -Once -At ([datetime]::ParseExact(''{0}'', ''yyyy-MM-dd HH:mm:ss'', [Globalization.CultureInfo]::InvariantCulture, ''AssumeUniversal''))' -f $at))
+    [void]$lines.Add('$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries')
     [void]$lines.Add(('Register-ScheduledTask -TaskName ''SSH LAN expire {0}'' -Action $action -Trigger $trigger -Settings $settings -Principal (New-ScheduledTaskPrincipal -UserId SYSTEM -LogonType ServiceAccount -RunLevel Highest) -Force | Out-Null' -f $Name))
+    # the port opens only once the task that closes it is in place
+    [void]$lines.Add(('Remove-NetFirewallRule -Name ''{0}'' -ErrorAction SilentlyContinue' -f $Name))
+    [void]$lines.Add(('New-NetFirewallRule -Name ''{0}'' -DisplayName ''{0}'' -Direction Inbound -Protocol TCP -LocalPort {1} -RemoteAddress 100.64.0.0/10 -Action Allow | Out-Null' -f $Name, $Port))
+    [void]$lines.Add("$older | ForEach-Object { Remove-NetFirewallRule -Name (`$_.TaskName -replace '^SSH LAN expire ', '') -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName `$_.TaskName -Confirm:`$false }")
     return ($lines.ToArray() -join "`n")
 }
 
@@ -955,6 +1032,14 @@ function ConvertFrom-SshLanTempBefore([string]$Out) {
         }
     }
     return $before
+}
+
+# opened again while still open: the new time replaced the older one, so the older line is no longer something to undo
+function Complete-SshLanOlderTemp($Device, [int]$Port, [string]$KeepId) {
+    foreach ($c in @(Get-SshLanChanges)) {
+        if ((Get-SshLanText $c 'action') -ne 'temp-open' -or (Get-SshLanText $c 'undoneAt') -or [string]$c.id -eq $KeepId) { continue }
+        if ([int](Get-SshLanText $c 'port') -eq $Port -and (Test-SshLanSameMachine $Device $c)) { try { Set-SshLanChangeUndone ([string]$c.id) } catch { } }
+    }
 }
 
 function Open-SshLanTemp($Device, [string]$Os, [string]$What, [int]$Port, [int]$Hours, [scriptblock]$Runner = $null) {
@@ -987,6 +1072,7 @@ function Open-SshLanTemp($Device, [string]$Os, [string]$What, [int]$Port, [int]$
         before = (ConvertFrom-SshLanTempBefore $ran.Out)
         expires = $expires.ToString('o')
     }
+    Complete-SshLanOlderTemp $Device $target.Port $changeId
     return @{ Ok = $true; Message = ('เปิดแล้ว ให้เข้าจาก Tailscale ถึง ' + $expires.ToString('dd/MM/yyyy HH:mm')); ChangeId = $changeId; Expires = $expires }
 }
 
@@ -1041,7 +1127,8 @@ function Get-SshLanLinuxTempCleanupBody([string[]]$Names) {
         if ($null -eq $parsed) { continue }
         $safe = ConvertTo-SshLanControlRule ([string]$name)
         [void]$lines.Add(('$S ufw delete allow from 100.64.0.0/10 to any port {0} proto tcp || true' -f $parsed.Port))
-        [void]$lines.Add(('$S systemctl stop {0}.timer || true' -f $safe))
+        [void]$lines.Add(('$S systemctl disable --now {0}.timer || true' -f $safe))
+        [void]$lines.Add(('$S rm -f /etc/systemd/system/{0}.timer /etc/systemd/system/{0}.service && $S systemctl daemon-reload || true' -f $safe))
         [void]$lines.Add(('$S systemctl reset-failed {0}.timer || true' -f $safe))
     }
     [void]$lines.Add('exit 0')

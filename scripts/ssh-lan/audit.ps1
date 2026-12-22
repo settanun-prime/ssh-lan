@@ -21,7 +21,7 @@ function Invoke-SshLanAudit([object[]]$Devices, [hashtable]$Collectors, [string[
     if ($Collectors) { foreach ($k in @($Collectors.Keys)) { $col[$k] = $Collectors[$k] } }
     if ($null -eq $Subnets) { $Subnets = Get-SshLanOwnSubnets }
     $time = Get-Date
-    $Devices = @($Devices | Where-Object { $_ })
+    $Devices = @($Devices | Where-Object { $_ -and $_.Ip })
 
     $router = try { & $col.Router } catch { @{ upnp = $null; evidence = "ถามเราเตอร์ไม่ได้: $($_.Exception.Message)" } }
     $inet = try { & $col.Internet $router } catch { @{ cgnat = $null; internetPorts = @(); evidence = @("ตรวจอินเทอร์เน็ตไม่ได้: $($_.Exception.Message)") } }
@@ -82,13 +82,15 @@ function Invoke-SshLanAudit([object[]]$Devices, [hashtable]$Collectors, [string[
     $summary = Get-SshLanAuditSummary $all
     $internet = @{ upnp = $router.upnp; cgnat = $inet.cgnat; wanIp = $router.wanIp; internetPorts = @($inet.internetPorts)
                    evidence = @(@($router.evidence) + @($inet.evidence) | Where-Object { $_ }) }
-    ConvertTo-Json -Depth 8 -InputObject ([ordered]@{ Time = $time.ToString('s', $inv); Summary = $summary; Internet = $internet; Findings = $all
+    $json = ConvertTo-Json -Depth 8 -InputObject ([ordered]@{ Time = $time.ToString('s', $inv); Summary = $summary; Internet = $internet; Findings = $all
         Machines = @($byMachine.Values | ForEach-Object { $f = $_.Facts
             @{ Ip = $_.Ip; Name = $_.Name; Hostname = [string]$f.hostname; Color = $_.Color; Member = [bool]$f.member; Os = $f.os; Chassis = $f.chassis; Media = $f.media; Server = $f.server
                SshOut = @($f.sshOut | Where-Object { $_ }); SshIn = @($f.sshIn | Where-Object { $_ })
                SshLiveIn = @($f.sshLiveIn | Where-Object { $_ }); SshLiveOut = @($f.sshLiveOut | Where-Object { $_ })
-               Error = $f.error; Red = @($_.Findings | Where-Object { $_.Color -eq 'red' }).Count; Amber = @($_.Findings | Where-Object { $_.Color -eq 'amber' }).Count } }) }) |
-        Set-Content -LiteralPath $path -Encoding UTF8
+               Error = $f.error; Red = @($_.Findings | Where-Object { $_.Color -eq 'red' }).Count; Amber = @($_.Findings | Where-Object { $_.Color -eq 'amber' }).Count } }) })
+    Write-SshLanText $path $json
+    # the newest 60 rounds are kept
+    Get-ChildItem -LiteralPath $dir -Filter 'audit-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -Skip 60 | Remove-Item -Force -ErrorAction SilentlyContinue
 
     return @{ Time = $time; Findings = $all; Summary = $summary; ByMachine = $byMachine; NewSinceLast = $new; Internet = $internet; Path = $path }
 }

@@ -28,6 +28,9 @@ internal static class Launcher {
             };
             start.EnvironmentVariables.Remove("PSModulePath");
             start.EnvironmentVariables["PSExecutionPolicyPreference"] = "Bypass";
+            // powershell.exe is set to stop every thread while it collects memory, 60 to 600 ms at a time, and the window freezes with it.
+            // This gives it what .NET gives every other desktop app: collecting beside the threads that work
+            start.EnvironmentVariables["COMPlus_gcConcurrent"] = "1";
             if (args.Length > 0 && args[0] == "--data-dir" && args.Length > 1) {
                 string data = Path.GetFullPath(args[1]);
                 start.EnvironmentVariables["SSH_LAN_DATA_DIR"] = data;

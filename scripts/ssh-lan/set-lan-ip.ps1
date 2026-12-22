@@ -15,9 +15,10 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\ssh-lan-common.ps1')
 
 # the adapter that currently holds the home-LAN address
-$cfg = Get-NetIPConfiguration |
-    Where-Object { $_.NetAdapter.Status -eq 'Up' -and $_.IPv4DefaultGateway -and (Test-SshLanPrivateIp $_.IPv4Address.IPAddress) } |
-    Select-Object -First 1
+# (two of them, cable and Wi-Fi: the one the window shows)
+$cards = @(Get-NetIPConfiguration | Where-Object { $_.NetAdapter.Status -eq 'Up' -and $_.IPv4DefaultGateway -and @($_.IPv4Address.IPAddress | Where-Object { Test-SshLanPrivateIp $_ }).Count })
+$shown = Get-SshLanPrimaryLanIp
+$cfg = @(@($cards | Where-Object { @($_.IPv4Address.IPAddress) -contains $shown }) + $cards)[0]
 if (-not $cfg) { throw 'ไม่พบการ์ดเครือข่ายที่เชื่อมต่อ LAN ในบ้านอยู่' }
 
 $alias = $cfg.InterfaceAlias
@@ -55,7 +56,13 @@ if ($Dhcp) {
     Set-NetIPInterface -InterfaceAlias $alias -Dhcp Enabled
     Set-DnsClientServerAddress -InterfaceAlias $alias -ResetServerAddresses
     Restart-NetAdapter -Name $alias
-    Write-Host 'คืนเป็นเลข IP อัตโนมัติ (DHCP) แล้ว — รอสักครู่ให้เราเตอร์แจกเลขใหม่'
+    Write-Host 'คืนเป็นเลข IP อัตโนมัติ (DHCP) แล้ว รอเราเตอร์แจกเลขใหม่...'
+    for ($i = 0; $i -lt 40; $i++) {
+        $got = @(Get-NetIPAddress -InterfaceAlias $alias -AddressFamily IPv4 -PrefixOrigin Dhcp -ErrorAction SilentlyContinue)[0]
+        if ($got) { Write-Host "ได้เลขใหม่แล้ว: $($got.IPAddress)"; return }
+        Start-Sleep -Milliseconds 500
+    }
+    Write-Host ' [!] เราเตอร์ยังไม่แจกเลขใหม่ใน 20 วินาที ตรวจสายแลน/Wi-Fi และเราเตอร์'
     return
 }
 
@@ -66,11 +73,13 @@ $static = $cfg.NetIPv4Interface.Dhcp -eq 'Disabled'
 
 # is somebody else already using it? (ping fills the ARP table even when ICMP is blocked)
 $mac = $cfg.NetAdapter.MacAddress
+# some routers answer for every address of the network: their hardware address behind a number that does not reply means nobody has it
+$gwMac = @(Get-NetNeighbor -IPAddress $gateway -ErrorAction SilentlyContinue)[0].LinkLayerAddress
 foreach ($want in @($Ip) + $plan.Extras) {
     if ($want -eq $current -or $extrasNow -contains $want) { continue }
-    $null = Test-Connection -ComputerName $want -Count 2 -Quiet -ErrorAction SilentlyContinue
+    $alive = Test-Connection -ComputerName $want -Count 2 -Quiet -ErrorAction SilentlyContinue
     $owner = Get-NetNeighbor -IPAddress $want -State Reachable, Stale, Permanent -ErrorAction SilentlyContinue |
-        Where-Object { $_.LinkLayerAddress -and $_.LinkLayerAddress -ne $mac } | Select-Object -First 1
+        Where-Object { $_.LinkLayerAddress -and $_.LinkLayerAddress -ne $mac -and ($alive -or $_.LinkLayerAddress -ne $gwMac) } | Select-Object -First 1
     if ($owner) { throw "$want มีเครื่องอื่นใช้อยู่แล้ว (MAC $($owner.LinkLayerAddress)) — เลือกเลขอื่น" }
 }
 

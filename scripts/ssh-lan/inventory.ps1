@@ -11,11 +11,12 @@ function Get-SshLanInventoryToken {
     if ("$($cfg.inventoryToken)" -match '^[0-9a-f]{32}$') { return [string]$cfg.inventoryToken }
     $token = New-SshLanInviteToken
     $path = Get-SshLanConfigPath
-    $obj = if (Test-Path -LiteralPath $path) {
-        Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
-    } else { [pscustomobject]@{} }
+    # a settings file that cannot be read any more is started again, not a reason to go without
+    $obj = $null
+    if (Test-Path -LiteralPath $path) { try { $obj = Read-SshLanText $path | ConvertFrom-Json } catch { } }
+    if ($obj -isnot [pscustomobject]) { $obj = [pscustomobject]@{} }
     Add-Member -InputObject $obj -NotePropertyName inventoryToken -NotePropertyValue $token -Force
-    ($obj | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath $path -Encoding UTF8
+    Write-SshLanText $path ($obj | ConvertTo-Json -Depth 6)
     return $token
 }
 
@@ -27,7 +28,7 @@ function Test-SshLanInventoryBindIp([string]$Ip) {
 }
 
 function Get-SshLanInventoryBindAddresses {
-    return @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    return @(Get-SshLanNet NetIPAddress |
         Where-Object { Test-SshLanInventoryBindIp $_.IPAddress } |
         ForEach-Object { [string]$_.IPAddress } | Select-Object -Unique)
 }
@@ -239,6 +240,15 @@ $script:SshLanInventoryLoop = {
     }
 }
 
+# the firewall already lets this port in, and from the LAN and Tailscale only
+function Test-SshLanInventoryRule([int]$Port) {
+    $rule = @(Get-SshLanNet NetFirewallRule "InstanceID = 'sshlan-inventory'")[0]
+    if (-not $rule -or [int]$rule.Enabled -ne 1 -or [int]$rule.Action -ne 2) { return $false }
+    $doors = @(Get-CimAssociatedInstance -InputObject $rule -ResultClassName MSFT_NetProtocolPortFilter -ErrorAction SilentlyContinue | ForEach-Object { $_.LocalPort } | ForEach-Object { "$_" })
+    $from = Get-SshLanRuleFrom sshlan-inventory
+    return ($doors.Count -eq 1 -and $doors[0] -eq "$Port" -and @($from).Count -eq 2 -and $from -contains 'LocalSubnet' -and @($from | Where-Object { $_ -match '^100\.64\.0\.0/(10|255\.192\.0\.0)$' }).Count -eq 1)
+}
+
 function Start-SshLanInventoryHub {
     if ($script:SshLanInventoryHub) { return $script:SshLanInventoryHub }
     $binds = @(Get-SshLanInventoryBindAddresses)
@@ -247,19 +257,23 @@ function Start-SshLanInventoryHub {
     $port = 8766
     $listeners = New-Object System.Collections.Generic.List[object]
     try {
+        # an address that is just going away, or a port another program holds there, does not take the others down
+        $last = $null
         foreach ($ip in $binds) {
             $l = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Parse($ip), $port)
-            $l.Start()
-            $listeners.Add($l)
+            try { $l.Start(); $listeners.Add($l) } catch { $last = $_ }
         }
+        if (-not $listeners.Count) { throw $last }
     } catch {
         foreach ($l in $listeners) { try { $l.Stop() } catch { } }
         throw
     }
     try {
-        Get-NetFirewallRule -Name sshlan-inventory -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-        New-NetFirewallRule -Name sshlan-inventory -DisplayName 'SSH LAN inventory' -Protocol TCP -LocalPort $port `
-            -Action Allow -RemoteAddress LocalSubnet, '100.64.0.0/10' -Profile Any -ErrorAction Stop | Out-Null
+        # by a program of its own: loading the firewall commands here would hold the window up while it is starting (Get-SshLanNet)
+        if ((Test-SshLanAdmin) -and -not (Test-SshLanInventoryRule $port)) {
+            $rule = "Get-NetFirewallRule -Name sshlan-inventory -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -Name sshlan-inventory -DisplayName 'SSH LAN inventory' -Protocol TCP -LocalPort $port -Action Allow -RemoteAddress LocalSubnet, '100.64.0.0/10' -Profile Any | Out-Null"
+            [void](Invoke-SshLanNative (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', (ConvertTo-SshLanEncodedCommand $rule)) 60000)
+        }
     } catch {
         # non-admin: bind still limits who can connect if the OS allows the listen
     }
@@ -288,7 +302,7 @@ function Stop-SshLanInventoryHub {
     while (-not $hub.State.Done -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
     foreach ($l in @($hub.State.Listeners)) { try { $l.Stop() } catch { } }
     try { $hub.Ps.Dispose() } catch { }
-    Get-NetFirewallRule -Name sshlan-inventory -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    if (Get-SshLanNet NetFirewallRule "InstanceID = 'sshlan-inventory'") { Get-NetFirewallRule -Name sshlan-inventory -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
     $script:SshLanInventoryHub = $null
 }
 

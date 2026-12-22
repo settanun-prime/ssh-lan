@@ -1,7 +1,7 @@
 # SSH LAN
 
 A small Windows desktop app that turns on SSH for your home or office network, safely, in a few clicks.
-A firewall rule limited to your LAN, key login, an optional fixed IP address, a scanner that lists every device on the router (cable and Wi-Fi) and acts on it, and a one-touch invite that installs SSH on a new machine and pairs it.
+A firewall rule limited to your LAN, key login, an optional fixed IP address, a map of every device on the router (cable and Wi-Fi) that acts on the one you pick, and a one-touch invite that installs SSH on a new machine and pairs it.
 
 จัดการ SSH ในบ้านและออฟฟิศจากหน้าต่างเดียว: เปิดรับ SSH เฉพาะวง LAN, ล็อกอินด้วยกุญแจ, ตั้งเลข IP คงที่, สแกนทุกเครื่องในวงเราเตอร์ (สายแลนและ Wi-Fi) แล้วสั่งงานได้ และเชิญเครื่องใหม่เข้าวงด้วยการแตะเครื่องนั้นครั้งเดียว
 คู่มือภาษาไทย: [docs/SSH-LAN-TH.md](docs/SSH-LAN-TH.md)
@@ -10,21 +10,21 @@ A firewall rule limited to your LAN, key login, an optional fixed IP address, a 
 
 ## What it does
 
-**On the PC that accepts SSH (the server)**
+The window has one place for each thing. This PC is on the left, the other machines are on the right.
 
-| Button | Effect |
-|---|---|
-| เปิดรับ SSH / Enable SSH | Starts `sshd`, allows TCP 22 only from the subnet you pick, turns password login off, keeps public-key login only, limits logins to your user |
-| ทดสอบการเชื่อมต่อ / Test | Checks the service, port 22 and the firewall rule |
-| เพิ่มกุญแจเครื่องอื่น / Add client key | Reads a public key from the clipboard and authorises it |
-| ตั้งเลข IP คงที่ / Static IP | Pins this PC to the address you type (see below) |
-| คืนเป็น IP อัตโนมัติ / DHCP | Hands the address back to the router |
-| จับคู่เครื่อง / Pair | Puts this PC's public key on another machine (Windows, Linux or macOS) so it can SSH in; optionally lets that machine SSH back in (see below) |
-| แผนผังเครือข่าย / Map | Opens the network map: every device found, its kind, how it connects and its audit colour (see below) |
-| สแกน / ควบคุมเครื่องใน LAN / Scan | Opens the scanner window: every device on the router, SSH/RDP/web/share/Wake-on-LAN/commands on the selected one, connection diagnosis, inviting new machines and the security audit (see below) |
-| ปิดการรับ SSH / Disable | Stops `sshd` and removes the firewall rule |
+| Where | Button | Effect |
+|---|---|---|
+| Left: this PC | เปิดรับ SSH / Enable SSH | Starts `sshd`, allows TCP 22 only from the subnet you pick, turns password login off, keeps public-key login only, limits logins to your user |
+| | ทดสอบการเชื่อมต่อ / Test | Checks the service, port 22 and the firewall rule, then really logs in with a key |
+| | ให้เครื่องอื่นมองเห็น / Discoverable | Private network, Network Discovery, file sharing and ping, for the local subnet only |
+| | ตั้งเลข IP คงที่ / คืนเป็น IP อัตโนมัติ | Pins this PC to the address you type, or hands it back to the router (see below) |
+| | ปิดการรับ SSH / Disable | Stops `sshd` and removes the firewall rules |
+| | เชื่อมเครื่องอื่น… / Connect | One window with the three ways to connect with another machine: send an invite link, type its password once, or swap public keys (see below) |
+| Right: เครื่องในเครือข่าย | สแกนใหม่ / Scan (F5) | Every device on the router, drawn as lines, as groups, or as a list |
+| | click a device | A panel with its facts (**ข้อมูล**) and what can be done with it (**สั่งงาน**): SSH, pair, Remote Desktop, web page, shares, Wake-on-LAN, diagnosis, a command, restart, shut down, ports |
+| | ตรวจความปลอดภัย / Audit | Who can reach each open port, and closing the risky ones (see below) |
 
-**On a PC that connects (a client)** one click sets VS Code / Cursor to treat the host as Windows, writes the `~/.ssh/config` entry, checks your key and tests the connection.
+**On a PC that connects (a client)** the first button sets VS Code / Cursor to treat the host as Windows, writes the `~/.ssh/config` entry, checks your key and tests the connection.
 
 The app picks the role by itself: a PC with the OpenSSH Server service installed is a server, anything else is a client.
 
@@ -42,7 +42,7 @@ Build the launcher once, then double-click `SSH LAN.exe`:
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-launcher.ps1
 ```
 
-It compiles `scripts\launcher.cs` with the `csc.exe` that ships with .NET Framework, so nothing needs installing.
+It compiles `scripts\launcher.cs` with the `csc.exe` that ships with .NET Framework, so nothing needs installing. After an update the app builds it again by itself.
 Or skip the exe and run the app directly:
 
 ```powershell
@@ -63,7 +63,7 @@ Good to know:
 
 ## Pair machines
 
-Pairing lets machines SSH into each other without you copying keys around. Type `user@address` of the other machine in the pair box (leave it empty and press the button to scan the LAN for machines that answer on port 22), press **จับคู่เครื่อง**, and type that machine's password in the window that opens (this program never sees it).
+Pairing lets machines SSH into each other without you copying keys around. Open **เชื่อมเครื่องอื่น…** and pick **ใส่รหัสผ่าน**: the machines the scan found with SSH are listed, or type `user@address` yourself. Press **จับคู่** and type that machine's password in the window that opens (this program never sees it). The same page opens, already filled in, from **จับคู่…** in a device's panel.
 
 What happens: this PC makes its own key pair if it has none, puts the **public** key on the other machine, proves the key now opens the door, and writes a `Host` entry so `ssh <name>` works. The other machine can be **Windows, Linux or macOS**; the server's own banner tells Windows from the rest and the right commands are sent.
 
@@ -77,42 +77,43 @@ Tick **ให้เครื่องนั้นเข้ามาหาเค�
 
 A `Host` entry is a name for a machine; `HostName` is only where it was last seen. The app writes the machine's MAC and SSH host-key fingerprint into the block as a `# ssh-lan mac=… hostkey=… name=…` note (ssh ignores it) and keeps both in `devices.json`, so the binding survives DHCP and this app's data folder.
 
-- **Proof before an address is believed.** The ARP table for the MAC first, then the host key the machine presents, then its name over DNS/mDNS (`box-a.local`); the old address in `~/.ssh/config` is the last resort. The same check runs when you press open SSH or pair from the map or the scanner, so a row left over from an earlier scan cannot open the wrong machine.
-- **A moved machine is repaired, once.** The next scan finds it by MAC or host key and rewrites that one `Host` block: `prime: 192.0.2.20 → 192.0.2.25 (fixed, key matches)`. The proof is shown in the scanner's evidence column and in the map's side panel.
+- **Proof before an address is believed.** The ARP table for the MAC first, then the host key the machine presents, then its name over DNS/mDNS (`box-a.local`); the old address in `~/.ssh/config` is the last resort. The same check runs when you press open SSH or pair, so a machine left over from an earlier scan cannot open the wrong machine.
+- **A moved machine is repaired, once.** The next scan finds it by MAC or host key and rewrites that one `Host` block: `prime: 192.0.2.20 → 192.0.2.25 (fixed, key matches)`. The proof is shown in the list's evidence column and in the device's panel.
 - **A mismatch is not a move.** If the pinned key matches at no address, the name is left alone and the app says why — that address is probably another machine now. An entry you wrote yourself is adopted the same way once its machine is proven, so hand-made names heal too.
 - Nothing here needs a fixed address. A DHCP reservation or Tailscale is still the calmer answer; the app simply no longer depends on either.
 
-## LAN scanner and control
+## Scanning and controlling machines
 
-**สแกน / ควบคุมเครื่องใน LAN** opens a scanner window, similar to an IP scanner: every device on the router's network, wired or Wi-Fi, with name, IP, MAC, a guess at the OS, open services (SSH, HTTP, HTTPS, SMB, RDP, VNC, 8080, plus FTP, Telnet, printers, cameras, MQTT, Chromecast, NAS and the industrial ports Modbus, S7, EtherNet/IP, OPC UA and BACnet) and whether it is already paired.
+**สแกนใหม่** (or **F5**) looks at every device on the router's network, wired or Wi-Fi: name, IP, MAC, a guess at the OS, open services (SSH, HTTP, HTTPS, SMB, RDP, VNC, 8080, plus FTP, Telnet, printers, cameras, MQTT, Chromecast, NAS and the industrial ports Modbus, S7, EtherNet/IP, OPC UA and BACnet) and whether it is already paired. The view **รายการ** shows all of it as a table that sorts by any column and saves as CSV; the lines and the groups show the same machines as a picture. The box for another range is there too.
 
-Leave the range empty to scan every private network this PC is on, or type `192.0.2.0/24` or `192.0.2.1-254`. One sweep takes about 10 seconds: ping, a TCP check of the ports above, the ARP table (finds devices that block ping), reverse DNS and NetBIOS names. Devices seen before stay listed as offline, so Wake-on-LAN still knows their MAC (`devices.json` next to `config.json`).
+Leave the range empty to scan the network your router serves (not VirtualBox, VMware or WSL ones), or type another one, such as `192.0.2.0/24` or `192.0.2.1-254`, and press Enter. Machines remembered from earlier scans are listed at once, the ones that answer turn green within a second, and the details follow; a /24 takes 2 to 7 seconds: ping, a TCP check of the ports above, the ARP table (finds devices that block ping), reverse DNS and NetBIOS names. Devices seen before stay listed as offline, so Wake-on-LAN still knows their MAC (`devices.json` next to `config.json`).
 
-On the selected device: open an SSH terminal (double-click the row), pair (two-way by default), Remote Desktop, web page, file shares, Wake-on-LAN, copy IP, run a command over SSH, restart or shut down (asks first). Commands, restart and shutdown use your key, so pair first; on Linux/macOS power commands need `sudo` without a password.
+Click a device (on the picture or in the list) and its panel offers: an SSH terminal (or double-click the row), pairing, Remote Desktop, web page, file shares, Wake-on-LAN, copy IP, run a command over SSH, restart or shut down (asks first). Commands, restart and shutdown use your key, so pair first; on Linux/macOS power commands need `sudo` without a password.
 
-The scanner borrows two habits from [REA](https://github.com/morluto/rea), a reverse-engineering tool:
+The scan borrows two habits from [REA](https://github.com/morluto/rea), a reverse-engineering tool:
 
 - **Evidence first.** The หลักฐาน column says what proved each finding (`ตอบ: ping + ARP + port 22`, `ชื่อ: NetBIOS`, the SSH banner, the device's web title or `Server` header). Anything that was not proven stays blank, so the table never presents a guess as fact. A MAC with the locally-administered bit set is flagged as random (usually a phone).
-- **Find the blocker, then fix it.** **ตรวจว่าทำไมเข้าไม่ได้** checks one layer at a time (ping, port 22, banner, this PC's key, the login methods the server offers) and stops at the first failure with the fix for that layer.
+- **Find the blocker, then fix it.** **ตรวจการเชื่อมต่อ** checks one layer at a time (ping, port 22, banner, this PC's key, the login methods the server offers) and stops at the first failure with the fix for that layer.
 
-**ให้เครื่องนี้มองเห็นในวง LAN** (admin) sets the network to Private, turns on Network Discovery, file and printer sharing and ping for the local subnet only, and starts the discovery services.
+**ให้เครื่องอื่นมองเห็น** (left panel, admin) sets the network to Private, turns on Network Discovery, file and printer sharing and ping for the local subnet only, and starts the discovery services.
 
 Wi-Fi devices can only be seen when the router does not isolate them: turn off "AP isolation" / "client isolation" / guest network for the devices that should see each other.
 
 ## Network map
 
-The map is the first thing the main window shows (tab **แผนผังเครือข่าย**; the log of what each button did is the **ผลลัพธ์** tab, which opens by itself when a task runs). It draws every device the scan, the latest security audit and Tailscale actually found. Nothing is invented: 4 devices found means 4 on the map, none means "ยังไม่พบเครื่อง กดสแกน".
+The map is the first thing the main window shows (tab **เครื่องในเครือข่าย**; the log of what each button did is the **ผลลัพธ์** tab, which opens by itself when a task runs). It draws every device the scan, the latest security audit and Tailscale actually found. Nothing is invented: 4 devices found means 4 on the map, none means "ยังไม่พบเครื่อง กดสแกนใหม่".
 
-- **Two views.** Up to 12 devices: the router in the middle, the internet top left, Tailscale machines that are not on this LAN top right, and cabling down to each device in rows sorted by IP. More than 12: 80×66 tiles grouped by IP range, name prefix or kind. Switch views yourself; the same data always draws the same picture.
+- **Three views.** The list described above, and two pictures. Up to 12 devices: the router in the middle, the internet top left, Tailscale machines that are not on this LAN top right, and cabling down to each device in rows sorted by IP. More than 12: 80×66 tiles grouped by IP range, name prefix or kind. Switch views yourself; the same data always draws the same picture.
 - **Icons from evidence.** Router = default gateway; desktop / laptop / server = the chassis type the machine reports (this PC reads its own, paired machines through the audit), or a Linux box that boots to `multi-user.target`; printer = ports 631/9100/515; camera = 554; TV = 8008/8009/7000; NAS = 5000/5001 with 445; PLC = 502/102/44818; HMI = a name starting with HMI; phone = Tailscale says android/iOS, or a random MAC with no open port. Anything else is "ไม่ทราบชนิด". Pick a kind yourself in the side panel and it is kept in `devices.json`.
-- **Lines.** Solid = cable, dashed = Wi-Fi, faint dots = not known (only audited machines report it). Green with a running dot = paired over SSH. A purple **TS** mark on a box means that machine is on the tailnet (not that every peer can reach every service — check ports in the side panel). Off-LAN Tailscale peers sit in the top-right group. The corner dot is the device's audit colour.
-- **Hover** a device for a card; **click** it for the full record (names and where each came from, kind and its evidence, addresses, ports with their audit colour, SSH pairing) with buttons for SSH, pairing, diagnosis, the audit and the kind.
-- **Motion** has one meaning each: a cable drawing out and a device floating up = found, tiles sliding = regrouped, running dot = data can flow, slow pulse = online, slow red blink = a risky port. Known devices do not replay it when the map refreshes (every 30 seconds while the window is in front). With Windows' "show animations" off, the map stays still.
+- **Lines.** Solid = cable, dashed = Wi-Fi, faint dots = not known (only audited machines report it). Green with a running dot = paired over SSH. A purple **TS** mark on a box means that machine is on the tailnet (not that every peer can reach every service — check ports in the side panel). Off-LAN Tailscale peers sit in the top-right group. The corner dot is the device's audit colour. **ความหมายของเส้นและสี** above the map opens this key.
+- **Hover** a device for a card; **click** it for the full record (names and where each came from, kind and its evidence, addresses, ports with their audit colour, SSH pairing) and, on the tab **สั่งงาน**, everything that can be done with it.
+- **F5** scans again.
+- **Motion** has one meaning each: a cable drawing out and a device floating up = found, tiles sliding = regrouped, running dot = bytes really moved (the dots rest while the progress bar moves and while the map is out of sight), three slow blinks as a machine arrives = a risky port. Nothing on the map moves for ever. Known devices do not replay it when the map refreshes (every 30 seconds while the window is in front). With Windows' "show animations" off, the map stays still.
 - **Export as SVG.** **บันทึก SVG** in the map toolbar writes the picture on screen to one standalone file: a light poster with the same layout, cable width from the link speed a machine reports (100M–10G, the default width when nobody reports one), SSH and internet lines as their own kind, the audit colour on each card border, then a legend and the audit time. Real IPv4 addresses and MACs are replaced before anything is written (192.0.2.x for the LAN, 100.64.0.x for the tailnet, 02:00:00:… for MACs), so the file can be sent on; `ConvertTo-SshLanMapSvg -Unredacted` keeps the real values.
 
 ## Security audit
 
-**ตรวจความปลอดภัย** in the scanner window (or `-Action audit`) checks every device the scan found and says, per open port, who can reach it and whether that is safe. It changes nothing on any machine: no firewall rule, service or setting is touched.
+**ตรวจความปลอดภัย** above the map (or `-Action audit`) checks every device the scan found and says, per open port, who can reach it and whether that is safe. Looking changes nothing on any machine. Closing a port is a button of its own on the row, asks first, and can be undone from that machine's panel.
 
 | Colour | Meaning |
 |---|---|
@@ -141,19 +142,19 @@ Each round is saved as `audit-YYYYMMDD-HHmm.json` next to `config.json`; rows th
 
 ## Invite machines
 
-Bring a new machine in with one touch on that machine. Run the app as administrator and open the scanner window.
+Bring a new machine in with one touch on that machine. Run the app as administrator and open **เชื่อมเครื่องอื่น…**, page **ส่งลิงก์เชิญ**.
 
-**เชิญเครื่อง (link, same LAN or Tailscale)** opens a 15-minute invite: a small web server on port 8765, allowed by a temporary firewall rule (`sshlan-invite`) only from the local subnet and `100.64.0.0/10`. The panel shows a link, a Linux/macOS one-liner and a 6-character **confirm code**.
+**สร้างลิงก์เชิญ (same LAN or Tailscale)** opens a 15-minute invite: a small web server on port 8765, allowed by a temporary firewall rule (`sshlan-invite`) only from the local subnet and `100.64.0.0/10`. The panel shows a link, a Linux/macOS one-liner and a 6-character **confirm code**.
 
 - Windows: open the link on the new PC, run the downloaded `join.cmd` and approve the admin prompt. Linux/macOS: paste the `curl … | sh` line.
 - The new machine shows the confirm code; check it matches this screen. It is derived from this PC's public key, so it catches a swapped key. It does not stop a machine on the LAN that intercepts the download itself (the link is plain HTTP): for sensitive machines use the USB package.
 - Before anything is trusted, this PC asks you to approve each machine that answers, showing its name, address and the code of **its** key (also printed on that machine). An alias you already use for another address is never re-pointed.
-- It installs OpenSSH Server and SSH LAN (`%LocalAppData%\Programs\SSH LAN`), allows port 22 from the LAN and Tailscale only, trusts this PC's public key, makes its own key and sends its **public** key back. Tick **ลง Tailscale ด้วย** to install Tailscale as well.
-- This PC proves its key opens the new machine, adds `ssh <name>` and allows the new machine back in. Password login keeps working as before. Tick **ใช้กุญแจอย่างเดียว** (CLI `-KeyOnly`) to turn passwords off there after the key test passes.
+- It installs OpenSSH Server and SSH LAN (`%LocalAppData%\Programs\SSH LAN`), allows port 22 from the LAN and Tailscale only, trusts this PC's public key, makes its own key and sends its **public** key back. Tick **ติดตั้ง Tailscale ให้เครื่องนั้นด้วย** to install Tailscale as well.
+- This PC proves its key opens the new machine, adds `ssh <name>` and allows the new machine back in. Password login keeps working as before. Tick **ปิดการใช้รหัสผ่านที่เครื่องนั้น** (CLI `-KeyOnly`) to turn passwords off there after the key test passes.
 - The package is checked against a SHA-256 hash before anything is installed. Every step on the new machine is logged to `%LocalAppData%\Ssh-Lan-Prime-Studio\join.log`.
 - The link, the server and the firewall rule close at the end of the 15 minutes, on **หยุดเชิญ**, or when the app closes; a rule left by a crash is removed the next time the app starts as administrator.
 
-**สร้างชุดติดตั้ง USB** writes the same installer to a folder (a USB stick, a share) for machines that are not on the same network yet. Run `join.cmd` there, then in the scanner select that machine and press **จับคู่**: this PC's key already opens it, so pairing back needs no password.
+**สร้างชุดติดตั้ง USB** writes the same installer to a folder (a USB stick, a share) for machines that are not on the same network yet. Run `join.cmd` there, then here pick that machine on the map and press **จับคู่…**: this PC's key already opens it, so pairing back needs no password.
 
 ## Command line
 
@@ -174,7 +175,7 @@ Windows: `scripts\ssh-lan\ssh-lan.ps1` (menu) or with `-Action help|status|harde
 .\scripts\ssh-lan\ssh-lan.ps1 -Action invite      # -Minutes 15, -Tailscale, -KeyOnly, or -Usb E:\ for a USB package
 ```
 
-Tests: `powershell -File tests\run.ps1` (each `tests\*.tests.ps1` runs in its own Windows PowerShell 5.1).
+Tests: `powershell -File tests\run.ps1` (each `tests\*.tests.ps1` runs in its own Windows PowerShell 5.1). On every pull request GitHub also presses every button of the app on a real Windows with three more Windows machines to pair with (`tests\real\buttons.ps1`), runs the Linux parts on a real Linux (`tests/real/linux.sh`) and measures the speed (`tests\perf`). These change the machine they run on, so they refuse to start anywhere else.
 
 Linux and macOS: `scripts/ssh-lan/ssh-lan.sh`
 
@@ -201,16 +202,18 @@ Nothing about your machines is hard-coded. A client finds the server by itself: 
 
 ## Version
 
-Current version: **0.6.56** (a name now follows the machine instead of its address; 0.6.46 added the network map, 0.5.0 the security audit, 0.4.0 inviting machines, 0.3.0 the LAN scanner and device control, 0.2.0 pairing and macOS, 0.1.0 was the first release). The **รีเฟรช** button in the window header reopens the app on the code in its folder; when `VERSION` there is newer than the running window it turns yellow and reads **อัปเดตเป็น vX** (checked every 10 seconds, an admin window comes back as admin). The version lives in [`VERSION`](VERSION) and is shown in the window title, the Linux menu and the built exe's file properties. Change that file (and the version in `scripts/app.manifest`) to release a new one.
+Current version: **0.6.57** (the window no longer freezes while it works, and scans finish in seconds; 0.6.5x a name follows the machine instead of its address; 0.6.46 added the network map, 0.5.0 the security audit, 0.4.0 inviting machines, 0.3.0 the LAN scanner and device control, 0.2.0 pairing and macOS, 0.1.0 was the first release). When `VERSION` in the app's folder is newer than the running window, a yellow button **อัปเดตเป็น vX** appears in the header and reopens the app on the new code (checked every 10 seconds, an admin window comes back as admin). The version lives in [`VERSION`](VERSION) and is shown in the window title, the Linux menu and the built exe's file properties. Change that file (and the version in `scripts/app.manifest`) to release a new one.
 
 ## Security notes
 
 - Nothing secret is stored in this repo. Keys live in your own `~/.ssh`, settings in `%LocalAppData%`.
-- Hardening writes `PasswordAuthentication no`, `AuthenticationMethods publickey`, `MaxAuthTries 3` and `AllowUsers <you>` to `sshd_config`, after saving a timestamped backup next to it.
+- Hardening writes `PasswordAuthentication no`, `AuthenticationMethods publickey`, `MaxAuthTries 3` and `AllowUsers <you>` to `sshd_config`, above the first `Match` line so they hold for every user, after saving a timestamped backup next to it; a server that is already running is restarted so the rules count at once. Account names with spaces, Thai letters or a domain in front work too (`sshd` wants small letters there and `?` in place of a space).
+- Windows adds firewall rules up, so a rule left by another installer that lets anybody reach port 22 would undo the LAN limit. Hardening turns such rules off and names each one it touched; **ทดสอบการเชื่อมต่อ** warns when one comes back.
 - Clients connect with `StrictHostKeyChecking accept-new`: the first connection to a host is trusted, later key changes are refused.
 - An ssh name is only re-pointed at a new address after the machine's MAC or its pinned host key says it is the same machine; a pinned key that matches nowhere stops the move instead of guessing.
 - Every machine makes its own key pair; pairing sends only public keys, and a private key is never copied from another machine.
 - The launcher starts PowerShell with an execution-policy bypass for this one script only.
+- It also has .NET collect memory beside the window instead of stopping it (`COMPlus_gcConcurrent`), for this one process only.
 
 ## Layout
 
@@ -218,11 +221,16 @@ Current version: **0.6.56** (a name now follows the machine instead of its addre
 scripts/app.ps1            window logic
 VERSION                    release number
 scripts/ssh-lan-ui.xaml    look and motion
-scripts/scan-ui.ps1        LAN scanner window logic (ssh-lan-scan.xaml)
+scripts/job-ui.ps1         background jobs: everything slow runs here, never on the window's thread
+scripts/connect-ui.ps1     the one window for connecting another machine (ssh-lan-connect.xaml), with key-ui.ps1 for keys
+scripts/device-ui.ps1      what can be done with the picked machine
+scripts/ui-draw.cs         the map's drawing, compiled when the app starts
 scripts/audit-ui.ps1       security audit window logic (ssh-lan-audit.xaml)
-scripts/topology-ui.ps1    network map window (ssh-lan-topology.xaml)
+scripts/topology-ui.ps1    the machines on the right: map, groups, list, side panel (ssh-lan-topology.xaml, ssh-lan-list.xaml)
 scripts/ssh-lan/topology.ps1 map data: device kinds, nodes from real data, fixed layout
 scripts/ssh-lan/audit*.ps1 audit: colour rules, fact collectors, the audit round
+scripts/ssh-lan/control.ps1 closing, opening for a while and undoing, on Windows and Linux
+scripts/ssh-lan/dial.cs    opens a scan's connections on several threads
 scripts/ssh-lan/fleet.ps1  runs work on many machines at once with a time limit each
 scripts/ssh-lan/router.ps1 UPnP IGD, CGNAT, public address, exit-node probe
 scripts/ssh-lan/           core: ssh-lan.ps1, ssh-lan.sh, set-lan-ip.ps1
@@ -230,6 +238,8 @@ scripts/ssh-lan/invite.ps1 invite server, join package, pairing a joined machine
 scripts/ssh-lan/join.ps1   runs on the joining machine (started by join.cmd)
 scripts/ssh-lan/join.*.template  join.cmd (Windows) and join.sh (Linux/macOS)
 tests/                     run.ps1 runs every *.tests.ps1 in Windows PowerShell 5.1
+tests/real/                presses every button and runs the Linux parts on throw-away build machines
+tests/perf/                measures the app on real Windows against the limits in docs/PERFORMANCE.md
 scripts/launcher.cs        tiny exe that starts app.ps1
 scripts/build-launcher.ps1 builds the icon and the exe
 assets/                    logo and icon

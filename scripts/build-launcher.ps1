@@ -65,8 +65,12 @@ Set-Content -LiteralPath $versionCs -Encoding ASCII -Value @(
     "[assembly: System.Reflection.AssemblyFileVersion(`"$version.0`")]",
     "[assembly: System.Reflection.AssemblyInformationalVersion(`"$version`")]"
 )
+# built beside, then put in place: a build that fails leaves the .exe that was there
+$made = Join-Path (New-Item -ItemType Directory -Force -Path (Join-Path ([IO.Path]::GetTempPath()) ('ssh-lan-build-' + [guid]::NewGuid().ToString('n')))).FullName 'SSH LAN.exe'
+try {
 & $compiler /nologo /target:winexe /platform:anycpu /optimize+ /reference:System.Windows.Forms.dll `
-    ("/win32icon:$iconPath") ("/win32manifest:$manifestPath") ("/out:$outExe") (Join-Path $PSScriptRoot 'launcher.cs') $versionCs
+    ("/win32icon:$iconPath") ("/win32manifest:$manifestPath") ("/out:$made") (Join-Path $PSScriptRoot 'launcher.cs') $versionCs
 if ($LASTEXITCODE -ne 0) { throw 'SSH LAN launcher compilation failed.' }
-Remove-Item -LiteralPath $versionCs -Force
+Move-Item -LiteralPath $made -Destination $outExe -Force
+} finally { Remove-Item -LiteralPath (Split-Path -Parent $made) -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $versionCs -Force -ErrorAction SilentlyContinue }
 Write-Host "Built: $outExe (v$version)" -ForegroundColor Green

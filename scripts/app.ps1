@@ -1,23 +1,25 @@
-﻿param([switch]$Startup)
+﻿param([switch]$Startup, [string]$DataDir = '')
+if ($DataDir) { $env:SSH_LAN_DATA_DIR = $DataDir }
 $ErrorActionPreference = 'Stop'
 $env:SSH_LAN_UI = '1'
+$env:COMPlus_gcConcurrent = $null   # the launcher's setting for this process only, not for the programs it starts
 Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase,System.Windows.Forms
 . (Join-Path $PSScriptRoot 'ssh-lan-common.ps1')
 . (Get-SshLanMainScript)
+
+# On a Windows with .NET 4.8.1 (Windows 11) a tooltip has no end, and the timer WPF keeps for it is so long that its number wraps round: WPF then takes
+# it for the next one due and every other timer of the window stands still. The mouse on a button was enough to stop a scan or a pairing half way.
+# So a tooltip here goes away by itself after half a minute
+[Windows.Controls.ToolTipService]::ShowDurationProperty.OverrideMetadata([Windows.FrameworkElement], [Windows.FrameworkPropertyMetadata]::new(30000))
 
 $root = Get-SshLanPackageRoot
 $settings = Get-SshLanSettings
 $script:Busy = $false
 
-Add-Type @'
-using System;
-using System.Runtime.InteropServices;
-public static class SshLanWindowIdentity {
- [DllImport("shell32.dll", CharSet=CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string id);
- [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
- public const int WM_SETICON = 0x0080;
-}
-'@
+# compiled once at launch: what is drawn many times over, and the few calls to Windows that PowerShell has no command for
+Add-Type -ReferencedAssemblies @('PresentationFramework', 'PresentationCore', 'WindowsBase', 'System.Xaml', [powershell].Assembly.Location) -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ui-draw.cs'), [Text.Encoding]::UTF8) + [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ssh-lan\dial.cs')))
+[SshLanDraw]::ReadAhead()
+[SshLanDraw]::ReadFonts([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ssh-lan-list.xaml'), [Text.Encoding]::UTF8))
 # same id as the Start Menu shortcut below — without a matching shortcut Win11 shows a blank taskbar icon
 $script:SshLanAppUserModelId = 'SshLan.PrimeStudio'
 $null = [SshLanWindowIdentity]::SetCurrentProcessExplicitAppUserModelID($script:SshLanAppUserModelId)
@@ -26,6 +28,7 @@ $markup = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ssh-lan-ui.xaml'), [T
 $reader = [Xml.XmlReader]::Create([IO.StringReader]::new($markup))
 try { $window = [Windows.Markup.XamlReader]::Load($reader) } finally { $reader.Dispose() }
 function Find([string]$Name) { $window.FindName($Name) }
+. (Join-Path $PSScriptRoot 'job-ui.ps1')
 
 $logoPath = Join-Path $root 'assets\ssh-lan-logo.png'
 $icoPath = Join-Path $root 'assets\ssh-lan.ico'
@@ -54,84 +57,9 @@ if (Test-Path -LiteralPath $icoPath) {
     $window.Icon = (Find 'Logo').Source
 }
 
-function Install-SshLanTaskbarShortcut {
-    # Win11 resolves the taskbar icon for our AppUserModelID from a Start Menu .lnk with the same id
-    $programs = Join-Path ([Environment]::GetFolderPath('StartMenu')) 'Programs'
-    if (-not (Test-Path -LiteralPath $programs)) { return }
-    $lnkPath = Join-Path $programs 'SSH LAN Prime Studio.lnk'
-    $exe = Join-Path $root 'SSH LAN.exe'
-    $ico = Join-Path $root 'assets\ssh-lan.ico'
-    if (-not (Test-Path -LiteralPath $exe)) { return }
-    try {
-        $w = New-Object -ComObject WScript.Shell
-        $s = $w.CreateShortcut($lnkPath)
-        $s.TargetPath = $exe
-        $s.WorkingDirectory = $root
-        $s.Description = 'SSH LAN Prime Studio'
-        if (Test-Path -LiteralPath $ico) { $s.IconLocation = "$ico,0" }
-        $s.Save()
-        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($s)
-        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($w)
-    } catch { return }
-    # stamp System.AppUserModel.ID on the shortcut (WScript cannot)
-    try {
-        if (-not ("SshLanLnkAumid" -as [type])) {
-            Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-using System.Runtime.InteropServices.ComTypes;
-public static class SshLanLnkAumid {
-  [ComImport, Guid("00021401-0000-0000-C000-000000000046")] class ShellLink { }
-  [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214F9-0000-0000-C000-000000000046")]
-  interface IShellLinkW {
-    void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszFile, int cch, IntPtr pfd, int fFlags);
-    void GetIDList(out IntPtr ppidl); void SetIDList(IntPtr pidl);
-    void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszName, int cch);
-    void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string pszName);
-    void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszDir, int cch);
-    void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string pszDir);
-    void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszArgs, int cch);
-    void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string pszArgs);
-    void GetHotkey(out short pwHotkey); void SetHotkey(short wHotkey);
-    void GetShowCmd(out int piShowCmd); void SetShowCmd(int iShowCmd);
-    void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder pszIconPath, int cch, out int piIcon);
-    void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string pszIconPath, int iIcon);
-    void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, int dwReserved);
-    void Resolve(IntPtr hwnd, int fFlags); void SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
-  }
-  [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")]
-  interface IPropertyStore {
-    void GetCount(out uint cProps); void GetAt(uint iProp, out PropertyKey pkey);
-    void GetValue(ref PropertyKey key, out PropVariant pv); void SetValue(ref PropertyKey key, ref PropVariant pv); void Commit();
-  }
-  [StructLayout(LayoutKind.Sequential, Pack=4)] struct PropertyKey { public Guid fmtid; public uint pid; }
-  [StructLayout(LayoutKind.Explicit)] struct PropVariant {
-    [FieldOffset(0)] public ushort vt;
-    [FieldOffset(8)] public IntPtr p;
-  }
-  public static void SetAppUserModelId(string lnkPath, string aumid) {
-    var link = (IShellLinkW)new ShellLink();
-    var file = (IPersistFile)link;
-    file.Load(lnkPath, 2); // STGM_READWRITE
-    var store = (IPropertyStore)link;
-    var key = new PropertyKey { fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), pid = 5 };
-    var pv = new PropVariant { vt = 31, p = Marshal.StringToCoTaskMemUni(aumid) };
-    try { store.SetValue(ref key, ref pv); store.Commit(); file.Save(null, true); }
-    finally { Marshal.FreeCoTaskMem(pv.p); }
-  }
-}
-'@
-        }
-        [SshLanLnkAumid]::SetAppUserModelId($lnkPath, $script:SshLanAppUserModelId)
-    } catch { }
-}
-
-function New-Brush([string]$Hex) { (New-Object System.Windows.Media.BrushConverter).ConvertFromString($Hex) }
-
-# lets a blocking task paint its log lines and busy bar while it is still running
-function Update-Ui {
-    $window.Dispatcher.Invoke([System.Action]{}, [System.Windows.Threading.DispatcherPriority]::Background)
-}
+# clicks and drawing go ahead of everything the app does in the background, and memory is tidied up in small pieces while something moves
+try { [Threading.Thread]::CurrentThread.Priority = 'AboveNormal'; [Runtime.GCSettings]::LatencyMode = 'SustainedLowLatency' } catch { }
+function New-Brush([string]$Hex) { [SshLanDraw]::Brush($Hex) }
 
 # the right panel: 'map' (the network map, shown first) or 'log' (what each button did)
 function Show-MainTab([string]$Tab) {
@@ -152,34 +80,52 @@ function Add-Log([string]$Line) {
     if ((Find 'LogScroll').Visibility -ne 'Visible' -and $script:ChromeStarted) { (Find 'TabLogDot').Visibility = 'Visible' }
     $color = '#F4F7FB'
     if ($Line -match '\[✓\]') { $color = '#4ADE80' } elseif ($Line -match '\[!\]') { $color = '#F5C451' }
-    $row = New-Object System.Windows.Controls.TextBlock
-    $stamp = New-Object System.Windows.Documents.Run ('[' + (Get-Date -Format 'HH:mm:ss') + '] ')
+    $row = [Windows.Controls.TextBlock]::new()
+    $stamp = [Windows.Documents.Run]::new('[' + [datetime]::Now.ToString('HH:mm:ss') + '] ')
     $stamp.Foreground = New-Brush '#6B7487'
-    $body = New-Object System.Windows.Documents.Run $Line
+    $body = [Windows.Documents.Run]::new($Line)
     $body.Foreground = New-Brush $color
     [void]$row.Inlines.Add($stamp)
     [void]$row.Inlines.Add($body)
-    $row.FontFamily = New-Object System.Windows.Media.FontFamily 'Leelawadee UI'
+    if (-not $script:LogFont) { $script:LogFont = [Windows.Media.FontFamily]::new('Leelawadee UI') }
+    $row.FontFamily = $script:LogFont
     $row.FontSize = 13
     $row.TextWrapping = 'Wrap'
-    $row.Margin = New-Object System.Windows.Thickness(0, 0, 0, 6)
-    $row.Opacity = 0
-    $shift = New-Object System.Windows.Media.TranslateTransform
-    $shift.Y = 8
-    $row.RenderTransform = $shift
+    $row.Margin = [Windows.Thickness]::new(0, 0, 0, 6)
     $list = Find 'LogList'
+    # the newest 400 lines: an app left open for days must not get slower with every line
+    while ($list.Children.Count -ge 400) { $list.Children.RemoveAt(0) }
     [void]$list.Children.Add($row)
-    $dur = [TimeSpan]::FromMilliseconds(350)
-    $ease = New-Object System.Windows.Media.Animation.CubicEase
-    $fade = New-Object System.Windows.Media.Animation.DoubleAnimation(0, 1, $dur)
-    $rise = New-Object System.Windows.Media.Animation.DoubleAnimation(8, 0, $dur)
-    $rise.EasingFunction = $ease
-    $row.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $fade)
-    $shift.BeginAnimation([System.Windows.Media.TranslateTransform]::YProperty, $rise)
-    $list.UpdateLayout()
     (Find 'LogScroll').ScrollToEnd()
-    if ($script:ScanWin) { $script:ScanWin.FindName('ScanLog').Text = $Line }
-    Update-Ui
+    # and under the buttons of the window the person is in
+    if ($script:ConnectWin) { Set-ConnectStatus $Line.Trim() $color }
+    $script:LastLine = $Line.Trim()
+}
+
+# one line over what the person is looking at, for a few seconds; the log keeps it. Problem = why a click did nothing
+function Show-Toast([string]$Text, [bool]$Good) {
+    (Find 'ToastText').Text = $Text
+    $toast = Find 'Toast'
+    $toast.Background = New-Brush $(if ($Good) { '#14301F' } else { '#2E2614' }); $toast.BorderBrush = New-Brush $(if ($Good) { '#4ADE80' } else { '#F5C451' })
+    (Find 'ToastText').Foreground = New-Brush $(if ($Good) { '#D6F8E2' } else { '#FDE9B8' })
+    $toast.Visibility = 'Visible'
+    Start-Fade $toast 0 120
+    if (-not $script:ToastTimer) {
+        $script:ToastTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
+        $script:ToastTimer.Interval = [TimeSpan]::FromSeconds(6)
+        $script:ToastTimer.Add_Tick({ $script:ToastTimer.Stop(); (Find 'Toast').Visibility = 'Collapsed' })
+    }
+    $script:ToastTimer.Stop(); $script:ToastTimer.Start()
+}
+function Show-Problem([string]$Text) { Add-Log "[!] $Text"; Show-Toast $Text $false }
+function Show-Done([string]$Text) { Add-Log " [✓] $Text"; Show-Toast $Text $true }
+
+# a button that needs administrator rights: offer the way there instead of only saying no
+function Test-AdminOrOffer([string]$What) {
+    if (Test-SshLanUiAdmin) { return $true }
+    $ask = Show-AppMessage ("$What ต้องใช้สิทธิ์ผู้ดูแลของ Windows`n`nเปิดโปรแกรมใหม่แบบผู้ดูแลเลยไหม (Windows จะถามยืนยันหนึ่งครั้ง)") 'YesNo' 'Question'
+    if ($ask -eq 'Yes') { Start-ElevatedApp }
+    return $false
 }
 
 function Start-Fade([System.Windows.UIElement]$Element, [double]$From, [int]$Ms) {
@@ -190,39 +136,8 @@ function Start-Fade([System.Windows.UIElement]$Element, [double]$From, [int]$Ms)
 
 (Find 'VersionText').Text = 'v' + (Get-SshLanVersion)
 
-function Start-WindowIntro {
-    $card = Find 'MainCard'
-    $rise = Find 'CardRise'
-    if (-not $card -or -not $rise) { return }
-    $dur = [TimeSpan]::FromMilliseconds(420)
-    $ease = New-Object System.Windows.Media.Animation.CubicEase
-    $fade = New-Object System.Windows.Media.Animation.DoubleAnimation(0, 1, $dur)
-    $move = New-Object System.Windows.Media.Animation.DoubleAnimation(18, 0, $dur)
-    $move.EasingFunction = $ease
-    $card.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $fade)
-    $rise.BeginAnimation([System.Windows.Media.TranslateTransform]::YProperty, $move)
-
-    $n = 0
-    foreach ($el in (Find 'LeftPanel').Children) {
-        $slide = New-Object System.Windows.Media.TranslateTransform
-        $slide.X = -16
-        $el.RenderTransform = $slide
-        $el.Opacity = 0
-        $span = [TimeSpan]::FromMilliseconds(380)
-        $delay = [TimeSpan]::FromMilliseconds(140 + 55 * $n)
-        $f = New-Object System.Windows.Media.Animation.DoubleAnimation(0, 1, $span)
-        $m = New-Object System.Windows.Media.Animation.DoubleAnimation(-16, 0, $span)
-        $f.BeginTime = $delay
-        $m.BeginTime = $delay
-        $m.EasingFunction = $ease
-        $el.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $f)
-        $slide.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $m)
-        $n++
-    }
-}
-
 function Test-SshLanUiAdmin {
-    ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
+    ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
 function Set-ServiceDot($Svc) {
@@ -233,240 +148,251 @@ function Set-ServiceDot($Svc) {
     (Find 'SvcRing').Visibility = if ($Svc) { 'Visible' } else { 'Hidden' }
 }
 
-function Update-Chrome {
+# what the header and the left panel show is read by a worker; until then the last known state stays on screen
+$script:Chrome = $null
+$script:ChromeThen = New-Object 'System.Collections.Generic.List[scriptblock]'
+
+# is this PC an SSH server? Asked on every click, so from the registry (no service query on the window's thread)
+function Test-UiServer {
+    $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Services\sshd')
+    if (-not $k) { return $false }
+    $k.Dispose(); return $true
+}
+
+function Set-ChromeRole {
     $admin = Test-SshLanUiAdmin
     (Find 'AdminBadge').Text = if ($admin) { 'Admin' } else { '' }
     (Find 'BtnAdmin').Visibility = if ($admin) { 'Collapsed' } else { 'Visible' }
-    $server = Test-SshLanIsServer
-    $lan = Get-SshLanPrimaryLanIp
-    if (-not $lan) { $lan = '-' }
-    $was = if ($lan -ne '-') { Get-SshLanIpChange $lan } else { $null }
-    if ($was) {
-        $last = ($was -split '\.')[-1]
-        Add-Log "[!] เลข IP ของเครื่องนี้เปลี่ยนจาก $was เป็น $lan เครื่องอื่นที่จำ $was ไว้ (ssh config, ไฟร์วอลล์) จะต่อเข้ามาไม่ได้"
-        Add-Log "    แก้ง่ายสุด: ใส่ $last ในช่อง 'เลข IP คงที่ใหม่' แล้วกด 'ตั้งเลข IP คงที่' เพื่อใช้เลขเดิมต่อ (เครื่องนั้นไม่ต้องแก้อะไร) หรือแลกกุญแจใหม่ผ่าน 'เพิ่มกุญแจเครื่องอื่น' เพื่อให้เขาได้เลขใหม่"
-    }
-    if ($server) {
-        (Find 'RoleLine').Text = (Find 'StrRoleServer').Text
-        (Find 'BtnPrimary').Content = (Find 'StrHarden').Text
-    } else {
-        (Find 'RoleLine').Text = (Find 'StrRoleClient').Text
-        (Find 'BtnPrimary').Content = (Find 'StrClient').Text
-    }
-    $show = if ($server) { 'Visible' } else { 'Collapsed' }
-    foreach ($name in @('BtnRemove', 'IpPanel', 'SubnetBox', 'SubnetLabel', 'BtnAddClient')) { (Find $name).Visibility = $show }
-    # says whether the fixed IP really stuck: Manual on the adapter = fixed, otherwise the router handed it out
-    $mode = if ($lan -ne '-') { Get-SshLanIpMode $lan } else { $null }
-    $extras = @(Get-SshLanExtraIps)
-    # the address alone on the big line; how it is set and any temporary address on a quiet line under it
-    (Find 'IpLine').Text = $lan
-    (Find 'IpModeLine').Text = $(switch ($mode) { 'static' { 'คงที่' } 'dhcp' { 'อัตโนมัติ (DHCP)' } default { '' } }) +
-        $(if ($extras) { " · รับการเชื่อมต่อทาง $($extras -join ', ') ด้วย (ชั่วคราว)" } else { '' })
-    (Find 'BtnRemoveExtra').Visibility = if ($extras) { 'Visible' } else { 'Collapsed' }
-    $svc = Get-Service sshd -ErrorAction SilentlyContinue
-    (Find 'SvcLine').Text = if ($svc) { "$($svc.Status)" } else { (Find 'StrNoSshd').Text }
-    Set-ServiceDot $svc
-    (Find 'Footer').Text = (Get-SshLanConfigPath)
-    foreach ($name in @('RoleLine', 'IpLine', 'SvcLine')) { Start-Fade (Find $name) 0.35 280 }
+    $server = Test-UiServer
+    (Find 'RoleLine').Text = (Find $(if ($server) { 'StrRoleServer' } else { 'StrRoleClient' })).Text
+    (Find 'BtnPrimary').Content = (Find $(if ($server) { 'StrHarden' } else { 'StrClient' })).Text
+    foreach ($name in @('BtnRemove', 'IpPanel', 'SubnetBox', 'SubnetLabel')) { (Find $name).Visibility = $(if ($server) { 'Visible' } else { 'Collapsed' }) }
 }
 
-function Set-SubnetSeed {
-    $box = Find 'SubnetBox'
-    if ($box.Items.Count -gt 0) { return }
-    $cidr = Get-SshLanLocalCidr
-    if (-not $cidr) { return }
-    [void]$box.Items.Add("$cidr (ทั้งวง LAN · แนะนำ)")
-    $box.SelectedIndex = 0
+function Update-Chrome([scriptblock]$Then = $null) {
+    Set-ChromeRole
+    if ($Then) { $script:ChromeThen.Add($Then) }
+    # one at a time: a second ask while one runs is done once, after it
+    if ($script:ChromeJob) { $script:ChromeAgain = $true; return }
+    $script:ChromeJob = Start-UiWork {
+        $lan = Get-SshLanPrimaryLanIp
+        $svc = Get-Service sshd -ErrorAction SilentlyContinue
+        @{
+            Lan = $(if ($lan) { $lan } else { '-' }); Was = $(if ($lan) { Get-SshLanIpChange $lan }); Mode = $(if ($lan) { Get-SshLanIpMode $lan })
+            Extras = @(Get-SshLanExtraIps); Svc = $(if ($svc) { "$($svc.Status)" } else { '' }); Cidr = (Get-SshLanLocalCidr)
+        }
+    } -Then {
+        param($j)
+        $script:ChromeJob = $null
+        $c = $j.Result[-1]
+        if ($c) { $script:Chrome = $c; Add-UiLater { param($c) Show-Chrome $c } $c } elseif ($j.Error) { Add-Log "[!] $($j.Error)" }
+        if ($script:ChromeAgain) { $script:ChromeAgain = $false; Update-Chrome; return }
+        $then = $script:ChromeThen.ToArray(); $script:ChromeThen.Clear()
+        foreach ($t in $then) { Add-UiLater $t }
+    }
+}
+
+function Show-Chrome($C) {
+    $lan = $C.Lan
+    if ($C.Was) {
+        $was = $C.Was
+        $last = ($was -split '\.')[-1]
+        Add-Log "[!] เลข IP ของเครื่องนี้เปลี่ยนจาก $was เป็น $lan เครื่องอื่นที่จำ $was ไว้ (ssh config, ไฟร์วอลล์) จะต่อเข้ามาไม่ได้"
+        Add-Log "    แก้ง่ายสุด: ใส่ $last ในช่อง 'เลข IP คงที่ใหม่' แล้วกด 'ตั้งเลข IP คงที่' เพื่อใช้เลขเดิมต่อ (เครื่องนั้นไม่ต้องแก้อะไร) หรือแลกกุญแจใหม่ที่ปุ่ม 'เชื่อมเครื่องอื่น' เพื่อให้เขาได้เลขใหม่"
+    }
+    $extras = @($C.Extras)
+    if ((Find 'IpLine').Text -ne $lan) { (Find 'IpLine').Text = $lan; Start-Fade (Find 'IpLine') 0.35 200 }
+    # says whether the fixed IP really stuck: Manual on the adapter = fixed, otherwise the router handed it out.
+    # the address alone on the big line; how it is set and any temporary address on a quiet line under it
+    (Find 'IpModeLine').Text = $(switch ($C.Mode) { 'static' { 'คงที่' } 'dhcp' { 'อัตโนมัติ (DHCP)' } default { '' } }) +
+        $(if ($extras) { " · รับการเชื่อมต่อทาง $($extras -join ', ') ด้วย (ชั่วคราว)" } else { '' })
+    (Find 'BtnRemoveExtra').Visibility = if ($extras) { 'Visible' } else { 'Collapsed' }
+    $svc = if ($C.Svc) { @{ Running = 'กำลังทำงาน'; Stopped = 'หยุดอยู่'; StartPending = 'กำลังเริ่ม'; StopPending = 'กำลังหยุด' }[$C.Svc] } else { (Find 'StrNoSshd').Text }
+    if (-not $svc) { $svc = $C.Svc }
+    if ((Find 'SvcLine').Text -ne $svc) { (Find 'SvcLine').Text = $svc; Start-Fade (Find 'SvcLine') 0.35 200 }
+    Set-ServiceDot $(if ($C.Svc) { @{ Status = $C.Svc } })
+    Add-UiLater {
+        param($C)
+        $box = Find 'SubnetBox'
+        # filled at the start, and again when this PC moves to another network: the old choices would let in the wrong machines
+        if (-not $box.Items.Count -and $C.Cidr) { [void]$box.Items.Add("$($C.Cidr) (ทั้งวง LAN · แนะนำ)"); $box.SelectedIndex = 0 }
+        elseif ($C.Cidr -and $script:ChromeCidr -and $C.Cidr -ne $script:ChromeCidr) { $box.Items.Clear(); [void]$box.Items.Add("$($C.Cidr) (ทั้งวง LAN · แนะนำ)"); $box.SelectedIndex = 0; Start-SubnetChoices }
+        if ($C.Cidr) { $script:ChromeCidr = $C.Cidr }
+        $ipBox = Find 'StaticIpBox'
+        if ((-not $ipBox.Text -or $ipBox.Text -eq $script:ChromeLan) -and $C.Lan -ne '-') { $ipBox.Text = $C.Lan; $script:ChromeLan = $C.Lan }
+    } $C
 }
 
 function Start-SubnetChoices {
-    if ($script:SubnetPs) { return }
-    $script:SubnetPs = [powershell]::Create()
-    $null = $script:SubnetPs.AddScript({
-        param($Root)
-        $ErrorActionPreference = 'Continue'
-        $env:SSH_LAN_UI = '1'
-        . (Join-Path $Root 'scripts\ssh-lan-common.ps1')
-        . (Join-Path $Root 'scripts\ssh-lan\ssh-lan.ps1')
-        @(Get-SshLanIpChoices)
-    }).AddArgument($root)
-    $script:SubnetHandle = $script:SubnetPs.BeginInvoke()
-    $script:SubnetTimer = New-Object System.Windows.Threading.DispatcherTimer
-    $script:SubnetTimer.Interval = [TimeSpan]::FromMilliseconds(200)
-    $script:SubnetTimer.Add_Tick({
-        if ($script:UiClosed) { return }
-        if (-not $script:SubnetHandle -or -not $script:SubnetHandle.IsCompleted) { return }
-        $script:SubnetTimer.Stop()
-        try {
-            $choices = @($script:SubnetPs.EndInvoke($script:SubnetHandle))
-            $box = Find 'SubnetBox'
-            if (-not $box) { return }
-            $keep = [string]$box.SelectedItem
-            $box.Items.Clear()
-            $seen = @{}
-            foreach ($item in $choices) {
-                if (-not $item.Cidr) { continue }
-                $label = if ($item.Note) { "$($item.Cidr) ($($item.Note))" } else { [string]$item.Cidr }
-                if ($seen.ContainsKey($label)) { continue }
-                $seen[$label] = $true
-                [void]$box.Items.Add($label)
-            }
-            $idx = 0
-            if ($keep) {
-                $keepPrefix = ($keep -split ' ')[0]
-                for ($i = 0; $i -lt $box.Items.Count; $i++) {
-                    $itemStr = [string]$box.Items[$i]
-                    if ($itemStr -eq $keep -or $itemStr.StartsWith($keepPrefix)) { $idx = $i; break }
-                }
-            }
-            $box.SelectedIndex = $idx
-        } catch {
-        } finally {
-            if ($script:SubnetPs) { $script:SubnetPs.Dispose(); $script:SubnetPs = $null }
-            $script:SubnetHandle = $null
-        }
-    })
-    $script:SubnetTimer.Start()
+    if ($script:SubnetJob) { return }
+    $script:SubnetJob = Start-UiWork { Get-SshLanIpChoices } -Then {
+        param($j)
+        $script:SubnetJob = $null
+        if (-not $j.Error -and $j.Result.Count) { Add-UiLater { param($Found) Show-SubnetChoices $Found } $j.Result }
+    }
 }
 
+function Show-SubnetChoices($Found) {
+    $box = Find 'SubnetBox'
+    $keep = [string]$box.SelectedItem
+    $box.Items.Clear()
+    $seen = @{}
+    foreach ($item in $Found) {
+        if (-not $item.Cidr) { continue }
+        $label = if ($item.Note) { "$($item.Cidr) ($($item.Note))" } else { [string]$item.Cidr }
+        if ($seen.ContainsKey($label)) { continue }
+        $seen[$label] = $true
+        [void]$box.Items.Add($label)
+    }
+    $idx = 0
+    if ($keep) {
+        $keepPrefix = ($keep -split ' ')[0]
+        for ($i = 0; $i -lt $box.Items.Count; $i++) {
+            $itemStr = [string]$box.Items[$i]
+            if ($itemStr -eq $keep -or $itemStr.StartsWith("$keepPrefix ")) { $idx = $i; break }
+        }
+    }
+    $box.SelectedIndex = $idx
+}
+
+# everything that is not needed to draw the window: the header's facts first, then the slower helpers, all in workers
 function Start-VisibleChrome {
-    try {
-        Update-Chrome
-        Set-SubnetSeed
-        $cur = Get-SshLanPrimaryLanIp
-        if ($cur) { (Find 'StaticIpBox').Text = $cur }
+    Add-UiLater {
+        (Find 'Footer').Text = "ข้อมูลของโปรแกรม: $(Get-SshLanDataDirectory)"
         Add-Log ((Find 'StrReady').Text + ' ' + $env:COMPUTERNAME)
-        if (Test-SshLanUiAdmin) { Remove-SshLanStaleInviteRule }
+    }
+    Update-Chrome {
         Start-SubnetChoices
-    } catch {
-        try { Add-Log $_.Exception.Message } catch {}
+        $script:HubJob = Start-UiWork {
+            if (Test-SshLanAdmin) { try { Remove-SshLanStaleInviteRule } catch { } }
+            # the inventory listener (admin or not, it only answers this LAN)
+            try { Start-SshLanInventoryHub } catch { }
+            . (Join-Path $Root 'scripts\shortcut.ps1')
+            Update-SshLanLauncher $Root
+            try { Install-SshLanTaskbarShortcut $Root $Id } catch { }
+        } @{ Id = $script:SshLanAppUserModelId } {
+            param($j)
+            $hub = @($j.Result | Where-Object { $_ -and $_.State })[0]
+            if ($hub) { $script:SshLanInventoryHub = $hub }
+        }
     }
 }
 
 function Start-SshLanBusyMotion {
     $bar = Find 'BusyBar'
-    $slide = Find 'BusySlide'
-    if (-not $bar) { return }
+    if ($bar.Visibility -eq 'Visible') { return }
     $bar.Visibility = 'Visible'
-    if (-not $slide -or -not [Windows.SystemParameters]::ClientAreaAnimation) { return }
-    $track = [Math]::Max(160, [int]$bar.ActualWidth)
-    if ($track -lt 40) { $track = 480 }
-    $a = New-Object Windows.Media.Animation.DoubleAnimation
-    $a.From = -56; $a.To = $track
-    $a.Duration = [TimeSpan]::FromSeconds(2.4)
-    $a.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
-    $ease = New-Object Windows.Media.Animation.SineEase
-    $ease.EasingMode = 'EaseInOut'
-    $a.EasingFunction = $ease
-    $slide.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $a)
+    if (-not [Windows.SystemParameters]::ClientAreaAnimation) { return }
+    [SshLanDraw]::Slide((Find 'BusySlide'), -56, $(if ($bar.ActualWidth -gt 160) { $bar.ActualWidth } else { 480 }), 2.4)
 }
 
 function Stop-SshLanBusyMotion {
-    $slide = Find 'BusySlide'
-    if ($slide) { $slide.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $null) }
-    $bar = Find 'BusyBar'
-    if ($bar) { $bar.Visibility = 'Collapsed' }
+    [SshLanDraw]::StopSlide((Find 'BusySlide'), -56)
+    (Find 'BusyBar').Visibility = 'Collapsed'
 }
 
 # A question or warning always opens on top of the window the person is in. Without an owner it can open behind the
 # app (the map lives inside the main window), and the person is left waiting for a window they cannot see.
 function Show-AppMessage([string]$Text, [string]$Buttons = 'OK', [string]$Icon = 'None') {
-    $owner = $null
-    if ($script:ScanWin -and $script:ScanWin.IsActive) { $owner = $script:ScanWin }
-    elseif ($window -and $window.IsLoaded) { $owner = $window }
+    $owner = @($script:AuditWin, $script:ConnectWin, $window | Where-Object { $_ -and $_.IsLoaded -and $_.IsActive })[0]
+    if (-not $owner -and $window -and $window.IsLoaded) { $owner = $window }
     if ($owner) { return [Windows.MessageBox]::Show($owner, $Text, 'SSH LAN', $Buttons, $Icon) }
     return [Windows.MessageBox]::Show($Text, 'SSH LAN', $Buttons, $Icon)
 }
 
-function Invoke-Logged([scriptblock]$Work) {
-    if ($script:Busy) { Add-Log '[!] รอให้งานที่ทำอยู่เสร็จก่อน แล้วกดอีกครั้ง'; Show-MainTab 'log'; return }
+# a job the person started: one at a time, every line it writes goes to the log as it happens, the window stays free.
+# $Work runs in a worker (see job-ui.ps1): it sees the variables in $With and the app's functions, not the window.
+# -Stay = the map stays in view and the last line is shown over it (for jobs that say one thing); -CanStop = the person may stop it
+function Invoke-Logged([scriptblock]$Work, [hashtable]$With = @{}, [scriptblock]$Then = $null, [switch]$Stay, [switch]$CanStop) {
+    if ($script:Busy) { Show-Problem 'กำลังทำงานก่อนหน้าอยู่ รอให้เสร็จแล้วกดอีกครั้ง'; return }
     $script:Busy = $true
-    Show-MainTab 'log'
-    try {
-        $window.Cursor = 'Wait'
-        Start-SshLanBusyMotion
-        Update-Ui
-        & $Work *>&1 | ForEach-Object {
-            $text = "$_".Trim()
-            if ($text) { Add-Log $text }
-        }
-    } catch {
-        Add-Log ('[!] ' + $_.Exception.Message)
-    } finally {
-        $window.Cursor = 'Arrow'
-        Stop-SshLanBusyMotion
-        $script:Busy = $false
+    $script:BusyThen = $Then
+    $script:BusyStay = [bool]$Stay; $script:BusyCanStop = [bool]$CanStop
+    if (-not $Stay) { Show-MainTab 'log' }
+    Start-SshLanBusyMotion
+    $window.Cursor = 'AppStarting'
+    (Find 'BtnStop').Visibility = $(if ($CanStop) { 'Visible' } else { 'Collapsed' }); (Find 'BtnStop').IsEnabled = $true
+    $script:BusyJob = Start-UiWork $Work $With -Log -Then {
+        param($j)
+        $window.Cursor = $null
+        $script:Busy = $false; $script:BusyJob = $null
+        (Find 'BtnStop').Visibility = 'Collapsed'
+        if (-not $script:MapPs) { Stop-SshLanBusyMotion }
         Update-Chrome
+        $then = $script:BusyThen; $script:BusyThen = $null
+        if ($then) { & $then $j }
+        if ($script:BusyStay -and $script:LastLine) { Show-Toast ($script:LastLine -replace '^\[(!|✓)\]\s*', '') ($script:LastLine -notmatch '^\[!\]') }
     }
 }
 
 # the app runs straight from its folder: when VERSION there moves on (a new build was copied in or committed),
-# the header button offers to restart onto it; pressed any time, it simply reloads
+# a button in the header offers to restart onto it
 $script:StartedVersion = Get-SshLanVersion
 
 function Update-SshLanUpdateButton {
     $disk = Get-SshLanVersion
     $b = Find 'BtnUpdate'
+    if (-not $disk) { return }
     if ($disk -ne $script:StartedVersion) {
         $b.Content = "อัปเดตเป็น v$disk"
-        $b.Style = $window.FindResource('PrimaryButton')
+        $b.Visibility = 'Visible'
         $b.ToolTip = "ในโฟลเดอร์มีเวอร์ชันใหม่ (v$disk) แต่หน้าต่างนี้ยังเป็น v$($script:StartedVersion): กดเพื่อเปิดใหม่"
-    } else {
-        $b.Content = 'รีเฟรช'
-        $b.ClearValue([System.Windows.FrameworkElement]::StyleProperty)
-        $b.ToolTip = "เปิดแอปใหม่เพื่อโหลดโค้ดล่าสุดจากโฟลเดอร์นี้ (ตอนนี้ v$disk)"
+    } else { $b.Visibility = 'Collapsed' }
+}
+
+# a new window of this app: the .exe, or the script itself where nobody built one. An administrator's window starts with a clean
+# environment, so a data folder of the person's own is handed over by name
+function Open-SshLanApp([switch]$Admin) {
+    $verb = if ($Admin) { @{ Verb = 'RunAs' } } else { @{} }
+    $exe = @('SSH LAN.exe', 'SSH LAN Prime Studio.exe' | ForEach-Object { Join-Path $root $_ } | Where-Object { Test-Path -LiteralPath $_ })[0]
+    $data = if ($env:SSH_LAN_DATA_DIR) { @(('"' + $env:SSH_LAN_DATA_DIR.TrimEnd('\') + '"')) } else { @() }
+    if ($exe) {
+        if ($data) { Start-Process -FilePath $exe -ArgumentList (@('--data-dir') + $data) @verb } else { Start-Process -FilePath $exe @verb }
+        return
     }
+    $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $say = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', ('"' + (Join-Path $PSScriptRoot 'app.ps1') + '"'))
+    if ($data) { $say += @('-DataDir') + $data }
+    $env:COMPlus_gcConcurrent = '1'   # as launcher.cs does, and says why
+    try { Start-Process -FilePath $ps -ArgumentList $say @verb } finally { $env:COMPlus_gcConcurrent = $null }
 }
 
 function Restart-SshLanApp {
-    if ($script:Busy) { Add-Log '[!] รอให้งานที่ทำอยู่เสร็จก่อน แล้วกดอีกครั้ง'; return }
-    $exe = Join-Path $root 'SSH LAN.exe'
+    if ($script:Busy) { Show-Problem 'รอให้งานที่ทำอยู่เสร็จก่อน แล้วกดอีกครั้ง'; return }
     # same rights as now: an admin window comes back as admin (Windows asks once)
-    $verb = if (Test-SshLanUiAdmin) { @{ Verb = 'RunAs' } } else { @{} }
-    try {
-        if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe @verb }
-        else {
-            $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-            Start-Process -FilePath $ps -ArgumentList '-NoProfile', '-STA', '-File', ('"' + (Join-Path $PSScriptRoot 'app.ps1') + '"') @verb
-        }
-    } catch { Add-Log ('[!] เปิดใหม่ไม่ได้: ' + $_.Exception.Message); return }
+    try { Open-SshLanApp -Admin:(Test-SshLanUiAdmin) } catch { Add-Log ('[!] เปิดใหม่ไม่ได้: ' + $_.Exception.Message); return }
     $window.Close()
 }
 
 function Start-ElevatedApp {
-    $exe = Join-Path $root 'SSH LAN.exe'
-    if (-not (Test-Path -LiteralPath $exe)) { $exe = Join-Path $root 'SSH LAN Prime Studio.exe' }
-    if (-not (Test-Path -LiteralPath $exe)) { Add-Log (Find 'StrNoExe').Text; return }
-    Start-Process -FilePath $exe -Verb RunAs
+    # Windows' own question answered with No is not an error: this window simply stays
+    try { Open-SshLanApp -Admin } catch { Add-Log '[!] ยังไม่ได้เปิดแบบผู้ดูแล (ยกเลิกในหน้าต่างของ Windows)'; return }
     $window.Close()
 }
 
-(Find 'TitleBar').Add_MouseLeftButtonDown({ if ($_.ChangedButton -eq 'Left') { $window.DragMove() } })
 (Find 'Minimize').Add_Click({ $window.WindowState = 'Minimized' })
-(Find 'CloseWindow').Add_Click({
-    $fade = New-Object System.Windows.Media.Animation.DoubleAnimation(1, 0, ([TimeSpan]::FromMilliseconds(160)))
-    $fade.Add_Completed({ $window.Close() })
-    (Find 'MainCard').BeginAnimation([System.Windows.UIElement]::OpacityProperty, $fade)
+(Find 'Maximize').Add_Click({ $window.WindowState = $(if ($window.WindowState -eq 'Maximized') { 'Normal' } else { 'Maximized' }) })
+$window.Add_StateChanged({
+    $max = $window.WindowState -eq 'Maximized'
+    # Windows lets a maximised window hang over the screen edge by its border: keep our own edge inside
+    (Find 'MainCard').Margin = $(if ($max) { '7' } else { '0' })
+    (Find 'Maximize').Content = [string][char]$(if ($max) { 0xE923 } else { 0xE922 })
+    (Find 'Maximize').ToolTip = $(if ($max) { 'คืนขนาดเดิม' } else { 'ขยายเต็มจอ' })
 })
+(Find 'CloseWindow').Add_Click({ $window.Close() })
 (Find 'BtnAdmin').Add_Click({ Start-ElevatedApp })
 (Find 'BtnUpdate').Add_Click({ Restart-SshLanApp })
-(Find 'BtnRefresh').Add_Click({
-    Update-Chrome
-    $lan = (Find 'IpLine').Text
-    $svc = (Find 'SvcLine').Text
-    Add-Log "อัปเดตสถานะแล้ว: IP ในบ้าน = $lan | บริการ SSH = $svc"
-})
-
+(Find 'BtnStop').Add_Click({ (Find 'BtnStop').IsEnabled = $false; Add-Log 'กำลังหยุดงานที่ทำอยู่...'; Stop-UiWork $script:BusyJob })
 (Find 'BtnPrimary').Add_Click({
-    if (Test-SshLanIsServer) {
-        if (-not (Test-SshLanUiAdmin)) { Add-Log (Find 'StrNeedAdmin').Text; return }
+    if (Test-UiServer) {
+        if (-not (Test-AdminOrOffer 'เปิดรับ SSH')) { return }
         $raw = [string](Find 'SubnetBox').SelectedItem
         $sn = if ($raw -match '^(\d+\.\d+\.\d+\.\d+(?:/\d+)?)') { $Matches[1] } else { $null }
-        if (-not $sn) { Add-Log '[!] เลือกวง IP ที่อนุญาตก่อน'; return }
+        if (-not $sn) { Show-Problem 'เลือกวง IP ที่อนุญาตก่อน'; return }
         Invoke-Logged {
             Add-Log "กำลังเปิดรับ SSH (อนุญาต: $sn)..."
             Invoke-SshLanHarden -SubnetIn $sn
-        }
+        } @{ sn = $sn }
     } else {
         Invoke-Logged {
             Add-Log "กำลังตั้งค่าเครื่องนี้เพื่อเชื่อมต่อไปยังเซิร์ฟเวอร์..."
@@ -507,6 +433,7 @@ function Start-ElevatedApp {
                 if ($single.Count -eq $addrs.Count) {
                     Add-Log "     หมายเหตุ: อนุญาตเฉพาะเครื่อง $($addrs -join ', ') เท่านั้น เครื่องอื่นในบ้านจะต่อไม่ได้ (เลือก 'ทั้งวง LAN' แล้วกด 'เปิดรับ SSH' ถ้าต้องการให้ทุกเครื่องเข้าได้)"
                 }
+                foreach ($wide in @(Get-SshLanOpenSshRules)) { Add-Log " [!] ไฟร์วอลล์: ยังมีกฎ '$($wide.Name)' ที่ให้ทุกคนเข้าพอร์ต 22 (กด 'เปิดรับ SSH' อีกครั้งเพื่อปิดกฎนั้น)"; $bad++ }
             } else {
                 Add-Log " [!] ไฟร์วอลล์: ยังไม่ได้เปิดรับ (กดปุ่ม 'เปิดรับ SSH' เพื่อตั้งค่าไฟร์วอลล์)"; $bad++
             }
@@ -516,27 +443,28 @@ function Start-ElevatedApp {
             $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
             $keys = @(Get-ChildItem -LiteralPath (Join-Path $env:USERPROFILE '.ssh') -Filter '*.pub' -ErrorAction SilentlyContinue |
                     ForEach-Object { $_.FullName.Substring(0, $_.FullName.Length - 4) } | Where-Object { Test-Path -LiteralPath $_ })
+            $me = Get-SshLanLoginName
             if ($lan -and (Test-Path $ssh) -and $keys) {
                 $okKey = $null
                 foreach ($k in $keys) {
-                    [void](Invoke-SshLanNative $ssh @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'LogLevel=ERROR', '-o', 'IdentitiesOnly=yes', '-i', $k, "$env:USERNAME@$lan", 'exit'))
+                    [void](Invoke-SshLanNative $ssh @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'LogLevel=ERROR', '-o', 'IdentitiesOnly=yes', '-i', $k, "$me@$lan", 'exit'))
                     if ($global:SshLanNativeExit -eq 0) { $okKey = $k; break }
                 }
                 if ($okKey) {
-                    Add-Log " [✓] ล็อกอินจริงด้วยกุญแจได้: ssh $env:USERNAME@$lan (กุญแจ $(Split-Path -Leaf $okKey))"
+                    Add-Log " [✓] ล็อกอินจริงด้วยกุญแจได้: ssh $me@$lan (กุญแจ $(Split-Path -Leaf $okKey))"
                 } else {
-                    Add-Log " [!] ล็อกอินเข้า $env:USERNAME@$lan ด้วยกุญแจในเครื่องนี้ไม่ได้ — กด 'เปิดรับ SSH' อีกครั้งเพื่อใส่กุญแจของเครื่องนี้"; $bad++
+                    Add-Log " [!] ล็อกอินเข้า $me@$lan ด้วยกุญแจในเครื่องนี้ไม่ได้ — กด 'เปิดรับ SSH' อีกครั้งเพื่อใส่กุญแจของเครื่องนี้"; $bad++
                 }
             } elseif (-not $keys) {
                 Add-Log " [i] ข้ามการล็อกอินจริง: เครื่องนี้ยังไม่มีกุญแจใน .ssh"
             }
 
-            Add-Log " ฝั่งเครื่องอื่น: ใช้ IP $lan (ไม่ใช่ IP ของการ์ด VirtualBox/VMware) และกุญแจของเครื่องนั้นต้องถูกเพิ่มด้วยปุ่ม 'เพิ่มกุญแจเครื่องอื่น'"
+            Add-Log " ฝั่งเครื่องอื่น: ใช้ IP $lan (ไม่ใช่ IP ของการ์ด VirtualBox/VMware) และกุญแจของเครื่องนั้นต้องถูกเพิ่มที่ปุ่ม 'เชื่อมเครื่องอื่น' (แลกกุญแจ)"
             if ($bad) { Add-Log " สรุป: ยังมี $bad จุดต้องแก้ (ดูบรรทัด [!] ด้านบน)" }
             else { Add-Log " สรุป: เซิร์ฟเวอร์พร้อมให้เครื่องอื่นในบ้านเชื่อมต่อเข้ามาได้แล้ว" }
         } else {
             $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
-            if (-not (Test-Path $ssh)) { throw (Find 'StrNoSsh').Text }
+            if (-not (Test-Path $ssh)) { throw $noSsh }
             $alias = (Get-SshLanSettings).hostAlias
             Add-Log "กำลังทดสอบเชื่อมต่อไปยังเซิร์ฟเวอร์ SSH ($alias)..."
             $out = @(Invoke-SshLanNative $ssh @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', $alias, 'hostname') 12000 -WithError)
@@ -547,16 +475,8 @@ function Start-ElevatedApp {
                 Add-Log " คำแนะนำ: ตรวจสอบว่าเปิดเครื่องเซิร์ฟเวอร์และกดปุ่ม 'เปิดรับ SSH' แล้วหรือยัง"
             }
         }
-    }
+    } @{ noSsh = (Find 'StrNoSsh').Text }
 })
-
-$btnAddClient = Find 'BtnAddClient'
-if ($btnAddClient) {
-    # the dialog shows this PC's own key to send (copy or a .pub file for Blip) and takes the other PC's key
-    $btnAddClient.Add_Click({
-        Start-KeyExchange
-    })
-}
 
 (Find 'StaticIpBox').Add_TextChanged({
     $box = Find 'StaticIpBox'
@@ -564,11 +484,12 @@ if ($btnAddClient) {
 })
 
 (Find 'BtnStaticIp').Add_Click({
-    if (-not (Test-SshLanUiAdmin)) { Add-Log (Find 'StrNeedAdmin').Text; return }
+    if (-not (Test-AdminOrOffer 'ตั้งเลข IP')) { return }
     $ip = (Find 'StaticIpBox').Text.Trim()
+    if ((Find 'StaticIpBox').Tag -eq 'invalid' -or -not $ip) { Show-Problem 'เลข IP ไม่ถูกต้อง: พิมพ์เลขเต็ม เช่น 192.0.2.50 หรือเฉพาะตัวท้าย เช่น 50'; (Find 'StaticIpBox').Focus() | Out-Null; return }
     $extra = @((Find 'ExtraIpBox').Text -split '[,\s]+' | Where-Object { $_ })
     # machines that saved the old address lose this PC the moment it changes: say so before, offer the way to keep them
-    $cur = Get-SshLanPrimaryLanIp
+    $cur = if ($script:Chrome -and $script:Chrome.Lan -ne '-') { $script:Chrome.Lan } else { '' }
     $want = if ($ip -match '^\d{1,3}$' -and $cur) { (($cur -split '\.')[0..2] -join '.') + ".$ip" } else { $ip }
     if ($cur -and $want -and $want -ne $cur -and -not $extra) {
         $last = ($cur -split '\.')[-1]
@@ -577,99 +498,78 @@ if ($btnAddClient) {
     }
     Invoke-Logged {
         Add-Log ("กำลังตั้งเลข IP คงที่เป็น $ip" + $(if ($extra) { " และเก็บ $($extra -join ', ') ไว้ชั่วคราว" } else { '' }) + ' ...')
-        & (Join-Path $PSScriptRoot 'ssh-lan\set-lan-ip.ps1') -Ip $ip -Extra $extra
+        & (Join-Path $Root 'scripts\ssh-lan\set-lan-ip.ps1') -Ip $ip -Extra $extra
         Add-Log ' [✓] ตั้งเลข IP คงที่สำเร็จ'
-    }
+    } @{ ip = $ip; extra = $extra }
 })
 
 (Find 'BtnRemoveExtra').Add_Click({
-    if (-not (Test-SshLanUiAdmin)) { Add-Log (Find 'StrNeedAdmin').Text; return }
+    if (-not (Test-AdminOrOffer 'เอา IP ชั่วคราวออก')) { return }
     Invoke-Logged {
         Add-Log 'กำลังเอา IP ชั่วคราวออก...'
-        & (Join-Path $PSScriptRoot 'ssh-lan\set-lan-ip.ps1') -RemoveExtra
+        & (Join-Path $Root 'scripts\ssh-lan\set-lan-ip.ps1') -RemoveExtra
         if (@(Get-SshLanExtraIps).Count) { throw "ยังเหลือ IP ชั่วคราว: $((Get-SshLanExtraIps) -join ', ')" }
-        (Find 'ExtraIpBox').Text = ''
         Add-Log ' [✓] เอา IP ชั่วคราวออกแล้ว'
-    }
+    } @{} { param($j) if (-not $j.Error) { (Find 'ExtraIpBox').Text = '' } }
 })
 
 (Find 'BtnDhcp').Add_Click({
-    if (-not (Test-SshLanUiAdmin)) { Add-Log (Find 'StrNeedAdmin').Text; return }
+    if (-not (Test-AdminOrOffer 'คืนเป็น IP อัตโนมัติ')) { return }
     Invoke-Logged {
         Add-Log 'กำลังคืนเป็นเลข IP อัตโนมัติ (DHCP)...'
-        & (Join-Path $PSScriptRoot 'ssh-lan\set-lan-ip.ps1') -Dhcp
+        & (Join-Path $Root 'scripts\ssh-lan\set-lan-ip.ps1') -Dhcp
         Add-Log ' [✓] คืนเป็น IP อัตโนมัติแล้ว'
     }
 })
 
-(Find 'BtnPair').Add_Click({
-    $target = (Find 'PairBox').Text.Trim()
-    $both = [bool](Find 'PairBoth').IsChecked
-    $script:FoundSshHosts = @()
-    Invoke-Logged {
-        if (-not $target) { Show-SshLanFoundHosts; return }
-        Add-Log "กำลังจับคู่กับ $target ..."
-        Invoke-SshLanPair -Target $target -Both:$both
-    }
-    # scan found a machine: put it in the box so the next press pairs with it
-    $found = @($script:FoundSshHosts)
-    if (-not $target -and $found.Count -ge 1) {
-        $who = (Get-SshLanSettings).serverUser
-        if (-not $who) { $who = $env:USERNAME }
-        (Find 'PairBox').Text = "$who@$($found[0])"
-        (Find 'PairBoth').IsChecked = $true
-        Add-Log "ใส่ $who@$($found[0]) ในช่องให้แล้ว (แก้ชื่อผู้ใช้ได้) กด 'จับคู่เครื่อง' อีกครั้ง แล้วใส่รหัสผ่านของเครื่องนั้นในหน้าต่างที่เปิดขึ้น"
-    }
+(Find 'BtnConnect').Add_Click({ Show-ConnectWindow 'invite' })
+(Find 'BtnDiscover').Add_Click({
+    if (-not (Test-AdminOrOffer 'ให้เครื่องอื่นมองเห็นเครื่องนี้')) { return }
+    if ((Show-AppMessage 'ตั้งเครือข่ายนี้เป็นส่วนตัว (Private) และเปิด Network Discovery / แชร์ไฟล์ / ping ให้เครื่องในวง LAN เดียวกันหรือไม่' 'YesNo' 'Question') -ne 'Yes') { return }
+    Invoke-Logged { Invoke-SshLanDiscoverable }
 })
 
-# one touch: open the invite link (15 min) and say what to do on the other machine
-(Find 'BtnConnect').Add_Click({
-    if (-not (Test-SshLanUiAdmin)) { Add-Log (Find 'StrNeedAdmin').Text; Show-MainTab 'log'; return }
-    Show-ScanWindow
-    if (-not $script:Invite) { Start-ScanInvite }
-    if ($script:Invite) {
-        $link = "$($script:Invite.Url)join.cmd"
-        try { [Windows.Clipboard]::SetText($link) } catch { }
-        Show-MainTab 'log'
-        Add-Log 'เชื่อมเครื่องอื่น: ทำตามนี้ที่เครื่องนั้น (คัดลอกลิงก์ให้แล้ว วางส่ง LINE/แชทได้เลย)'
-        Add-Log "  1. เปิดลิงก์  $link  ในเบราว์เซอร์ แล้วเปิดไฟล์ join.cmd ที่โหลดมา (กดอนุญาตผู้ดูแล)"
-        Add-Log "  2. ตรวจว่ารหัสยืนยันบนหน้าจอเครื่องนั้นตรงกับ $($script:Invite.ConfirmCode)"
-        Add-Log '  3. รอสักครู่ เครื่องนี้จะจับคู่กลับให้เอง เสร็จแล้วใช้ ssh ชื่อเครื่อง ได้ทั้งสองทาง'
-        Add-Log "  (เครื่อง Linux/macOS: curl -fsS $($script:Invite.Url)join.sh | sh)"
-    }
-})
-
-. (Join-Path $PSScriptRoot 'scan-ui.ps1')
 . (Join-Path $PSScriptRoot 'audit-ui.ps1')
 . (Join-Path $PSScriptRoot 'topology-ui.ps1')
+. (Join-Path $PSScriptRoot 'device-ui.ps1')
 . (Join-Path $PSScriptRoot 'key-ui.ps1')
-(Find 'BtnLanScan').Add_Click({ Show-ScanWindow })
-(Find 'BtnMap').Add_Click({ Show-MainTab 'map' })
-(Find 'TabMap').Add_MouseLeftButtonUp({ Show-MainTab 'map' })
-(Find 'TabLog').Add_MouseLeftButtonUp({ Show-MainTab 'log' })
+. (Join-Path $PSScriptRoot 'connect-ui.ps1')
+(Find 'TabMap').Add_Click({ Show-MainTab 'map' })
+(Find 'TabLog').Add_Click({ Show-MainTab 'log' })
+# which buttons this PC gets is known before the window shows, so nothing jumps afterwards
+Set-ChromeRole
 # the map is the first thing the window shows
 Show-MapWindow @() (Find 'MapHost')
 
 (Find 'BtnRemove').Add_Click({
-    if (-not (Test-SshLanIsServer)) { return }
-    if (-not (Test-SshLanUiAdmin)) { Add-Log (Find 'StrNeedAdmin').Text; return }
+    if (-not (Test-UiServer)) { return }
+    if (-not (Test-AdminOrOffer 'ปิดการรับ SSH')) { return }
     $ask = Show-AppMessage ((Find 'StrAskRemove').Text) 'YesNo' 'Warning'
     if ($ask -ne 'Yes') { return }
     Invoke-Logged {
         Add-Log "กำลังปิดการรับ SSH บนเครื่องนี้..."
         Invoke-SshLanRemove
         Add-Log " [✓] ปิดบริการ SSH และลบกฎไฟร์วอลล์เรียบร้อยแล้ว"
-        try { if ($script:MapWin -and $script:MapDevices) { Start-MapRefresh @($script:MapDevices) } } catch { }
-    }
+    } @{} { if ($script:MapWin -and $script:MapDevices) { Start-MapRefresh @($script:MapDevices) } }
+})
+
+# F5 = scan again, wherever the focus is
+$window.Add_PreviewKeyDown({ param($s, $e) if ("$($e.Key)" -eq 'F5') { $e.Handled = $true; Show-MainTab 'map'; Start-MapScan } })
+
+# closing in the middle of a change (address, SSH server, firewall) would leave this PC half set up: ask first
+$window.Add_Closing({
+    param($s, $e)
+    if (-not (($script:Busy -and -not $script:BusyCanStop) -or $script:MapActPs -or $script:AuditActPs -or $script:MapSudoProc -or $script:AuditSudoProc -or $script:AuditProbing)) { return }
+    if ((Show-AppMessage "กำลังเปลี่ยนการตั้งค่าอยู่ ปิดตอนนี้อาจค้างครึ่งทาง`n`nปิดเลยไหม (แนะนำให้รอจนเสร็จ)" 'YesNo' 'Warning') -ne 'Yes') { $e.Cancel = $true }
 })
 
 $window.Add_Closed({
+    # the window is gone from the screen by now; closing the link and its firewall rule no longer keeps anyone waiting
     $script:UiClosed = $true
-    try { if ($script:UpdateTimer) { $script:UpdateTimer.Stop() } } catch {}
-    try { Stop-ScanInvite } catch {}
-    try { Stop-SshLanInventoryHub } catch {}
-    try { if ($script:SubnetTimer) { $script:SubnetTimer.Stop() } } catch {}
-    try { if ($script:SubnetPs) { $script:SubnetPs.Stop(); $script:SubnetPs.Dispose() } } catch {}
+    foreach ($t in $script:UpdateTimer, $script:ToastTimer, $script:UiPump, $script:InviteTimer) { try { if ($t) { $t.Stop() } } catch { } }
+    foreach ($i in $script:Invite, $script:InviteClosing) { try { if ($i) { Stop-SshLanInviteServer $i } } catch { } }
+    $script:Invite = $null
+    try { Stop-SshLanInventoryHub } catch { }
 })
 $window.Add_Loaded({
     # never larger than the screen it opens on (the default size suits 1080p and up)
@@ -689,25 +589,27 @@ $window.Add_Loaded({
             [void][SshLanWindowIdentity]::SendMessage($hwnd, [SshLanWindowIdentity]::WM_SETICON, [IntPtr]0, $small.Handle)
         }
     } catch { }
-    Start-WindowIntro
     Update-SshLanUpdateButton
-    $script:UpdateTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $script:UpdateTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $script:UpdateTimer.Interval = [TimeSpan]::FromSeconds(10)
-    $script:UpdateTimer.Add_Tick({ Update-SshLanUpdateButton })
+    # the header's facts (address, service) follow what happens on this PC by themselves: every 30 s while someone is looking
+    $script:UpdateTimer.Add_Tick({ Update-SshLanUpdateButton; $script:Beat++; if ($script:Beat % 3 -eq 0 -and $window.IsActive -and -not $script:Busy) { Update-Chrome } })
     $script:UpdateTimer.Start()
     if ($script:ChromeStarted) { return }
     $script:ChromeStarted = $true
-    $window.Dispatcher.BeginInvoke(
-        [System.Action]{ Start-VisibleChrome },
-        [System.Windows.Threading.DispatcherPriority]::ApplicationIdle
-    ) | Out-Null
-    # two jobs that took ~0.8 s together at startup (Start Menu shortcut, the inventory listener's first network
-    # query). They run one at a time once the window is up and idle, so a click is never stuck behind them.
-    foreach ($job in @({ Install-SshLanTaskbarShortcut }, { Start-SshLanInventoryHub | Out-Null })) {
-        $window.Dispatcher.BeginInvoke(
-            [System.Action]{ try { & $job } catch { } }.GetNewClosure(),
-            [System.Windows.Threading.DispatcherPriority]::ApplicationIdle
-        ) | Out-Null
-    }
+    # after the first frame. Not "when idle": the scan's moving bar starts at once, and an app that draws all the time is never idle
+    Add-UiLater { Start-VisibleChrome }
+})
+# the last resort: an error nobody expected in a button or a timer is said and the window stays. Without this it would take the app down
+$window.Dispatcher.Add_UnhandledException({
+    param($s, $e)
+    $e.Handled = $true
+    try { Restart-UiTimers } catch { }
+    try {
+        $x = $e.Exception; while ($x.InnerException) { $x = $x.InnerException }
+        $at = if ($x.ErrorRecord) { " ($(Split-Path -Leaf "$($x.ErrorRecord.InvocationInfo.ScriptName)"):$($x.ErrorRecord.InvocationInfo.ScriptLineNumber))" } else { '' }
+        Add-Log "[!] เกิดข้อผิดพลาดที่ไม่คาดไว้: $($x.Message)$at"
+        Show-Toast $x.Message $false
+    } catch { }
 })
 $window.ShowDialog() | Out-Null

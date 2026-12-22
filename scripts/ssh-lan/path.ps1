@@ -86,7 +86,7 @@ function Get-SshLanAliveAddresses([string[]]$Ips, [int]$Ms = 900) {
 # everything the verdict needs, measured now
 function Get-SshLanPathFacts([string]$Ip) {
     # the router this PC really uses: the default route with the lowest metric
-    $gw = [string](@(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric |
+    $gw = [string](@(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric } |
             ForEach-Object { $_.NextHop } | Where-Object { $_ -and $_ -ne '0.0.0.0' })[0])
     $self = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue).IPAddress
     # controls: devices seen recently on this network, other than this PC, the router and the target
@@ -108,9 +108,11 @@ function Get-SshLanPathFacts([string]$Ip) {
                 "$($_.LinkLayerAddress)" -notmatch '^(FF-FF|01-00-5E)' } | ForEach-Object { [string]$_.IPAddress })
         $cand = @(@($seen) + @($cand) | Where-Object { $_ -and $_ -ne $Ip -and $_ -ne $gw -and @($self) -notcontains $_ } | Select-Object -Unique | Select-Object -First 4)
     } catch { }
-    $probe = Get-SshLanPortStates $Ip @(22, 80, 443, 445, 135, 65000)
+    # ranges marked safe (production lines): their machines are not used for comparing, and the one asked about is only asked for SSH
+    $cand = @(if ($cand) { Select-SshLanMayKnock $cand })
+    $probe = Get-SshLanPortStates $Ip $(if (@(Select-SshLanMayKnock @($Ip)).Count) { @(22, 80, 443, 445, 135, 65000) } else { @(22) })
     # the router and the controls are checked in one go (one wait, not one per address)
-    $alive = Get-SshLanAliveAddresses @(@($gw) + @($cand) | Where-Object { $_ })
+    $alive = Get-SshLanAliveAddresses @(@(if ($gw) { Select-SshLanMayKnock @($gw) }) + @($cand) | Where-Object { $_ })
     # a router that drops ping and has none of the probed ports open still shows in the ARP table when it is there
     $gwUp = $false
     if ($gw) {

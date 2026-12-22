@@ -12,6 +12,30 @@ function Get-SshLanConfigPath {
     Join-Path (Get-SshLanDataDirectory) 'config.json'
 }
 
+# UTF-8 text in and out of the data folder. The window, its background work and a second copy of the app use the same files:
+# a write goes to a temporary file and is swapped in, so a reader never sees half a file; a file in use is tried again
+function Read-SshLanText([string]$Path) {
+    for ($i = 0; ; $i++) {
+        try {
+            $s = [IO.File]::Open($Path, 'Open', 'Read', [IO.FileShare]'ReadWrite, Delete')
+            try { return (New-Object IO.StreamReader($s, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $s.Dispose() }
+        } catch [IO.FileNotFoundException] { throw } catch { if ($i -ge 20) { throw }; Start-Sleep -Milliseconds 25 }
+    }
+}
+
+function Write-SshLanText([string]$Path, [string]$Text) {
+    $tmp = "$Path.$([guid]::NewGuid().ToString('N')).tmp"
+    [IO.File]::WriteAllText($tmp, $Text, (New-Object Text.UTF8Encoding $true))
+    try {
+        for ($i = 0; ; $i++) {
+            try {
+                if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) } else { [IO.File]::Move($tmp, $Path) }
+                return
+            } catch { if ($i -ge 20) { throw }; Start-Sleep -Milliseconds 25 }
+        }
+    } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
+}
+
 function Initialize-SshLanDataDirectory {
     $dir = Get-SshLanDataDirectory
     if (-not (Test-Path -LiteralPath $dir)) {
@@ -51,11 +75,13 @@ function Get-SshLanSettings {
     Initialize-SshLanDataDirectory | Out-Null
     $path = Get-SshLanConfigPath
     if (-not (Test-Path -LiteralPath $path)) {
-        ($defaults | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $path -Encoding UTF8
+        # two parts of the app may start at once on a new PC: whoever writes the first file, both get the same settings
+        try { Write-SshLanText $path ($defaults | ConvertTo-Json -Depth 4) } catch { }
+        $defaults.identityFile = Resolve-SshLanIdentityName ([string]$defaults.identityFile)
         return [pscustomobject]$defaults
     }
     try {
-        $saved = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        $saved = Read-SshLanText $path | ConvertFrom-Json
         foreach ($key in $defaults.Keys) {
             if ($null -eq $saved.$key) {
                 Add-Member -InputObject $saved -NotePropertyName $key -NotePropertyValue $defaults[$key] -Force
@@ -89,8 +115,9 @@ function Start-SshLanPowerShell {
 
 function Get-SshLanVersion {
     $file = Join-Path (Get-SshLanPackageRoot) 'VERSION'
-    if (Test-Path -LiteralPath $file) { return (Get-Content -LiteralPath $file -TotalCount 1).Trim() }
-    return 'dev'
+    if (-not (Test-Path -LiteralPath $file)) { return 'dev' }
+    # empty or locked for a moment while a new build is being copied in: no answer, not an error
+    try { return "$(Get-Content -LiteralPath $file -TotalCount 1 -ErrorAction Stop)".Trim() } catch { return '' }
 }
 
 # RFC 1918 ranges: 10.x, 172.16-31.x, 192.168.x
@@ -127,8 +154,9 @@ function Get-SshLanIpChange([string]$Current, [string]$StatePath = '') {
 function Get-SshLanLocalCidr {
     $ip = Get-SshLanPrimaryLanIp
     if (-not $ip) { return $null }
-    $a = Get-NetIPAddress -AddressFamily IPv4 -IPAddress $ip -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($a) { return ConvertTo-SshLanCidr $ip $a.PrefixLength }
+    foreach ($nic in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        foreach ($a in $nic.GetIPProperties().UnicastAddresses) { if ($a.Address.ToString() -eq $ip) { return ConvertTo-SshLanCidr $ip $a.PrefixLength } }
+    }
 }
 
 # "50" or "192.168.1.50" -> a full address on this PC's LAN; refuses the router, the network and broadcast addresses, other subnets
@@ -171,6 +199,8 @@ function Select-SshLanPrimaryIp([object[]]$Candidates) {
             { param($x) (& $lanCard $x) -and -not $x.SkipAsSource -and $x.HasGateway },
             { param($x) (& $lanCard $x) -and -not $x.SkipAsSource },
             { param($x) -not $x.SkipAsSource -and "$($x.InterfaceAlias) $($x.Description)" -notmatch $virtual },
+            # a virtual switch that has taken over the real card (Hyper-V "External") is the one the router serves
+            { param($x) -not $x.SkipAsSource -and $x.HasGateway },
             { param($x) & $lanCard $x },
             { param($x) $true })) {
         $hit = @($c | Where-Object { & $pick $_ })[0]
@@ -180,6 +210,64 @@ function Select-SshLanPrimaryIp([object[]]$Candidates) {
 
 # temporary extra addresses on this PC (added with SkipAsSource by set-lan-ip.ps1 -Extra)
 function Get-SshLanExtraIps {
-    return @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-        Where-Object { $_.SkipAsSource -and (Test-SshLanPrivateIp $_.IPAddress) } | ForEach-Object { $_.IPAddress })
+    return @(Get-SshLanNet NetIPAddress 'AddressFamily = 2 AND SkipAsSource = TRUE' | Where-Object { Test-SshLanPrivateIp $_.IPAddress } | ForEach-Object { [string]$_.IPAddress })
+}
+
+# What Get-NetIPAddress, Get-NetNeighbor, Get-NetRoute and Get-NetFirewallRule answer, asked of the same part of Windows directly. Those commands
+# come in modules that use 70 to 150 MB of memory once while they load, in every worker again, and each time that is tidied up the whole
+# program stands still: 0.1 to 0.27 s, ten times in the first seconds after the start (measured)
+function Get-SshLanNet([string]$Class, [string]$Where = 'AddressFamily = 2') {
+    return @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName "MSFT_$Class" -Filter $Where -ErrorAction SilentlyContinue)
+}
+# Windows' neighbour table, with the names its command gives the states
+function Get-SshLanNeighbors {
+    $states = 'Unreachable', 'Incomplete', 'Probe', 'Delay', 'Stale', 'Reachable', 'Permanent'
+    return @(foreach ($n in Get-SshLanNet NetNeighbor) { [pscustomobject]@{ IPAddress = [string]$n.IPAddress; LinkLayerAddress = [string]$n.LinkLayerAddress; State = [string]$states[[int]$n.State] } })
+}
+# who a firewall rule lets in; $null when there is no such rule
+function Get-SshLanRuleFrom([string]$Name) {
+    $rule = @(Get-SshLanNet NetFirewallRule "InstanceID = '$Name'")[0]
+    if (-not $rule) { return $null }
+    return , @(Get-CimAssociatedInstance -InputObject $rule -ResultClassName MSFT_NetAddressFilter -ErrorAction SilentlyContinue | ForEach-Object { $_.RemoteAddress } | ForEach-Object { "$_" })
+}
+
+# the address other machines on the home LAN see this PC at. Here and not in ssh-lan.ps1, because set-lan-ip.ps1 runs on its own
+function Get-SshLanPrimaryLanIp {
+    $cands = New-Object System.Collections.Generic.List[object]
+    $perNic = @{}
+    foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        if ($nic.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
+        if ($nic.NetworkInterfaceType -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback) { continue }
+        $props = $nic.GetIPProperties()
+        $hasGw = [bool]@($props.GatewayAddresses | Where-Object {
+                $_.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork -and $_.Address.ToString() -ne '0.0.0.0' }).Count
+        foreach ($addr in $props.UnicastAddresses) {
+            if ($addr.Address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { continue }
+            $ip = $addr.Address.ToString()
+            if ((Test-SshLanPrivateIp $ip) -and $ip -notmatch '^169\.254\.') {
+                $cands.Add([pscustomobject]@{ IPAddress = $ip; InterfaceAlias = $nic.Name; Description = $nic.Description; HasGateway = $hasGw; SkipAsSource = $false })
+                $perNic[$nic.Name] = 1 + [int]$perNic[$nic.Name]
+            }
+        }
+    }
+    # an extra address only exists beside a real one on the same card, so a PC without two on one card skips the slow question
+    if (@($perNic.Values | Where-Object { $_ -gt 1 }).Count) {
+        $skip = @(Get-SshLanExtraIps)
+        foreach ($c in $cands) { $c.SkipAsSource = $skip -contains $c.IPAddress }
+    }
+    return Select-SshLanPrimaryIp $cands.ToArray()
+}
+
+# an account name on Windows, Linux or macOS. Windows allows spaces and Thai letters, and a company account comes with its domain in
+# front (DOMAIN\name). It never starts like an option of ssh, and holds nothing a shell would act on
+$script:SshLanUserRx = '(?:[A-Za-z0-9][A-Za-z0-9.-]{0,62}\\)?[\p{L}\p{M}\p{Nd}_][\p{L}\p{M}\p{Nd}._ -]{0,63}(?<! )'
+function Test-SshLanUserName([string]$User) { return [bool]($User -match "^(?:$($script:SshLanUserRx))$") }
+# user@machine, or a machine alone
+function Test-SshLanTargetText([string]$Text) { return [bool]($Text -match "^(?:$($script:SshLanUserRx)@)?[A-Za-z0-9][A-Za-z0-9.-]*$") }
+
+# the name other machines log in to this PC with: a company account needs its domain, one of this PC only does not
+function Get-SshLanLoginName {
+    $dom, $name = ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -split '\\', 2
+    if ($name -and $dom -ne $env:COMPUTERNAME -and (Test-SshLanUserName "$dom\$name")) { return "$dom\$name".ToLowerInvariant() }
+    return $env:USERNAME
 }
