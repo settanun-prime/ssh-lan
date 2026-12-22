@@ -4,9 +4,14 @@ permissions: { contents: read }
 jobs:
   trace:
     runs-on: windows-latest
-    strategy: { fail-fast: false, matrix: { n: [1, 2] } }
+    strategy: { fail-fast: false, matrix: { n: [base, lowgc, normalprio, lowgcnormal] } }
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - shell: powershell
-        run: powershell -NoProfile -STA -ExecutionPolicy Bypass -File tests\perf\ui-bench.ps1 -AppRoot "$PWD" -Out "$PWD\out.json" -Trace
+        run: |
+          function sub($f, $a, $b) { $t = [IO.File]::ReadAllText("$PWD\$f"); if (-not $t.Contains($a)) { throw $a }; [IO.File]::WriteAllText("$PWD\$f", $t.Replace($a, $b), (New-Object Text.UTF8Encoding $true)) }
+          $n = '${{ matrix.n }}'
+          if ($n -like 'lowgc*') { sub 'scripts\app.ps1' "try { [Threading.Thread]::CurrentThread.Priority = 'AboveNormal' } catch { }" "[Threading.Thread]::CurrentThread.Priority = 'AboveNormal'; [Runtime.GCSettings]::LatencyMode = 'SustainedLowLatency'; Write-Host ('gc ' + [Runtime.GCSettings]::LatencyMode)" }
+          if ($n -like '*normal*') { sub 'scripts\job-ui.ps1' "'BelowNormal'" "'Normal'" }
+          powershell -NoProfile -STA -ExecutionPolicy Bypass -File tests\perf\ui-bench.ps1 -AppRoot "$PWD" -Out "$PWD\out.json" -Trace

@@ -1333,17 +1333,28 @@ $script:MapWork = {
         @{ Devices = @($Rows); Peers = @($Data.Peers); Audit = $Data.Audit; Local = $Data.Local; Ssh = $Data.Ssh; Model = $model; Sig = (Get-SshLanMapSignature $model); Layout = $layout; LayoutKey = "$view|$groupBy|$width" }
     }
     if ($data) { return (& $draw $devices $data) }
-    $facts = @{ Peers = @(); Audit = $null; Local = $null; Ssh = $null }
+    $none = @{ Peers = @(); Audit = $null; Local = $null; Ssh = $null }
     if (-not @($devices).Count) {
         $script:sent = 0
         # nothing on screen yet: draw the machines of the last scan at once, then the ones that answer, while the scan goes on
         $devices = @(Find-SshLanLanDevices '' $(if ($first) { {
             param($r)
-            if (@($r).Count -and $script:sent -lt 2) { $script:sent++; Send-Ui 'map' (& $draw $r $facts) }
+            if (@($r).Count -and $script:sent -lt 2) { $script:sent++; Send-Ui 'map' (& $draw $r $(if ($box.Facts) { $box.Facts } else { $none })) }
         } } else { $null }))
     }
-    $facts = @{ Peers = @(Get-SshLanTailscalePeers); Audit = (Get-SshLanLatestAudit); Local = (Get-SshLanLocalKindFacts); Ssh = (Get-SshLanSshTraffic) }
-    & $draw $devices $facts
+    [void]$box.Ready.WaitOne(30000)
+    & $draw $devices $(if ($box.Facts) { $box.Facts } else { $none })
+}
+
+# what the picture needs besides the machines: Tailscale, the last audit, SSH logins, this PC's own kind. Read while the scan runs,
+# not after it. What this PC is does not change while the app is open, so that part is read once
+$script:MapFacts = {
+    try {
+        $box.Facts = @{
+            Peers = @(Get-SshLanTailscalePeers); Audit = (Get-SshLanLatestAudit)
+            Local = $(if ($local) { $local } else { Get-SshLanLocalKindFacts }); Ssh = (Get-SshLanSshTraffic)
+        }
+    } finally { [void]$box.Ready.Set() }
 }
 
 # $Devices given = those machines, no scan. -Keep = the data already read, only the picture is worked out again
@@ -1358,9 +1369,10 @@ function Start-MapRefresh([object[]]$Devices, [switch]$Keep) {
     }
     $script:MapQuiet = [bool]$Keep
     $script:MapStarted = Get-Date
+    $box = [hashtable]::Synchronized(@{ Facts = $null; Ready = New-Object Threading.ManualResetEvent $false })
     $script:MapPs = Start-UiWork $script:MapWork @{
         devices = @($Devices | Where-Object { $_ }); view = $script:MapView; groupBy = $script:MapGroupBy; width = (Get-MapLayoutWidth)
-        first = -not $script:MapModel; data = $(if ($Keep) { $script:MapData } else { $null })
+        first = -not $script:MapModel; data = $(if ($Keep) { $script:MapData } else { $null }); box = $box
     } {
         param($j)
         $script:MapPs = $null
@@ -1376,6 +1388,7 @@ function Start-MapRefresh([object[]]$Devices, [switch]$Keep) {
         if ($script:MapAgain) { Start-MapRefresh $script:MapDevices -Keep }
     } { param($Kind, $Data) if ($Kind -eq 'map' -and $script:MapWin) { Set-MapModel $Data -Early } }
     if ($Keep) { return }
+    [void](Start-UiWork $script:MapFacts @{ box = $box; local = $(if ($script:MapData) { $script:MapData.Local } else { $null }) })
     if (-not $script:MapTimer) {
         $script:MapTimer = New-Object Windows.Threading.DispatcherTimer
         $script:MapTimer.Interval = [TimeSpan]::FromMilliseconds(500)

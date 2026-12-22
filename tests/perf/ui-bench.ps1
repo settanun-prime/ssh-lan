@@ -113,6 +113,11 @@ if ($Trace) {
                 $m = Get-SshLanTopologyModel $rows $null @() $k $null $null $l; $c = $w.ElapsedMilliseconds; $y = Get-SshLanTopologyLayout $m 'link' '' 900; $d = $w.ElapsedMilliseconds; $s = Get-SshLanMapSignature $m
                 "kinds $a links $b model $c layout $d signature $($w.ElapsedMilliseconds)"
             }
+            foreach ($i in 1..2) {
+                $w = [Diagnostics.Stopwatch]::StartNew(); [void](Get-SshLanTailscalePeers); $a = $w.ElapsedMilliseconds; [void](Get-SshLanLatestAudit); $b = $w.ElapsedMilliseconds; [void](Get-SshLanLocalKindFacts); $c = $w.ElapsedMilliseconds; [void](Get-SshLanSshTraffic)
+                "tailscale $a audit $b local $c ssh $($w.ElapsedMilliseconds)"
+                $w.Restart(); [void](Find-SshLanLanDevices '' { param($r) "  rows after $($w.ElapsedMilliseconds)" | Out-Null }); "scan $($w.ElapsedMilliseconds)"
+            }
         } @{ rows = $script:FakeRows } { param($j) $j.Result | ForEach-Object { Write-Host "  $_" }; Write-Host "  $($j.Error)"; $script:TraceJob = $null } } { -not $script:TraceJob }
     & $add 'x_end' { $script:Finish.Invoke() } { $true }
 }
@@ -177,7 +182,7 @@ $script:Drive.Add_Tick({
                     $c = Get-Command $n -CommandType Function -ErrorAction SilentlyContinue
                     if (-not $c) { Write-Host "no $n"; continue }
                     $script:Orig[$n] = $c.ScriptBlock
-                    Set-Item "function:script:$n" ([scriptblock]::Create("`$xs = [Heart]::Now; `$xc = [Heart]::Cpu; try { & `$script:Orig['$n'] @args } finally { `$xd = [Heart]::Now - `$xs; if (`$xd -gt 20 -or '$n' -in 'Set-MapModel', 'Start-MapRefresh', 'Start-UiJobNow', 'Step-MapDraw') { Write-Host ('  {0,7:0} {1} took {2:0} cpu {3:0}' -f (`$xs - `$script:LoadedH), '$n', `$xd, ([Heart]::Cpu - `$xc)) } }"))
+                    Set-Item "function:script:$n" ([scriptblock]::Create("`$xs = [Heart]::Now; `$xc = [Heart]::Cpu; `$xg = [GC]::CollectionCount(0), [GC]::CollectionCount(2); try { & `$script:Orig['$n'] @args } finally { `$xd = [Heart]::Now - `$xs; if (`$xd -gt 20 -or '$n' -in 'Set-MapModel', 'Start-MapRefresh', 'Start-UiJobNow', 'Step-MapDraw') { Write-Host ('  {0,7:0} {1} took {2:0} cpu {3:0} gc {4} {5}' -f (`$xs - `$script:LoadedH), '$n', `$xd, ([Heart]::Cpu - `$xc), ([GC]::CollectionCount(0) - `$xg[0]), ([GC]::CollectionCount(2) - `$xg[1])) } }"))
                 }
             }
         }
