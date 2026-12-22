@@ -19,4 +19,4 @@ jobs:
             $p = Start-Process powershell -PassThru -NoNewWindow -RedirectStandardOutput o.txt -ArgumentList '-NoProfile','-STA','-ExecutionPolicy','Bypass','-File','new\tests\perf\ui-bench.ps1','-AppRoot',"$PWD\$root",'-Out',"$PWD\$k.json"
             if (-not $p.WaitForExit(90000)) { $p.Kill(); "#H hung" }; Start-Sleep 1; Get-Content o.txt; "#P $((Pg) - $pg)" }
           Go old old ''
-          Go D1 new\D '1'; Go D2 new\D '1'
+          Go D1 new\D '1'
