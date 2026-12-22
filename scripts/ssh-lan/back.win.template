@@ -16,9 +16,11 @@ $t=$t.Remove($b.Index,$b.Length).Insert($b.Index,$v)}
 else{$l=@("Host $n","  HostName $a","  User $u","  IdentityFile ~/.ssh/$i",'  IdentitiesOnly yes','  StrictHostKeyChecking accept-new');if($m){$l+="  $m"}
 $l=($l -join "`r`n")+"`r`n";$g=[regex]::Match($t,'(?im)^[ \t]*(Host[ \t][^\r\n]*[*?]|Match[ \t])')
 if($g.Success){$t=$t.Insert($g.Index,"$l`r`n")}else{$t=$t.TrimEnd();if($t){$t+="`r`n`r`n"};$t+=$l}}
-[IO.File]::WriteAllText($c,$t)
+[IO.File]::WriteAllText($c,$t);$b=B $n
 if($h){$j="$d\known_hosts";if(Test-Path $j){ssh-keygen -R $a *>$null};Add-Content $j "`r`n$a $h" -Encoding ascii}
 }elseif(-not $b.Success){"SSHLAN name= ip=$a rc=-2 from=$w";exit}
 elseif((HN $b) -ne $a -and -not($f -and $b.Value -match (&$e $f))){"SSHLAN name=$n ip=$a rc=-3 from=$w";exit}
+$q=New-Object Net.Sockets.TcpClient;$z='';try{if(-not $q.ConnectAsync((HN $b),22).Wait(6000)){$z='TimedOut'}}catch{$z="$($_.Exception.GetBaseException().SocketErrorCode)"};$q.Close()
+if($z){"SSHLAN name=$n ip=$a rc=255 from=$w",$z;exit}
 $o=@(ssh -n -o BatchMode=yes -o ConnectTimeout=6 $n exit 2>&1|%{"$_"})
 "SSHLAN name=$n ip=$a rc=$LASTEXITCODE from=$w";$o

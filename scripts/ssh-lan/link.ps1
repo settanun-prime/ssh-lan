@@ -13,11 +13,11 @@ function Get-SshLanLinkFault([int]$Code, [string]$Text) {
     if ($Text -match '(?i)Bad owner or permissions|UNPROTECTED PRIVATE KEY|bad permissions|Bad configuration option|bad configuration options') { return 'files' }
     if ($Text -match '(?i)Too many authentication failures') { return 'key' }
     if ($Text -match '(?i)Permission denied') { return 'key' }
-    if ($Text -match '(?i)Connection refused') { return 'refused' }
+    if ($Text -match '(?i)Connection ?refused') { return 'refused' }
     if ($Text -match '(?i)Could not resolve hostname|Name or service not known') { return 'name' }
-    if ($Text -match '(?i)No route to host|Network is unreachable') { return 'route' }
-    if ($Text -match '(?i)timed out|Unknown error') { return 'timeout' }
-    if ($Text -match '(?i)Connection (reset|closed|aborted)|kex_exchange_identification|banner exchange') { return 'closed' }
+    if ($Text -match '(?i)No route to host|Network is unreachable|(Host|Network)(Unreachable|Down)') { return 'route' }
+    if ($Text -match '(?i)timed ?out|Unknown error') { return 'timeout' }
+    if ($Text -match '(?i)Connection ?(reset|closed|aborted)|kex_exchange_identification|banner exchange') { return 'closed' }
     if ($Code -eq -1) { return 'timeout' }
     return 'other'
 }
@@ -366,7 +366,9 @@ function Set-SshLanProbing([string]$Ip) { [Environment]::SetEnvironmentVariable(
 function Test-SshLanLink($Pair, [string]$Ip, [string]$Os, $Was = $null, [switch]$OutOnly) {
     Set-SshLanProbing $Ip
     try {
-        $out = Test-SshLanLogin $Pair.Alias
+        # one knock first, for a name this app made: Windows' ssh can sit for half a minute on a door that does not answer
+        $door = if ($Pair.Ours) { Get-SshLanPortState $Ip $Pair.Port 3000 } else { 'open' }
+        $out = if ($door -eq 'open') { Test-SshLanLogin $Pair.Alias } else { [pscustomobject]@{ Ok = $false; Fault = $(if ($door -eq 'refused') { 'refused' } else { 'timeout' }); Said = '' } }
         $link = @{ Ip = $Ip; Out = $(if ($out.Ok) { 'ok' } else { $out.Fault }); In = ''; Name = ''; Said = $out.Said }
         # kept now: whatever happens to the way back, this much is known
         Save-SshLanLink $Pair.Alias $link

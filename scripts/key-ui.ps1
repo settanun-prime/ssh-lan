@@ -192,6 +192,8 @@ function Start-KeyExchange {
             # the same identity note a pairing writes: the name belongs to that machine, so a later DHCP move
             # can be proven instead of guessed (the key is read now; empty when the machine is not answering yet)
             $hostKey = if ($pick.Ip) { Get-SshLanRemoteHostKey $pick.Ip 22 } else { '' }
+            # a name that is taken, by another machine or by something of the person's own, is left alone
+            $t.Alias = Get-SshLanFreeAlias $t.Alias $t.HostName $hostKey
             Add-SshLanHostEntry $t.Alias $t.HostName $t.User (Get-SshLanOwnKey) '' $hostKey $pick.HostName
             Add-Log "  ตั้งชื่อเรียกของเครื่องนั้นแล้ว: $($t.Alias)"
             if ($hostKey) { Add-Log "     จำเครื่องนี้ด้วยกุญแจ $hostKey (ย้าย IP แล้วตามให้เอง)" }
