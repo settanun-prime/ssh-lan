@@ -1,0 +1,82 @@
+# Performance
+
+The limits below were taken from published guidance and fixed before any tuning. `tests/perf/` measures the app against
+them on real Windows for every pull request (`.github/workflows/windows-perf.yml`), the version before (v0.6.56) first and the
+current one after it on the same machine, three machines each time. A limit that is missed, or was not measured, fails the check.
+
+## Results
+
+| What | Before | Now | Limit | Where the limit comes from |
+|---|---:|---:|---:|---|
+| App start to a usable window | 989 - 1,272 | 1,058 - 1,393 | 3,000 | Microsoft: launch in 3 s or less |
+| Window shown to every control ready | 2,183 - 4,401 | 86 - 159 | 3,000 | Microsoft: launch in 3 s or less |
+| Click to the first change on screen | 18.2 - 28.4 | 21.3 - 24.1 | 100 | NN/g: 0.1 s feels instant; RAIL: respond within 100 ms |
+| Longest freeze: first seconds after start | 2,298 - 3,662 | 132 - 225 (**over the limit in 2 of 3**) | 200 | Microsoft: a fast interaction takes 200 ms at most |
+| Longest freeze: first scan and map | 143 - 194 | 57 - 163 | 200 | same |
+| Longest freeze: **Test this PC** | 148 - 220 | 43 - 71 | 200 | same |
+| Longest freeze: find SSH hosts | 1,046 - 1,110 | 44 - 58 | 200 | same |
+| Longest freeze: draw a 30-device map | 228 - 459 | 47 - 62 | 200 | same |
+| Longest freeze: select a device | 299 - 340 | 64 - 83 | 200 | same |
+| Longest freeze: resize the window | 92 - 136 | 48 - 51 | 200 | same |
+| Longest freeze: open the scan window | 201 - 248 | 79 - 123 | 200 | same |
+| Longest freeze: open SSH to a machine that is off | 951 - 983 | 38 - 65 | 200 | same |
+| Longest freeze: diagnose a machine that is off | 10,726 - 14,257 | 30 - 49 | 200 | same |
+| Longest freeze: run a command on a machine that is off | 8,098 - 8,148 | 33 - 49 | 200 | same |
+| Longest freeze: start an invite | 1,571 - 1,720 | 47 - 53 | 200 | same |
+| Longest freeze: stop an invite | 250 - 328 | 51 - 54 | 200 | same |
+| Draw a 30-device map, first time | 1,051 - 1,402 | 402 - 531 (**over the limit in 1 of 3**) | 500 | Microsoft: a typical interaction takes 500 ms at most |
+| Switch the map to groups | 441 - 605 | 119 - 160 | 500 | same |
+| Switch the map to connections | 486 - 725 | 186 - 250 | 500 | same |
+| Open the scan window | 250 - 560 | 130 - 156 | 1,000 | Microsoft: a responsive interaction takes 1 s at most |
+| Time between frames while something moves, 95th percentile | 32.3 - 32.5 | 29.5 - 31.5 (**over the limit in 3 of 3**) | 16.7 | RAIL and Microsoft: 60 frames a second |
+| First machines listed (30 pretend machines) | 16,715 - 16,883 | 405 - 567 | 1,000 | NN/g: 1 s keeps the train of thought |
+| Whole scan (30 pretend machines, a /24) | 16,715 - 16,883 | 2,448 - 2,767 | 10,000 | NN/g: 10 s is the limit of attention; Microsoft: 10 s at most |
+| Whole scan of the build machine's own network | 20,670 - 42,967 | 4,607 - 4,780 | 10,000 | same |
+| App start to a finished map of that network | 34,514 - 52,713 | 7,971 - 10,094 (**over the limit in 1 of 3**) | 10,000 | same |
+
+Times are in milliseconds. Measured on December 22, 2026 at commit `fa8b3df`, on three separate `windows-latest` machines from GitHub (no graphics
+card, no monitor). Each line gives the lowest and the highest of the three, because those machines differ by up to half in speed.
+
+### Not there yet
+
+- **Time between frames.** About 1 frame in 15 comes late on these machines, and the limit allows 1 in 20. The version before drew 31 frames a second, this
+  one 62. A window with nothing but a moving dot was inside the limit in 5 of 6 readings on the same machines. Not measured on a PC with a graphics card.
+- **First seconds after the start.** The longest freeze is around the limit: PowerShell compiles each function the first time it runs. Start-up is split into
+  small steps for that reason (`Add-UiLater` in `scripts/job-ui.ps1`).
+- **First drawing of a 30-device map** and **a finished map of a network with 180 machines that all answer** pass on a faster machine and go slightly over on a slower one.
+
+At commit `e40e07c` one of the three machines was inside every limit.
+
+Processor use while the app sits open with a 30-device map: 120 to 177 % of one core before, 10 to 13 % now. No published limit
+exists for this, so it is only reported.
+
+## Where the limits come from
+
+- Microsoft, [UX goals by interaction](https://learn.microsoft.com/en-us/windows/apps/performance/responsive) and
+  [planning and measuring performance](https://learn.microsoft.com/en-au/windows/apps/develop/performance/planning-measuring-performance):
+  fast up to 200 ms, typical up to 500 ms, responsive up to 1 s, launch up to 3 s, captive up to 10 s, animation at 60 frames a second.
+- Google, [the RAIL model](https://web.dev/articles/rail): answer input within 100 ms, keep each piece of work under 50 ms, a frame every 16 ms.
+- Nielsen Norman Group, [time scales in UX](https://www.nngroup.com/articles/powers-of-10-time-scales-in-ux/): 0.1 s feels instant, 1 s keeps
+  the train of thought, 10 s is the limit of attention.
+
+## How each number is taken
+
+- **Longest freeze**: a second thread asks the window's thread for an answer every few milliseconds, at the priority of a mouse click. The
+  longest wait it saw is the number. 95 % of the waits must also stay under 50 ms.
+- **Time between frames**: the time between two of WPF's frame callbacks while the app's own progress bar moves over a 30-device map. The
+  build machine's display clock runs at 64 frames a second. The same count on a window with nothing but one moving dot is recorded beside it, as the best that
+  machine can do: `frame_empty_p95_ms`.
+- **Scan of 30 pretend machines**: `tests/perf/fake-lan.ps1` gives the machine 30 extra addresses that answer SSH and web requests, and the
+  scan has to find all 30 with their SSH banner and page title.
+- Window animations are switched on for the measurement. Windows Server has them off, a PC has them on, and they cost time.
+
+## Run it yourself
+
+It changes network settings (30 extra addresses on a loopback adapter), so use a machine you can throw away.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tests\perf\run.ps1 -Old C:\path\to\old\version -New . -OutDir out
+powershell -ExecutionPolicy Bypass -File tests\perf\check.ps1 -Dir out -Kind ui   # or launch, scan
+```
+
+`tests/perf/ui-bench.ps1` also prints which script line held the window for every wait over 100 ms.
