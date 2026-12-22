@@ -17,6 +17,14 @@ foreach ($i in 1..$Runs) {
     $firstMs += $(if ($script:first -ge 0) { $script:first } else { [int]$sw.ElapsedMilliseconds })
     $n = @($rows | Where-Object { $_.Online -and $_.Ports -contains 22 -and "$($_.Evidence)" -match 'OpenSSH' -and "$($_.Evidence)" -match 'Fake device' }).Count
 }
-$rows | Where-Object { $_.Ip -match '\.(1|2|3|29|30|31|32|100|101|200)$' } | ForEach-Object { Write-Host "$($_.Ip) on=$($_.Online) ports=$($_.Ports -join ',') ttl=$($_.Ttl) $($_.Evidence)" }
-@{ scan_total_ms = @($ms | Sort-Object)[[int][Math]::Floor($Runs / 2)]; scan_runs_ms = $ms; scan_first_rows_ms = @($firstMs | Sort-Object)[[int][Math]::Floor($Runs / 2)]; scan_first_runs_ms = $firstMs; scan_found = $n; scan_rows = $rows.Count } | ConvertTo-Json | Set-Content -LiteralPath $Out -Encoding UTF8
+$rows | Where-Object { $_.Ip -match '\.(1|2|30|31)$' } | ForEach-Object { Write-Host "$($_.Ip) on=$($_.Online) ports=$($_.Ports -join ',') ttl=$($_.Ttl) $($_.Evidence)" }
+# and the machine's own network: whatever really answers there (on a build machine more than a hundred addresses answer)
+$busy = @(); $busyRows = 0
+foreach ($i in 1..2) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $busyRows = @(Find-SshLanLanDevices '' | Where-Object { $_.Online }).Count
+    $busy += [int]$sw.ElapsedMilliseconds
+}
+[pscustomobject]@{ scan_total_ms = @($ms | Sort-Object)[[int][Math]::Floor($Runs / 2)]; scan_runs_ms = "$ms"; scan_first_rows_ms = @($firstMs | Sort-Object)[[int][Math]::Floor($Runs / 2)]; scan_first_runs_ms = "$firstMs"
+    scan_found = $n; scan_rows = @($rows).Count; own_net_scan_ms = ($busy | Measure-Object -Maximum).Maximum; own_net_runs_ms = "$busy"; own_net_online = $busyRows } | ConvertTo-Json | Set-Content -LiteralPath $Out -Encoding UTF8
 Get-Content -LiteralPath $Out -Raw

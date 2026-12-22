@@ -2,13 +2,13 @@
 # on 22 and a small web page on 80, each after a realistic delay. Needs admin. Used only by the measurements, never by the app.
 param([int]$Hosts = 30, [string]$Base = '10.99.0', [int]$DelayMs = 150, [switch]$AddressesOnly)
 $ErrorActionPreference = 'Stop'
-foreach ($i in 1..$Hosts) {
-    if (-not (Get-NetIPAddress -IPAddress "$Base.$i" -ErrorAction SilentlyContinue)) {
-        New-NetIPAddress -InterfaceIndex 1 -IPAddress "$Base.$i" -PrefixLength 32 -SkipAsSource $false | Out-Null
-    }
-}
+if (-not $AddressesOnly) { foreach ($s in 'W3SVC', 'sshd') { Get-Service $s -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Running' } | Stop-Service -Force } }
+# one netsh for all of them: New-NetIPAddress takes seconds for each address
+$list = [IO.Path]::GetTempFileName()
+1..$Hosts | ForEach-Object { "interface ipv4 add address 1 $Base.$_ 255.255.255.255 store=active skipassource=false" } | Set-Content -LiteralPath $list -Encoding ascii
+netsh -f $list | Out-Null
+Remove-Item -LiteralPath $list
 if ($AddressesOnly) { return }
-foreach ($s in 'W3SVC', 'sshd') { Get-Service $s -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Running' } | Stop-Service -Force }
 Add-Type -TypeDefinition @'
 using System; using System.Net; using System.Net.Sockets; using System.Text; using System.Threading;
 public static class FakeLan {
