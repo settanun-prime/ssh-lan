@@ -122,12 +122,10 @@ if ($Trace) {
         [Windows.Shell.WindowChrome]::SetWindowChrome($XC, [Windows.Shell.WindowChrome]::GetWindowChrome($window).Clone()); $XC.WindowStyle = $window.WindowStyle
         $XK.Background = [Windows.Media.Brushes]::Black
         foreach ($w in $XW, $XC, $XK) { $w.Show(); $w.Hide() } } { $true }
-    foreach ($round in 1..3) {
+    foreach ($round in 1..4) {
         & $add "x_a$round" { $window.WindowState = 'Normal'; $window.Show(); [Heart]::FramesOn() } $five
         & $add "x_b$round" { & $say 'app'; $window.WindowState = 'Minimized'; $XW.Show(); [Heart]::FramesOn() } $five
-        & $add "x_c$round" { & $say '  dot, plain window'; $XW.Hide(); $XC.Show(); [Heart]::FramesOn() } $five
-        & $add "x_d$round" { & $say '  dot, window with the app chrome'; $XC.Hide(); $script:Kept = $window.Content; $window.Content = $null; $XK.Content = $script:Kept; $XK.Show(); [Heart]::FramesOn() } $five
-        & $add "x_e$round" { & $say '  app content in a plain window'; $XK.Hide(); $XK.Content = $null; $window.Content = $script:Kept } { $true }
+        & $add "x_c$round" { & $say '  dot, plain window'; $XW.Hide(); $window.WindowState = 'Normal' } { $true }
     }
     & $add 'x_last' { [Heart]::Paused = $false; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20) } { $true }
     & $add 'x_end' { $script:Finish.Invoke() } { $true }

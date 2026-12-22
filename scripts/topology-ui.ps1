@@ -1344,6 +1344,10 @@ $script:MapWarm = {
                 $d = [Windows.Shapes.Ellipse]::new(); $d.Width = 10; $d.Fill = New-MapBrush '#4ADE80'; $d.HorizontalAlignment = 'Right'; $d.VerticalAlignment = 'Top'; $d.Margin = '0,6,6,0'
                 $g = [Windows.Controls.Grid]::new(); [void]$g.Children.Add($d); $g.Cursor = 'Hand'; $g.Add_MouseEnter($script:MapNodeEnter)
             }
+            'box' {
+                $b = [Windows.Controls.Border]::new(); $b.Width = 9; $b.CornerRadius = [Windows.CornerRadius]::new(12); $b.BorderThickness = [Windows.Thickness]::new(1); $b.Background = New-MapBrush '#151C2C'; $b.BorderBrush = New-MapBrush '#2A3348'
+                $b.RenderTransform = [Windows.Media.TranslateTransform]::new(); $b.Add_MouseLeave($script:MapNodeLeave); $b.Add_MouseLeftButtonUp($script:MapNodeClick); Add-MapChild $b 0 0 5
+            }
             'line' { $l = [Windows.Shapes.Line]::new(); $l.X1 = 1; $l.StrokeThickness = 2; $l.StrokeDashArray = New-MapDash '1,4'; $l.Stroke = New-MapBrush '#8F9BB3'; Add-MapChild $l 0 0 1 }
             'anchors' { Add-MapAnchors @{ internet = @{ X = 0; Y = 0; W = 9; H = 9 }; router = @{ X = 0; Y = 0; W = 9; H = 9 } } }
             'edge' { Add-MapEdge @{ Style = 'unknown'; X1 = 0; Y1 = 0; X2 = 9; Y2 = 9; Points = @(@(0, 0), @(9, 9)) } 0 $true }
@@ -1358,7 +1362,7 @@ function Start-MapFirstScan {
     (Find-Map 'MapEmpty').Visibility = 'Visible'
     Add-UiLater { if ($script:MapWin) { Start-MapLoadMotion } }
     Add-UiLater { if ($script:MapWin -and -not $script:MapPs) { Start-MapRefresh $script:MapDevices } }
-    foreach ($w in 'text', 'motion', 'shape', 'line', 'anchors', 'edge', 'node') { Add-UiLater $script:MapWarm $w }
+    foreach ($w in 'text', 'motion', 'shape', 'box', 'line', 'anchors', 'edge', 'node') { Add-UiLater $script:MapWarm $w }
 }
 
 # the worker's part: rows -> model, signature and layout, so the window's thread only draws

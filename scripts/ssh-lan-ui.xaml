@@ -310,33 +310,40 @@
     <TextBlock x:Name="StrAskRemove" Visibility="Collapsed" Text="ปิดการรับ SSH บนเครื่องนี้หรือไม่"/>
 
     <Border x:Name="MainCard">
-      <Border.Background>
-        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-          <GradientStop Color="#151C2C" Offset="0"/>
-          <GradientStop Color="#0E121B" Offset="0.55"/>
-          <GradientStop Color="#0B0E15" Offset="1"/>
-        </LinearGradientBrush>
-      </Border.Background>
       <Grid ClipToBounds="True">
-        <!-- soft ambient glow. Still: one that breathes makes the whole window redraw all day -->
-        <Ellipse Width="520" Height="520" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-300,150,0"
-                 IsHitTestVisible="False" Opacity="0.75">
-          <Ellipse.Fill>
-            <RadialGradientBrush>
-              <GradientStop Color="#33F5C451" Offset="0"/>
-              <GradientStop Color="#00F5C451" Offset="1"/>
-            </RadialGradientBrush>
-          </Ellipse.Fill>
-        </Ellipse>
-        <Ellipse Width="460" Height="460" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="-190,0,0,-250"
-                 IsHitTestVisible="False" Opacity="1">
-          <Ellipse.Fill>
-            <RadialGradientBrush>
-              <GradientStop Color="#2A4C7DFF" Offset="0"/>
-              <GradientStop Color="#004C7DFF" Offset="1"/>
-            </RadialGradientBrush>
-          </Ellipse.Fill>
-        </Ellipse>
+        <!-- the background: a gradient and two soft glows, kept as one picture. Without the cache every small movement on the window
+             (a pulse on the map, the progress bar) painted all three again underneath it. The glows are still: one that breathes
+             makes the whole window redraw all day -->
+        <Grid IsHitTestVisible="False" ClipToBounds="True">
+          <Grid.CacheMode><BitmapCache/></Grid.CacheMode>
+          <Rectangle>
+            <Rectangle.Fill>
+              <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                <GradientStop Color="#151C2C" Offset="0"/>
+                <GradientStop Color="#0E121B" Offset="0.55"/>
+                <GradientStop Color="#0B0E15" Offset="1"/>
+              </LinearGradientBrush>
+            </Rectangle.Fill>
+          </Rectangle>
+          <Ellipse Width="520" Height="520" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-300,150,0"
+                   IsHitTestVisible="False" Opacity="0.75">
+            <Ellipse.Fill>
+              <RadialGradientBrush>
+                <GradientStop Color="#33F5C451" Offset="0"/>
+                <GradientStop Color="#00F5C451" Offset="1"/>
+              </RadialGradientBrush>
+            </Ellipse.Fill>
+          </Ellipse>
+          <Ellipse Width="460" Height="460" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="-190,0,0,-250"
+                   IsHitTestVisible="False" Opacity="1">
+            <Ellipse.Fill>
+              <RadialGradientBrush>
+                <GradientStop Color="#2A4C7DFF" Offset="0"/>
+                <GradientStop Color="#004C7DFF" Offset="1"/>
+              </RadialGradientBrush>
+            </Ellipse.Fill>
+          </Ellipse>
+        </Grid>
 
         <Grid Margin="22,16,22,16">
           <Grid.RowDefinitions>
