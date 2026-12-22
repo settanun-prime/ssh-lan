@@ -13,7 +13,7 @@ $script:Busy = $false
 
 # compiled once at launch: what is drawn many times over, and the few calls to Windows that PowerShell has no command for
 Add-Type -ReferencedAssemblies @('PresentationFramework', 'PresentationCore', 'WindowsBase', 'System.Xaml', [powershell].Assembly.Location) -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ui-draw.cs'), [Text.Encoding]::UTF8) + [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ssh-lan\dial.cs')))
-[SshLanDraw]::ReadFonts()
+[SshLanDraw]::ReadFonts([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ssh-lan-list.xaml'), [Text.Encoding]::UTF8))
 # same id as the Start Menu shortcut below — without a matching shortcut Win11 shows a blank taskbar icon
 $script:SshLanAppUserModelId = 'SshLan.PrimeStudio'
 $null = [SshLanWindowIdentity]::SetCurrentProcessExplicitAppUserModelID($script:SshLanAppUserModelId)

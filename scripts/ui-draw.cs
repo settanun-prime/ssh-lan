@@ -82,7 +82,8 @@ public static class SshLanDraw {
     // What a window draws with is loaded the first time it is used: fonts, the text engine, animations. After a fresh start of Windows that
     // was a freeze of half a second to two, just as the first machines came up. So it is all used once, on a picture nobody sees and on a
     // thread of its own, while the window is still being made
-    public static void ReadFonts() {
+    public static volatile bool FontsRead;
+    public static void ReadFonts(string table) {
         var t = new System.Threading.Thread(delegate() {
             try {
                 var canvas = new Canvas { Width = 700, Height = 400, Background = Brushes.Black }; int n = 0;
@@ -97,9 +98,24 @@ public static class SshLanDraw {
                         }
                 canvas.Children.Add(new Line { X2 = 90, Y2 = 90, Stroke = Brushes.White, StrokeThickness = 2, StrokeDashArray = new DoubleCollection(new double[] { 4, 3 }) });
                 canvas.Children.Add(new Ellipse { Width = 9, Height = 9, Fill = Brushes.White, Stroke = Brushes.Black, CacheMode = new BitmapCache(2) });
+                foreach (var style in new[] { "wired", "ssh" })
+                    Edge(canvas, new Hashtable { { "Style", style }, { "Dir", "out" }, { "X2", 9 }, { "Y2", 9 }, { "Points", new object[] { new object[] { 0, 0 }, new object[] { 9, 9 } } } }, "#8F9BB3", "4,3", 1, 0, true);
+                Node(canvas, new Hashtable { { "Key", "x" }, { "Name", "x" }, { "Label", "x" }, { "Ip", "192.0.2.1" }, { "Kind", "computer" }, { "Color", "gray" }, { "InLan", true }, { "Online", true }, { "Paired", true }, { "TsIps", new object[0] } },
+                    new Hashtable { { "X", 0 }, { "Y", 0 }, { "W", 120 }, { "H", 90 } }, 0, true, false, true, double.NaN, double.NaN);
+                canvas.Children.Add((UIElement)Row("x", "192.0.2.1", "#4ADE80", null, true)[0]);
                 var typed = new TextBox { Text = "1" }; canvas.Children.Add(typed);
                 var size = new Size(700, 400); canvas.Measure(size); canvas.Arrange(new Rect(size)); typed.Text = "192.0.2.1"; canvas.UpdateLayout();
-                new System.Windows.Media.Imaging.RenderTargetBitmap(700, 400, 96, 96, PixelFormats.Pbgra32).Render(canvas);
+                // one small picture after another: while one is made nothing else of WPF can draw, and all of it in one go was a freeze of up to 0.2 s
+                foreach (UIElement one in canvas.Children) { new System.Windows.Media.Imaging.RenderTargetBitmap(90, 90, 96, 96, PixelFormats.Pbgra32).Render(one); System.Threading.Thread.Sleep(2); }
+            } catch { }
+            FontsRead = true;
+            // the table of machines, once the start is over: the first one that is opened loads 0.3 to 1 s of Windows' own code for tables
+            try {
+                System.Threading.Thread.Sleep(4000);
+                var grid = (DataGrid)System.Windows.Markup.XamlReader.Parse(table); var rows = new List<object>();
+                for (int i = 0; i < 40; i++) { var row = new PSObject(); foreach (var name in new[] { "Dot", "Name", "Ip", "Mac", "Os", "Services", "Alias", "Note", "Evidence" }) row.Properties.Add(new PSNoteProperty(name, name == "Dot" ? "#4ADE80" : "x")); rows.Add(row); }
+                grid.ItemsSource = rows; grid.Measure(new Size(700, 300)); grid.Arrange(new Rect(0, 0, 700, 300)); grid.UpdateLayout();
+                new System.Windows.Media.Imaging.RenderTargetBitmap(90, 90, 96, 96, PixelFormats.Pbgra32).Render(grid);
             } catch { }
             System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown();
         });
@@ -362,7 +378,10 @@ public static class SshLanDraw {
     static Watcher watcher; static long seen; static int asked;
     static readonly long due = System.Diagnostics.Stopwatch.Frequency * 15 / 1000;
     static void Seen(object s, EventArgs e) { System.Threading.Interlocked.Exchange(ref seen, watch.ElapsedTicks); }
-    static bool Late() { return watch.ElapsedTicks - System.Threading.Interlocked.Read(ref seen) >= due; }
+    // not in the first seconds of the app: Windows is still setting up what it draws with, for 0.1 to 0.4 s, and asking for a picture then
+    // makes the window wait for all of that
+    const long SettledMs = 5000;
+    static bool Late() { return watch.ElapsedMilliseconds > SettledMs && watch.ElapsedTicks - System.Threading.Interlocked.Read(ref seen) >= due; }
     static void Ask() {
         System.Threading.Interlocked.Exchange(ref asked, 0);
         if (Late()) foreach (var light in sliding) light.Y = light.Y == 0 ? 0.01 : 0;   // too small to see, enough to have a picture made

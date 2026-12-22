@@ -91,3 +91,20 @@ Assert-equal $rowSelf.Name 'HERE' 'self name untouched'
 
 Remove-Item $env:SSH_LAN_DATA_DIR -Recurse -Force -ErrorAction SilentlyContinue
 'inventory.tests.ps1 OK'
+
+# the rule for the listener is made once and left alone after that; one that was opened wider, moved or switched off is made again
+if (Test-SshLanAdmin) {
+    $kept = Get-NetFirewallRule -Name sshlan-inventory -ErrorAction SilentlyContinue
+    if (-not $kept) {
+        try {
+            Assert-True (-not (Test-SshLanInventoryRule 8766)) 'no rule yet'
+            New-NetFirewallRule -Name sshlan-inventory -DisplayName 'SSH LAN inventory' -Protocol TCP -LocalPort 8766 -Action Allow -RemoteAddress LocalSubnet, '100.64.0.0/10' -Profile Any | Out-Null
+            Assert-True (Test-SshLanInventoryRule 8766) "the rule the app makes is recognised: $(Get-SshLanRuleFrom sshlan-inventory)"
+            Assert-True (-not (Test-SshLanInventoryRule 8767)) 'another port is another rule'
+            Set-NetFirewallRule -Name sshlan-inventory -Enabled False
+            Assert-True (-not (Test-SshLanInventoryRule 8766)) 'switched off is not open'
+            Set-NetFirewallRule -Name sshlan-inventory -Enabled True -RemoteAddress Any
+            Assert-True (-not (Test-SshLanInventoryRule 8766)) 'open to everyone is not the rule the app makes'
+        } finally { Get-NetFirewallRule -Name sshlan-inventory -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
+    }
+}

@@ -40,19 +40,24 @@ card, no monitor). Each line gives the lowest and the highest of the three, beca
 ### What the numbers do not say
 
 - **The very first start** after Windows was started, or on a machine that has never run the app, still freezes for 0.3 to 2.8 seconds: Windows reads .NET and
-  PowerShell from disk. The version before is measured first here, so it pays for that and the current one does not.
+  PowerShell from disk. The version before is measured first here, so it pays for that and the current one does not. Tried on 15 machines that had
+  not run the version before to the end: 11 inside every limit of the window, 4 with one or two freezes of 0.24 to 0.5 s.
 - **Time between frames** is as low as these machines go: a window with nothing but one moving dot gives the same number. While the progress bar slides, the dots
   on the map's lines rest and the bar is what is measured. The dots alone are reported as `frame_dots_p95_ms`, without a limit. Not measured on a PC with a
   graphics card and a monitor.
-- **First seconds after the start**: about 1 warm start in 20 still has one freeze above the limit on these machines.
+- **First seconds after the start**: about 1 start in 15 still has one freeze above the limit on these machines, when a single collection of memory takes 0.3 s
+  or more. `ui-bench.ps1` says so when it happens ("everything stood still").
 
 ### What the start was waiting for
 
-`powershell.exe` is set to stop every thread while .NET collects memory. During the start that was a freeze of 60 to 600 ms about twice a second. Two things ended it:
+`powershell.exe` is set to stop every thread while .NET collects memory. During the start that was a freeze of 60 to 600 ms about twice a second. These ended it:
 
 - `scripts/launcher.cs` starts the app with `COMPlus_gcConcurrent=1`, which is what .NET gives every other desktop app: memory is collected beside the window.
 - Windows' own network commands (`Get-NetIPAddress`, `Get-NetFirewallRule` and the like) take 66 to 149 MB each time a worker loads them. The start asks Windows
   for the same facts directly (`Get-SshLanNet` in `scripts/ssh-lan-common.ps1`).
+- What the window draws with is loaded ahead of time on a thread of its own, one small picture after another (`ReadFonts` in `scripts/ui-draw.cs`). In one
+  piece it kept the window from drawing. The table of machines is loaded the same way four seconds later.
+- The live traffic counters are read every 10 seconds instead of every 2.5 while the progress bar slides: each reading made the bar stutter.
 
 Processor use while the app sits open with a 30-device map: 120 to 177 % of one core before, 10 to 13 % now. No published limit
 exists for this, so it is only reported.

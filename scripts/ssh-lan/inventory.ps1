@@ -240,6 +240,15 @@ $script:SshLanInventoryLoop = {
     }
 }
 
+# the firewall already lets this port in, and from the LAN and Tailscale only
+function Test-SshLanInventoryRule([int]$Port) {
+    $rule = @(Get-SshLanNet NetFirewallRule "InstanceID = 'sshlan-inventory'")[0]
+    if (-not $rule -or [int]$rule.Enabled -ne 1 -or [int]$rule.Action -ne 2) { return $false }
+    $doors = @(Get-CimAssociatedInstance -InputObject $rule -ResultClassName MSFT_NetProtocolPortFilter -ErrorAction SilentlyContinue | ForEach-Object { $_.LocalPort } | ForEach-Object { "$_" })
+    $from = Get-SshLanRuleFrom sshlan-inventory
+    return ($doors.Count -eq 1 -and $doors[0] -eq "$Port" -and @($from).Count -eq 2 -and $from -contains 'LocalSubnet' -and @($from | Where-Object { $_ -match '^100\.64\.0\.0/(10|255\.192\.0\.0)$' }).Count -eq 1)
+}
+
 function Start-SshLanInventoryHub {
     if ($script:SshLanInventoryHub) { return $script:SshLanInventoryHub }
     $binds = @(Get-SshLanInventoryBindAddresses)
@@ -261,7 +270,7 @@ function Start-SshLanInventoryHub {
     }
     try {
         # by a program of its own: loading the firewall commands here would hold the window up while it is starting (Get-SshLanNet)
-        if (Test-SshLanAdmin) {
+        if ((Test-SshLanAdmin) -and -not (Test-SshLanInventoryRule $port)) {
             $rule = "Get-NetFirewallRule -Name sshlan-inventory -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -Name sshlan-inventory -DisplayName 'SSH LAN inventory' -Protocol TCP -LocalPort $port -Action Allow -RemoteAddress LocalSubnet, '100.64.0.0/10' -Profile Any | Out-Null"
             [void](Invoke-SshLanNative (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', (ConvertTo-SshLanEncodedCommand $rule)) 60000)
         }
@@ -293,7 +302,7 @@ function Stop-SshLanInventoryHub {
     while (-not $hub.State.Done -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
     foreach ($l in @($hub.State.Listeners)) { try { $l.Stop() } catch { } }
     try { $hub.Ps.Dispose() } catch { }
-    Get-NetFirewallRule -Name sshlan-inventory -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    if (Get-SshLanNet NetFirewallRule "InstanceID = 'sshlan-inventory'") { Get-NetFirewallRule -Name sshlan-inventory -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
     $script:SshLanInventoryHub = $null
 }
 

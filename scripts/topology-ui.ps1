@@ -839,8 +839,11 @@ function Update-MapFlow {
     if ($hidden) { foreach ($f in @($script:MapFlow.Values)) { if ($f.Dots.Count) { foreach ($d in @($f.Dots)) { [SshLanDraw]::StopDot($d.Tt); (Find-Map 'MapCanvas').Children.Remove($d.El) }; $f.Dots = @(); $f.Sig = '' } } }
     elseif ($script:MapFlowHidden -and -not $hidden) { Update-MapFlowStates $now }
     $script:MapFlowHidden = $hidden
-    # no new sample for over 10 s (tab hidden, reads failing): re-read the states so the dots stop instead of running on the last one
-    if (-not $hidden -and $script:MapFlowNow -and ($now - [datetime]$script:MapFlowNow.Time).TotalSeconds -gt 10 -and ($now - $script:MapFlowSwept).TotalSeconds -gt 2) {
+    # while the progress bar slides the dots rest (ui-draw.cs) and the bar is what the person watches: reading the counters every 2.5 s made
+    # its movement stutter, so they are read less often until it ends
+    $bar = "$((Find 'BusyBar').Visibility)" -eq 'Visible'
+    # no new sample for a while (tab hidden, reads failing): re-read the states so the dots stop instead of running on the last one
+    if (-not $hidden -and $script:MapFlowNow -and ($now - [datetime]$script:MapFlowNow.Time).TotalSeconds -gt $(if ($bar) { 25 } else { 10 }) -and ($now - $script:MapFlowSwept).TotalSeconds -gt 2) {
         $script:MapFlowSwept = $now
         Update-MapFlowStates $now
     }
@@ -853,7 +856,7 @@ function Update-MapFlow {
         }
         return
     }
-    if (($now - $script:MapFlowLast).TotalSeconds -lt 2.5) { return }
+    if (($now - $script:MapFlowLast).TotalSeconds -lt $(if ($bar) { 10 } else { 2.5 })) { return }
     if ($hidden) { return }
     if (-not $script:MapFlowRs) {
         # a worker that already has the app's functions, when one is free: nothing to open or load
@@ -1005,8 +1008,11 @@ function Select-MapNode([string]$Key) {
 
 function Start-MapLoadMotion([string]$Label = 'กำลังสแกน...') {
     Start-SshLanBusyMotion
-    (Find-Map 'MapEmptyLoad').Visibility = 'Visible'
-    if (Test-MapMotion) { [SshLanDraw]::Slide((Find-Map 'MapEmptySlide'), -36, 96, 1.8) }
+    # it slides already: starting it over is a jump back, and costs 50 to 100 ms
+    if ("$((Find-Map 'MapEmptyLoad').Visibility)" -ne 'Visible') {
+        (Find-Map 'MapEmptyLoad').Visibility = 'Visible'
+        if (Test-MapMotion) { [SshLanDraw]::Slide((Find-Map 'MapEmptySlide'), -36, 96, 1.8) }
+    }
     (Find-Map 'MapStatus').Text = $Label
 }
 
@@ -1022,7 +1028,8 @@ function Stop-MapLoadMotion {
 $script:MapWarm = {
     param($What)
     if (-not $script:MapWin) { return }
-    $script:MapInto = [Windows.Controls.Canvas]::new()
+    # with the window's own font: left to itself, text outside a window goes through every font of Windows to find one with Thai letters
+    $script:MapInto = [Windows.Controls.Canvas]::new(); [Windows.Documents.TextElement]::SetFontFamily($script:MapInto, $window.FontFamily)
     $spot = @{ X = 0; Y = 0; W = 120; H = 90 }
     try {
         switch ($What) {
@@ -1033,6 +1040,7 @@ $script:MapWarm = {
             { $_ -in 'Identity', 'Network', 'Ports', 'Links', 'Safety' } {
                 # the record of a machine, so the first click on one is as quick as the second
                 $script:MapSideInto = [Windows.Controls.StackPanel]::new(); $script:MapInto = $null
+                [Windows.Documents.TextElement]::SetFontFamily($script:MapSideInto, $window.FontFamily)
                 & "Show-MapSide$What" ([pscustomobject]@{ Key = 'warm'; Label = 'x'; Name = 'x'; Names = @(@{ name = 'x'; from = 'x' }); Ip = '192.0.2.1'; Mac = '02-00-00-00-00-01'; Kind = 'computer'; Color = 'gray'; Online = $false; InLan = $true; TsIps = @() })
                 $script:MapSideInto.Measure([Windows.Size]::new(340, 900))
                 return
@@ -1054,13 +1062,17 @@ function Start-MapFirstScan {
     $script:MapWarmQ = [Collections.Generic.Queue[string]]::new([string[]]('text', 'glyph', 'node', 'edge', 'internet', 'Identity', 'Network', 'Ports', 'Links', 'Safety'))
     $script:MapWarmTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $script:MapWarmTimer.Interval = [TimeSpan]::FromMilliseconds(120)
-    $script:MapWarmTimer.Add_Tick({
+    $script:MapWarmStep = [Action]{
+        # the fonts are being read from disk on a thread of their own: the first text drawn here would wait for all of that
+        if (-not [SshLanDraw]::FontsRead) { return }
         if ($script:MapDrawQ -or ($script:MapSideQ -and $script:MapSideQ.Count) -or $script:UiLater.Count) { return }
         # the machines are there already: drawing them has done these
         while ($script:MapWarmQ.Count -and $script:MapEls.Count -and $script:MapWarmQ.Peek() -cmatch '^[a-z]') { [void]$script:MapWarmQ.Dequeue() }
         if ($script:MapWarmQ.Count) { & $script:MapWarm $script:MapWarmQ.Dequeue() }
         if (-not $script:MapWarmQ.Count) { $script:MapWarmTimer.Stop() }
-    })
+    }
+    # at the end of the line, as in Add-UiLater: after a slow piece of the start this is due at once, ahead of a click that came in during it
+    $script:MapWarmTimer.Add_Tick({ [void]$script:MapWarmTimer.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Input, $script:MapWarmStep) })
     $script:MapWarmTimer.Start()
 }
 

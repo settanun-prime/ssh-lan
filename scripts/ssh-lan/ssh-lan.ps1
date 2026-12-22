@@ -527,7 +527,8 @@ function Get-SshLanIpChoices {
         $note = if ([string]$a.IPAddress -eq $primary) { 'ทั้งวง LAN · แนะนำ' } else { "วงของการ์ด $($a.InterfaceAlias) · ไม่ใช่วงบ้าน" }
         Add-Choice (ConvertTo-SshLanCidr $a.IPAddress $a.PrefixLength) $note
     }
-    foreach ($c in @(Get-SshLanRuleFrom sshd-lan)) { Add-Choice ([string]$c) 'ที่เปิดไว้อยู่ตอนนี้' }
+    $now = Get-SshLanRuleFrom sshd-lan   # into a variable: @(...) around the call would keep several addresses together as one
+    foreach ($c in $now) { Add-Choice ([string]$c) 'ที่เปิดไว้อยู่ตอนนี้' }
     Get-SshLanNeighbors |
         Where-Object { $_.State -in 'Reachable', 'Stale', 'Permanent' -and (Test-SshLanAllowListHost ([string]$_.IPAddress) $self $gateways) } |
         ForEach-Object { Add-Choice "$($_.IPAddress)/32" 'เครื่องในเครือข่าย' }

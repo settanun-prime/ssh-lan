@@ -115,7 +115,7 @@
 
     <!-- toolbar: scan, how to look at it, then what can be done with the whole network. Each view brings only its own controls -->
     <WrapPanel Grid.Row="0" Grid.ColumnSpan="2" Margin="0,0,0,6">
-      <Button x:Name="BtnMapScan" Style="{StaticResource MapPrimary}" Margin="0,0,10,6" ToolTip="สแกนวง LAN ใหม่ (F5) ปกติรีเฟรชเองทุก 30 วินาที">
+      <Button x:Name="BtnMapScan" IsEnabled="False" Style="{StaticResource MapPrimary}" Margin="0,0,10,6" ToolTip="สแกนวง LAN ใหม่ (F5) ปกติรีเฟรชเองทุก 30 วินาที">
         <StackPanel Orientation="Horizontal">
           <TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" Margin="0,1,8,0"/>
           <TextBlock Text="สแกนใหม่" VerticalAlignment="Center"/>

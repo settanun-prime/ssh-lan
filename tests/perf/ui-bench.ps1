@@ -18,7 +18,12 @@ public static class Heart {
   static double pending; static readonly List<string> Stacks = new List<string>();
   // which script lines the window's thread is in whenever it has not answered for 90 ms (names what to fix, changes no number)
   public static void Watch(Dispatcher d, System.Management.Automation.Runspaces.Runspace rs) {
-    var t = new Thread(() => { while (!d.HasShutdownStarted) { Thread.Sleep(20); double p = pending; if (p == 0 || Now - p < 90) continue;
+    var t = new Thread(() => { double was = Now; int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
+      while (!d.HasShutdownStarted) { Thread.Sleep(20);
+      // this thread goes before all others: when it was away for long, everything stood still, the program or the machine, and not one piece of work
+      double here = Now; int c0 = GC.CollectionCount(0), c1 = GC.CollectionCount(1), c2 = GC.CollectionCount(2);
+      if (here - was > 90) lock (Stacks) Stacks.Add(string.Format("{0:0} (everything stood still for {1:0} ms; memory collected {2}/{3}/{4} times)", here, here - was, c0 - g0, c1 - g1, c2 - g2));
+      was = here; g0 = c0; g1 = c1; g2 = c2; double p = pending; if (p == 0 || Now - p < 90) continue;
       double at = Now; string txt; try { txt = string.Join(" < ", rs.Debugger.GetCallStack().Take(7).Select(f => f.FunctionName + ":" + f.ScriptLineNumber).ToArray()); } catch (Exception e) { txt = e.GetType().Name; }
       lock (Stacks) Stacks.Add(string.Format("{0:0} (waiting {1:0}) {2}", at, at - p, txt)); } });
     t.IsBackground = true; t.Priority = ThreadPriority.Highest; t.Start();

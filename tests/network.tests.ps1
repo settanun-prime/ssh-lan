@@ -168,6 +168,10 @@ try {
     $cidrs = @(Get-SshLanIpChoices | ForEach-Object { $_.Cidr })
     Assert-True ($cidrs -contains "$ghost/32") "scan hit in choices: $($cidrs -join ',')"
     Assert-True ($cidrs -notcontains "$router/32") 'gateway still out of /32 picks'
+    # a rule that lets in several places gives one line each, not one line with all of them in it
+    function Get-SshLanRuleFrom { return , @('LocalSubnet', '10.9.8.0/255.255.255.0', '10.9.7.6') }
+    $cidrs = @(Get-SshLanIpChoices | ForEach-Object { $_.Cidr })
+    foreach ($c in 'LocalSubnet', '10.9.8.0/24', '10.9.7.6/32') { Assert-True ($cidrs -contains $c) "open now, in the choices: $c of $($cidrs -join ',')" }
 } finally {
     Remove-Item -LiteralPath $env:SSH_LAN_DATA_DIR -Recurse -Force -ErrorAction SilentlyContinue
     $env:SSH_LAN_DATA_DIR = $oldData
