@@ -28,7 +28,7 @@ public static class Heart {
       lock (Stacks) Stacks.Add(string.Format("{0:0} (waiting {1:0}) {2}", at, at - p, txt)); } });
     t.IsBackground = true; t.Priority = ThreadPriority.Highest; t.Start();
   }
-  static double opAt; static int og0, og1, og2; static long omem;
+  static double opAt; static int og0, og1, og2;
   public static void Hook(Dispatcher d) {
     var f = typeof(DispatcherOperation).GetField("_method", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
     d.Hooks.OperationStarted += (s, e) => { opAt = Now; og0 = GC.CollectionCount(0); og1 = GC.CollectionCount(1); og2 = GC.CollectionCount(2); };
