@@ -1,0 +1,19 @@
+﻿# runs every measurement for the old and the new code on this machine, one after the other
+param([string]$Old = '', [Parameter(Mandatory)][string]$New, [Parameter(Mandatory)][string]$OutDir)
+$ErrorActionPreference = 'Stop'
+$ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+$lan = Start-Process -FilePath $ps -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSScriptRoot\fake-lan.ps1`"" -PassThru -WindowStyle Hidden
+Start-Sleep -Seconds 25
+try {
+    foreach ($side in @(@{ N = 'old'; R = $Old }, @{ N = 'new'; R = $New })) {
+        if (-not $side.R) { continue }
+        $shots = Join-Path $OutDir "$($side.N)-shots"; New-Item -ItemType Directory -Force -Path $shots | Out-Null
+        foreach ($job in @('launch-bench.ps1', @()), @('scan-bench.ps1', @()), @('ui-bench.ps1', @('-Shots', $shots))) {
+            Write-Host "== $($side.N) $($job[0])"
+            $extra = @($job[1])
+            & $ps -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot $job[0]) -AppRoot $side.R -Out (Join-Path $OutDir "$($side.N)-$($job[0]).json") @extra 2>&1 | ForEach-Object { "$_" }
+        }
+    }
+} finally { try { $lan.Kill() } catch { } }
+Get-ChildItem $OutDir -Filter *.json | ForEach-Object { "--- $($_.Name)"; Get-Content $_.FullName -Raw }

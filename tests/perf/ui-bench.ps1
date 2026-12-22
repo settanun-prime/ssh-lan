@@ -1,0 +1,138 @@
+﻿# Drives the real window (scripts\app.ps1) the way a person would and measures how long the window's thread is stuck.
+# A second thread knocks on the window's input queue every few milliseconds: the wait it sees is the wait a click would see.
+param([Parameter(Mandatory)][string]$AppRoot, [Parameter(Mandatory)][string]$Out, [string]$Shots = '', [int]$Devices = 30)
+$ErrorActionPreference = 'Stop'
+$env:SSH_LAN_DATA_DIR = Join-Path $env:TEMP ('sshlan-perf-' + [guid]::NewGuid().ToString('n'))
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+Add-Type -ReferencedAssemblies WindowsBase, PresentationCore -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Diagnostics; using System.Linq; using System.Threading; using System.Windows.Threading; using System.Windows.Media;
+public static class Heart {
+  static readonly Stopwatch W = Stopwatch.StartNew();
+  static readonly List<double[]> Log = new List<double[]>();
+  static readonly List<double> Frames = new List<double>();
+  public static double Now { get { return W.Elapsed.TotalMilliseconds; } }
+  public static void Start(Dispatcher d) {
+    var t = new Thread(() => { var ev = new AutoResetEvent(false);
+      while (!d.HasShutdownStarted) { double s = Now;
+        d.BeginInvoke(DispatcherPriority.Input, (Action)(() => { lock (Log) Log.Add(new double[] { s, Now - s }); ev.Set(); }));
+        if (!ev.WaitOne(120000)) return; Thread.Sleep(4); } });
+    t.IsBackground = true; t.Priority = ThreadPriority.AboveNormal; t.Start();
+  }
+  // max and 95th percentile wait between two moments
+  public static double[] Stats(double from, double to) {
+    lock (Log) { var a = Log.Where(x => x[0] + x[1] >= from && x[0] <= to).Select(x => x[1]).OrderBy(x => x).ToArray();
+      return a.Length == 0 ? new double[] { to - from, to - from, 0 } : new double[] { a[a.Length - 1], a[(int)((a.Length - 1) * 0.95)], a.Length }; }
+  }
+  // the moment the first frame after now has been drawn
+  public static double[] FirstFrame(Dispatcher d) { var r = new double[] { Now, -1 }; d.BeginInvoke(DispatcherPriority.Loaded, (Action)(() => { r[1] = Now - r[0]; })); return r; }
+  static double last;
+  public static void Frame(object s, EventArgs e) { var n = Now; if (last > 0) Frames.Add(n - last); last = n; }
+  public static void FramesOn() { Frames.Clear(); last = 0; CompositionTarget.Rendering += Frame; }
+  public static double[] FramesOff() { CompositionTarget.Rendering -= Frame; var a = Frames.OrderBy(x => x).ToArray(); return a.Length == 0 ? new double[] { 0, 0, 0 } : new double[] { a[a.Length / 2], a[(int)((a.Length - 1) * 0.95)], a.Length }; }
+}
+'@
+$R = [ordered]@{}
+$script:Shot = {
+    param($Win, $Name)
+    if (-not $Shots -or -not $Win) { return }
+    try {
+        $v = $Win.Content
+        $b = New-Object Windows.Media.Imaging.RenderTargetBitmap ([int]$v.ActualWidth), ([int]$v.ActualHeight), 96, 96, ([Windows.Media.PixelFormats]::Pbgra32)
+        $dv = New-Object Windows.Media.DrawingVisual; $dc = $dv.RenderOpen()
+        $dc.DrawRectangle((New-Object Windows.Media.SolidColorBrush ([Windows.Media.Color]::FromRgb(14, 18, 27))), $null, (New-Object Windows.Rect 0, 0, $v.ActualWidth, $v.ActualHeight))
+        $dc.DrawRectangle((New-Object Windows.Media.VisualBrush $v), $null, (New-Object Windows.Rect 0, 0, $v.ActualWidth, $v.ActualHeight)); $dc.Close()
+        $b.Render($dv)
+        $e = New-Object Windows.Media.Imaging.PngBitmapEncoder
+        $e.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($b))
+        $f = [IO.File]::Create((Join-Path $Shots "$Name.png")); try { $e.Save($f) } finally { $f.Close() }
+    } catch { Write-Host "shot ${Name}: $($_.Exception.Message)" }
+}
+$script:Press = { param($Btn) $Btn.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
+$dead = '10.255.255.1'   # an address nothing answers on
+$script:FakeRows = @(foreach ($i in 1..$Devices) {
+    [pscustomobject]@{
+        Online = ($i % 7 -ne 0); Dot = '#4ADE80'; Name = $(if ($i -eq 1) { 'router' } else { "BOX-{0:00}" -f $i }); NameFrom = 'DNS'; Ip = "192.0.2.$i"; Mac = ('02-00-00-00-00-{0:X2}' -f $i); Os = $(if ($i % 3) { 'Windows' } else { 'Ubuntu' }); Ttl = 64
+        Ports = [int[]]@(22, 80, 445); Services = 'SSH, HTTP, SMB'; Alias = $(if ($i -in 3, 4, 5) { "box-$i" } else { '' }); User = 'user'; Note = $(if ($i -eq 1) { 'เราเตอร์' } elseif ($i -eq 2) { 'เครื่องนี้' } else { '' })
+        Evidence = 'ตอบ: ping + ARP + port 22,80,445 | ชื่อ: DNS'; Clash = ''; HostKey = ''; MovedFrom = ''
+    }
+})
+$script:DeadRow = [pscustomobject]@{ Online = $true; Dot = '#4ADE80'; Name = ''; NameFrom = ''; Ip = $dead; Mac = ''; Os = ''; Ttl = 0; Ports = [int[]]@(); Services = ''; Alias = ''; User = ''; Note = ''; Evidence = 'test'; Clash = ''; HostKey = ''; MovedFrom = '' }
+$script:Idle = { -not $script:Busy -and -not $script:MapPs -and -not $script:ScanPs -and -not $script:MapDrawQ }
+
+# Name, what starts it, when it is over. Each one is timed from the start until it is over and the window has been calm for 250 ms
+$steps = New-Object System.Collections.Generic.Queue[object]
+$add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name; Do = $Do; Until = $Until; Max = $Max }) }
+& $add 'startup' { } { (([Diagnostics.Stopwatch]::GetTimestamp() - $script:LoadedAt) / [Diagnostics.Stopwatch]::Frequency) -gt 6 -and $null -ne $script:MapPs }
+& $add 'first_scan' { & $script:Shot $window 'main-scanning' } { -not $script:MapPs -and -not $script:MapDrawQ } 90000
+& $add 'test_button' { $script:FF = [Heart]::FirstFrame($window.Dispatcher); & $script:Press (Find 'BtnTest') } { & $script:Idle }
+& $add 'find_ssh_hosts' { & $script:Shot $window 'main-log'; (Find 'PairBox').Text = ''; & $script:Press (Find 'BtnPair') } { & $script:Idle }
+& $add 'map_draw' {
+    Show-MainTab 'map'
+    $script:MapAuto.Stop()
+    $script:MapDevices = $script:FakeRows
+    $script:MapData = @{ Audit = $null; Peers = @(); Local = $null; Ssh = $null }
+    $script:MapView = 'link'; Update-MapModel
+} { -not $script:MapDrawQ }
+& $add 'map_settle' { } { [Heart]::Now - $script:T0 -gt 3500 }
+& $add 'map_view_group' { & $script:Shot $window 'main-map'; & $script:Press (Find-Map 'BtnMapGroup') } { -not $script:MapDrawQ }
+& $add 'map_view_link' { & $script:Press (Find-Map 'BtnMapLink') } { -not $script:MapDrawQ }
+& $add 'map_select' { Select-MapNode '02-00-00-00-00-03' } { -not $script:MapDrawQ -and ([Heart]::Now - $script:T0) -gt 600 }
+& $add 'map_resize' {
+    & $script:Shot $window 'main-side'
+    $script:RN = 0
+    $script:RT = New-Object Windows.Threading.DispatcherTimer; $script:RT.Interval = [TimeSpan]::FromMilliseconds(16)
+    $script:RT.Add_Tick({ $script:RN++; $window.Width = 1280 - 8 * [Math]::Min($script:RN, 40 - $script:RN); if ($script:RN -ge 40) { $script:RT.Stop() } }); $script:RT.Start()
+} { $script:RN -ge 40 -and -not $script:MapDrawQ -and ([Heart]::Now - $script:T0) -gt 1500 }
+& $add 'frames' { $script:Cpu0 = (Get-Process -Id $PID).TotalProcessorTime.TotalMilliseconds; $script:C0 = [Heart]::Now; [Heart]::FramesOn() } { ([Heart]::Now - $script:T0) -gt 5000 }
+& $add 'open_scan_window' {
+    $fr = [Heart]::FramesOff(); $R['frame_p95_ms'] = [Math]::Round($fr[1], 1); $R['frame_count'] = $fr[2]
+    $R['idle_cpu_pct_of_core'] = [Math]::Round(100 * ((Get-Process -Id $PID).TotalProcessorTime.TotalMilliseconds - $script:Cpu0) / ([Heart]::Now - $script:C0), 1)
+    & $script:Press (Find 'BtnLanScan')
+} { $script:ScanWin -and $script:ScanWin.IsLoaded -and $script:ScanWin.Content.ActualWidth -gt 0 }
+& $add 'scan_window_idle' { } { & $script:Idle } 90000
+& $add 'scan_window_rows' { (Find-Scan 'HostGrid').ItemsSource = $script:FakeRows } { ([Heart]::Now - $script:T0) -gt 500 }
+& $add 'open_ssh_dead' { & $script:Shot $script:ScanWin 'scan'; (Find-Scan 'HostGrid').ItemsSource = @($script:DeadRow); (Find-Scan 'HostGrid').SelectedIndex = 0; & $script:Press (Find-Scan 'BtnSsh') } { & $script:Idle }
+& $add 'diagnose_dead' { & $script:Press (Find-Scan 'BtnDiagnose') } { & $script:Idle }
+& $add 'run_command_dead' { (Find-Scan 'CmdBox').Text = 'hostname'; & $script:Press (Find-Scan 'BtnRun') } { & $script:Idle }
+& $add 'invite_start' { & $script:Press (Find-Scan 'BtnInvite') } { $script:Invite -and (& $script:Idle) } 30000
+& $add 'invite_stop' { & $script:Shot $script:ScanWin 'scan-invite'; & $script:Press (Find-Scan 'BtnStopInvite') } { -not $script:Invite -and (& $script:Idle) }
+
+$script:Cur = $null; $script:T0 = 0; $script:DoneAt = 0; $script:FF = $null
+$script:Finish = {
+    $script:Drive.Stop()
+    if ($script:FF) { $R['click_first_frame_ms'] = [Math]::Round($script:FF[1], 1) }
+    [pscustomobject]$R | ConvertTo-Json | Set-Content -LiteralPath $Out -Encoding UTF8
+    [Environment]::Exit(0)
+}
+$script:Drive = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Background)
+$script:Drive.Interval = [TimeSpan]::FromMilliseconds(20)
+$script:Drive.Add_Tick({
+    try {
+        if (-not $window -or -not $window.IsLoaded) { return }
+        if (-not $script:LoadedAt) { $script:LoadedAt = [Diagnostics.Stopwatch]::GetTimestamp(); $script:LoadedH = [Heart]::Now; [Heart]::Start($window.Dispatcher) }
+        # when the last control of the left panel can be read
+        if (-not $R.Contains('controls_ready_ms') -and $script:LoadedAt) {
+            $vis = @((Find 'LeftPanel').Children | Where-Object { $_.Visibility -eq 'Visible' })
+            if ($vis -and $vis[-1].Opacity -ge 0.95 -and (Find 'MainCard').Opacity -ge 0.95 -and ([Heart]::Now - $script:LoadedH) -gt 60) { $R['controls_ready_ms'] = [int]([Heart]::Now - $script:LoadedH) }
+        }
+        if (-not $script:Cur) {
+            if (-not $steps.Count) { & $script:Finish; return }
+            $script:Cur = $steps.Dequeue(); $script:DoneAt = 0; $script:T0 = [Heart]::Now
+            Write-Host "step $($script:Cur.Name)"
+            & $script:Cur.Do
+            return
+        }
+        $now = [Heart]::Now
+        $late = $now - $script:T0 -gt $script:Cur.Max
+        if (-not $script:DoneAt) { if ($late -or (& $script:Cur.Until)) { $script:DoneAt = $now }; return }
+        if ($now - $script:DoneAt -lt 250) { return }
+        $s = [Heart]::Stats($script:T0, $now)
+        $R["$($script:Cur.Name)_block_ms"] = [int]$s[0]
+        $R["$($script:Cur.Name)_p95_ms"] = [Math]::Round($s[1], 1)
+        $R["$($script:Cur.Name)_total_ms"] = [int]($script:DoneAt - $script:T0)
+        if ($late) { $R["$($script:Cur.Name)_timeout"] = $true }
+        $script:Cur = $null
+    } catch { Write-Host "[!] $($script:Cur.Name): $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)"; $R["$($script:Cur.Name)_error"] = $_.Exception.Message; $script:Cur = $null }
+})
+$script:Drive.Start()
+. (Join-Path $AppRoot 'scripts\app.ps1')

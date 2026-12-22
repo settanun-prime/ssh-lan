@@ -1,0 +1,24 @@
+# Measures the app on real Windows, main first and this branch after it on the same machine, and fails when a threshold is missed.
+name: windows-perf
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  perf:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: new }
+      - uses: actions/checkout@v4
+        with: { path: old, ref: c74b92cd47bf46f1e3f22642ab5a9601a7bc50c0 }
+      - name: Measure
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File new\tests\perf\run.ps1 -Old "$PWD\old" -New "$PWD\new" -OutDir "$PWD\out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: perf, path: out }
