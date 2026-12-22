@@ -214,6 +214,33 @@ function Get-SshLanExtraIps {
         Where-Object { $_.SkipAsSource -and (Test-SshLanPrivateIp $_.IPAddress) } | ForEach-Object { $_.IPAddress })
 }
 
+# the address other machines on the home LAN see this PC at. Here and not in ssh-lan.ps1, because set-lan-ip.ps1 runs on its own
+function Get-SshLanPrimaryLanIp {
+    $cands = New-Object System.Collections.Generic.List[object]
+    $perNic = @{}
+    foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        if ($nic.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
+        if ($nic.NetworkInterfaceType -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback) { continue }
+        $props = $nic.GetIPProperties()
+        $hasGw = [bool]@($props.GatewayAddresses | Where-Object {
+                $_.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork -and $_.Address.ToString() -ne '0.0.0.0' }).Count
+        foreach ($addr in $props.UnicastAddresses) {
+            if ($addr.Address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { continue }
+            $ip = $addr.Address.ToString()
+            if ((Test-SshLanPrivateIp $ip) -and $ip -notmatch '^169\.254\.') {
+                $cands.Add([pscustomobject]@{ IPAddress = $ip; InterfaceAlias = $nic.Name; Description = $nic.Description; HasGateway = $hasGw; SkipAsSource = $false })
+                $perNic[$nic.Name] = 1 + [int]$perNic[$nic.Name]
+            }
+        }
+    }
+    # an extra address only exists beside a real one on the same card, so a PC without two on one card skips the slow question
+    if (@($perNic.Values | Where-Object { $_ -gt 1 }).Count) {
+        $skip = @(Get-SshLanExtraIps)
+        foreach ($c in $cands) { $c.SkipAsSource = $skip -contains $c.IPAddress }
+    }
+    return Select-SshLanPrimaryIp $cands.ToArray()
+}
+
 # an account name on Windows, Linux or macOS. Windows allows spaces and Thai letters, and a company account comes with its domain in
 # front (DOMAIN\name). It never starts like an option of ssh, and holds nothing a shell would act on
 $script:SshLanUserRx = '(?:[A-Za-z0-9][A-Za-z0-9.-]{0,62}\\)?[\p{L}\p{M}\p{Nd}_][\p{L}\p{M}\p{Nd}._ -]{0,63}(?<! )'

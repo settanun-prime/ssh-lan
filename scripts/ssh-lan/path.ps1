@@ -112,7 +112,7 @@ function Get-SshLanPathFacts([string]$Ip) {
     $cand = @(if ($cand) { Select-SshLanMayKnock $cand })
     $probe = Get-SshLanPortStates $Ip $(if (@(Select-SshLanMayKnock @($Ip)).Count) { @(22, 80, 443, 445, 135, 65000) } else { @(22) })
     # the router and the controls are checked in one go (one wait, not one per address)
-    $alive = Get-SshLanAliveAddresses @(@($gw) + @($cand) | Where-Object { $_ })
+    $alive = Get-SshLanAliveAddresses @(@(if ($gw) { Select-SshLanMayKnock @($gw) }) + @($cand) | Where-Object { $_ })
     # a router that drops ping and has none of the probed ports open still shows in the ARP table when it is there
     $gwUp = $false
     if ($gw) {

@@ -369,7 +369,12 @@ function Get-SshLanWindowsFirewallOnScript([int[]]$Keep) {
     [void]$lines.Add('$pairs = foreach ($name in ''Domain'',''Private'',''Public'') { "$name=$($before[$name])" }')
     [void]$lines.Add("'SSHLAN-BEFORE ' + (`$pairs -join ';')")
     # SSH first: with the firewall off it needed no rule, and without one this would be the last thing done to that PC from here
-    foreach ($p in @(@(22) + @($Keep) | Select-Object -Unique)) { foreach ($line in (Get-SshLanWindowsKeepLines $p)) { [void]$lines.Add($line) } }
+    # A PC that already has this app's own SSH rule keeps the range chosen there; only the machine asking, if it asks over SSH, is added
+    [void]$lines.Add('$own = @(Get-NetFirewallRule -Name ''sshd-lan'' -ErrorAction SilentlyContinue | Where-Object { "$($_.Enabled)" -eq ''True'' })')
+    [void]$lines.Add('$who = ("$env:SSH_CONNECTION" -split '' '')[0] -replace ''%.*$''')
+    [void]$lines.Add('$from = if (-not $own) { @(''LocalSubnet'',''100.64.0.0/10'') } elseif ($who -as [Net.IPAddress]) { @($who) } else { @() }')
+    [void]$lines.Add('if ($from) { if (-not @(Get-NetFirewallRule -Name ''sshlan-keep-22'' -ErrorAction SilentlyContinue)) { New-NetFirewallRule -Name ''sshlan-keep-22'' -DisplayName ''sshlan-keep-22'' -Direction Inbound -Protocol TCP -LocalPort 22 -RemoteAddress $from -Action Allow | Out-Null }; ''sshlan-keep-22'' }')
+    foreach ($p in @(@($Keep) | Where-Object { $_ -ne 22 } | Select-Object -Unique)) { foreach ($line in (Get-SshLanWindowsKeepLines $p)) { [void]$lines.Add($line) } }
     [void]$lines.Add('Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True | Out-Null')
     return ($lines.ToArray() -join "`n")
 }
@@ -407,7 +412,7 @@ function Get-SshLanWindowsFirewallUndoScript($Before, [string[]]$Names) {
     $safe = @(foreach ($n in @($Names)) { if ($n -and $n -match '^sshlan-keep-') { ConvertTo-SshLanControlRule $n } })
     if (@($safe).Count -gt 0) {
         $quoted = ($safe | ForEach-Object { "'" + $_ + "'" }) -join ','
-        [void]$lines.Add("Remove-NetFirewallRule -Name $quoted")
+        [void]$lines.Add("Remove-NetFirewallRule -Name $quoted -ErrorAction SilentlyContinue")   # "turn SSH on" may have taken one away already
     }
     return ($lines.ToArray() -join "`n")
 }

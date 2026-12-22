@@ -450,6 +450,8 @@ function Complete-MapControl([bool]$Ok, [string]$Message) {
         try { (Find-Map 'SideControl').IsEnabled = $true } catch {}
         try { (Find-Map 'BtnMapScan').IsEnabled = $true } catch {}
         if ($script:MapModel) { Update-MapModel }
+        # what was just done is no part of the picture, so nothing there says the panel is out of date: its undo and close-now buttons are
+        if ($script:MapSelected -and (Get-MapNode $script:MapSelected)) { Select-MapNode $script:MapSelected }
     }
 }
 
@@ -1088,7 +1090,8 @@ $script:MapFacts = {
 function Start-MapRefresh([object[]]$Devices, [switch]$Keep) {
     if ($script:MapPs) {
         # asked while one is running: done as soon as that one is over, never dropped
-        if ($Keep) { $script:MapAgain = $true } else { $script:MapNext = @{ Scan = -not @($Devices | Where-Object { $_ }).Count; Range = $script:MapRange } }
+        if ($Keep) { $script:MapAgain = $true }
+        elseif (-not ($script:MapNext -and $script:MapNext.Scan)) { $script:MapNext = @{ Scan = -not @($Devices | Where-Object { $_ }).Count; Range = $script:MapRange } }
         return
     }
     $script:MapAgain = $false

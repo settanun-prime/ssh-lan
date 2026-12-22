@@ -173,6 +173,9 @@ try {
     $keepWin = Get-SshLanControlScript 'Windows' 'firewall-on' @{ Keep = [int[]]$plan.Keep }
     Assert-True ($keepWin -match 'sshlan-keep-22' -and $keepWin.IndexOf('sshlan-keep-22') -lt $keepWin.IndexOf('Set-NetFirewallProfile')) 'Windows firewall-on makes the way for SSH before it closes the rest'
 
+    Assert-True ($keepWin -match "-Name 'sshd-lan'" -and $keepWin -match 'SSH_CONNECTION') 'and does not widen the range chosen for SSH'
+    [void][scriptblock]::Create($keepWin)
+
     $emptyDir = Join-Path $env:TEMP ('ssh-lan-test-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $emptyDir | Out-Null
     $savedData = $env:SSH_LAN_DATA_DIR

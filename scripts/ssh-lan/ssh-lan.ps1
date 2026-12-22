@@ -115,7 +115,8 @@ function Add-SshLanKeyLine {
 }
 
 function Set-SshLanKeyAcl { param([string]$Path)
-    if (Test-Path -LiteralPath $Path) { icacls $Path /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null }
+    # the server also turns the file down when some other account owns it
+    if (Test-Path -LiteralPath $Path) { icacls $Path /setowner '*S-1-5-32-544' | Out-Null; icacls $Path /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null }
 }
 
 function Set-SshLanSshdConfig {
@@ -190,7 +191,9 @@ function Get-SshLanOpenSshRules {
     }
 }
 
+# sshlan-keep-22 is made when the firewall is switched on and lets the whole LAN in: once a range is chosen here, only that range counts
 function Disable-SshLanOpenSshRules {
+    Get-NetFirewallRule -Name sshlan-keep-22 -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     Get-NetFirewallRule -Name '*OpenSSH-Server*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     $open = try { @(Get-SshLanOpenSshRules) } catch { @() }
     foreach ($r in $open) {
@@ -220,8 +223,10 @@ function Add-SshLanPeerHere([string]$PubKey, [string]$Ip) {
     try {
         $rule = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
         if ($rule -and "$($rule.Enabled)" -eq 'True') {
+            # only an address on this LAN or Tailscale is let in: pairing with a server on the internet opens nothing to the internet
+            $near = (Test-SshLanPrivateIp $Ip) -or (Test-SshLanTailscaleAddress $Ip)
             $new = Get-SshLanAllowAfterAdd @(($rule | Get-NetFirewallAddressFilter).RemoteAddress | ForEach-Object { "$_" }) $Ip
-            if ($new -and (Test-SshLanAdmin)) { Set-NetFirewallRule -Name sshd-lan -RemoteAddress $new; Write-Host "  ไฟร์วอลล์: เพิ่ม $Ip ให้เข้าได้แล้ว"; $new = $null }
+            if ($new -and $near -and (Test-SshLanAdmin)) { Set-NetFirewallRule -Name sshd-lan -RemoteAddress $new; Write-Host "  ไฟร์วอลล์: เพิ่ม $Ip ให้เข้าได้แล้ว"; $new = $null }
             $in = -not $new
         }
         if (-not $in) { $in = -not (Test-SshLanFirewallOn) -or [bool]@(Get-SshLanOpenSshRules).Count }
@@ -346,18 +351,26 @@ function Invoke-SshLanHarden {
     Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     New-NetFirewallRule -Name sshd-lan -DisplayName 'OpenSSH LAN' -Protocol TCP -LocalPort 22 -Action Allow -RemoteAddress $SubnetIn -Profile Any | Out-Null
     # a server that has never run has no identity keys yet, and refuses every settings file until it has: it makes them at its first start
+    $first = $false
     if (-not @(Get-ChildItem -Path "$env:ProgramData\ssh\ssh_host_*_key" -ErrorAction SilentlyContinue).Count) {
         Write-Host '  เปิดบริการ SSH ครั้งแรก (สร้างกุญแจประจำเครื่อง)'
+        $first = $true
         Set-Service sshd -StartupType Automatic; Start-Service sshd
         for ($i = 0; $i -lt 20 -and -not @(Get-ChildItem -Path "$env:ProgramData\ssh\ssh_host_*_key" -ErrorAction SilentlyContinue).Count; $i++) { Start-Sleep -Milliseconds 250 }
     }
-    Set-SshLanSshdConfig -Settings @{
-        PasswordAuthentication = 'no'; PubkeyAuthentication = 'yes'; KbdInteractiveAuthentication = 'no'
-        AuthenticationMethods = 'publickey'; PermitEmptyPasswords = 'no'; MaxAuthTries = '3'; AllowUsers = (Get-SshLanAllowUser $LoginUser)
-    }
     # settings the server will not start with are not left behind: the file goes back to what it was
-    try { Test-SshLanSshdConfig } catch {
+    $script:SshLanConfigBackup = ''
+    try {
+        Set-SshLanSshdConfig -Settings @{
+            PasswordAuthentication = 'no'; PubkeyAuthentication = 'yes'; KbdInteractiveAuthentication = 'no'
+            AuthenticationMethods = 'publickey'; PermitEmptyPasswords = 'no'; MaxAuthTries = '3'; AllowUsers = (Get-SshLanAllowUser $LoginUser)
+        }
+        Test-SshLanSshdConfig
+    } catch {
         $why = $_.Exception.Message
+        # one that ran for the first time just now runs on Windows' own settings, which take passwords: it does not stay on
+        if ($first) { Stop-Service sshd -Force -ErrorAction SilentlyContinue; Set-Service sshd -StartupType Manual -ErrorAction SilentlyContinue }
+        if (-not $script:SshLanConfigBackup -or -not (Test-Path -LiteralPath $script:SshLanConfigBackup)) { throw }
         Copy-Item -LiteralPath $script:SshLanConfigBackup -Destination "$env:ProgramData\ssh\sshd_config" -Force
         throw "OpenSSH ไม่รับการตั้งค่าใหม่ จึงคืนไฟล์ sshd_config เป็นของเดิม: $why"
     }
@@ -384,7 +397,7 @@ function Invoke-SshLanRemove {
     }
     # same any-address rules Harden strips; Windows can recreate OpenSSH-Server-* after an update
     Get-NetFirewallRule -Name '*OpenSSH-Server*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    Get-NetFirewallRule -Name 'sshd-lan', 'sshlan-keep-22' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     Get-NetFirewallRule -Name 'sshlan-temp-22-*' -ErrorAction SilentlyContinue | ForEach-Object {
         $n = $_.Name
         Remove-NetFirewallRule -Name $n -ErrorAction SilentlyContinue
@@ -658,32 +671,6 @@ function Start-SshLanDisable {
     Write-Host ''
     Write-Host '  ปิดแล้ว เครื่องนี้ไม่รับ SSH จากวง LAN' -ForegroundColor Green
     Write-Host ''
-}
-
-function Get-SshLanPrimaryLanIp {
-    $cands = New-Object System.Collections.Generic.List[object]
-    $perNic = @{}
-    foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
-        if ($nic.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
-        if ($nic.NetworkInterfaceType -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback) { continue }
-        $props = $nic.GetIPProperties()
-        $hasGw = [bool]@($props.GatewayAddresses | Where-Object {
-                $_.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork -and $_.Address.ToString() -ne '0.0.0.0' }).Count
-        foreach ($addr in $props.UnicastAddresses) {
-            if ($addr.Address.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork) { continue }
-            $ip = $addr.Address.ToString()
-            if ((Test-SshLanPrivateIp $ip) -and $ip -notmatch '^169\.254\.') {
-                $cands.Add([pscustomobject]@{ IPAddress = $ip; InterfaceAlias = $nic.Name; Description = $nic.Description; HasGateway = $hasGw; SkipAsSource = $false })
-                $perNic[$nic.Name] = 1 + [int]$perNic[$nic.Name]
-            }
-        }
-    }
-    # an extra address only exists beside a real one on the same card, so a PC without two on one card skips the slow question
-    if (@($perNic.Values | Where-Object { $_ -gt 1 }).Count) {
-        $skip = @(Get-SshLanExtraIps)
-        foreach ($c in $cands) { $c.SkipAsSource = $skip -contains $c.IPAddress }
-    }
-    return Select-SshLanPrimaryIp $cands.ToArray()
 }
 
 # open / refused (something answered no: service off, or that machine's firewall rejects this PC) / timeout (nothing answered).
@@ -1045,7 +1032,7 @@ function Show-SshLanFoundHosts {
 
 function Invoke-SshLanPair {
     param([string]$Target, [string]$User, [string]$Alias, [switch]$Both, [string]$Mac = '', [string]$Name = '')
-    if ($Target -match '^([^@\s]+)@(.+)$') { $User = $Matches[1]; $Target = $Matches[2] }
+    if ($Target -match '^([^@]+)@(.+)$') { $User = $Matches[1]; $Target = $Matches[2] }
     if ($Target -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]*$') { throw 'ชื่อหรือ IP ของเครื่องปลายทางไม่ถูกต้อง' }
     if (-not $User) { $User = $script:SshLanCfg.serverUser }
     if (-not (Test-SshLanUserName $User)) { throw 'ชื่อผู้ใช้ของเครื่องปลายทางไม่ถูกต้อง' }
@@ -1070,10 +1057,10 @@ function Invoke-SshLanPair {
 `$f=if(`$adm){Join-Path `$env:ProgramData 'ssh\administrators_authorized_keys'}else{Join-Path `$env:USERPROFILE '.ssh\authorized_keys'}
 New-Item -Force -ItemType Directory (Split-Path `$f)|Out-Null
 if(-not(Test-Path `$f) -or -not(Select-String -LiteralPath `$f -SimpleMatch -Quiet `$k)){if((Test-Path `$f) -and [IO.File]::ReadAllText(`$f) -match '[^\n]\z'){`$k=[Environment]::NewLine+`$k}; Add-Content -LiteralPath `$f -Value `$k -Encoding ascii}
-if(`$adm){icacls `$f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'|Out-Null}
+if(`$adm){icacls `$f /setowner '*S-1-5-32-544'|Out-Null; icacls `$f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'|Out-Null}
 "@)
     } else {
-        $remote = "umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; tail -c1 ~/.ssh/authorized_keys | grep -q . && echo >> ~/.ssh/authorized_keys; grep -qxF '$pub' ~/.ssh/authorized_keys || echo '$pub' >> ~/.ssh/authorized_keys"
+        $remote = "umask 077; mkdir -p ~/.ssh; chmod 700 ~/.ssh; touch ~/.ssh/authorized_keys; tail -c1 ~/.ssh/authorized_keys | grep -q . && echo >> ~/.ssh/authorized_keys; { grep -qxF '$pub' ~/.ssh/authorized_keys || echo '$pub' >> ~/.ssh/authorized_keys; } && chmod 600 ~/.ssh/authorized_keys"
     }
 
     Write-Host 'ใส่รหัสผ่านของเครื่องปลายทางในหน้าต่างที่เปิดขึ้น (โปรแกรมนี้ไม่เห็นรหัสผ่าน)'
@@ -1104,7 +1091,8 @@ if(-not(Test-Path "`$k.pub")){New-Item -Force -ItemType Directory (Split-Path `$
 Get-Content "`$k.pub" -TotalCount 1
 "@)
     } else {
-        $fetch = "mkdir -p ~/.ssh; test -f ~/.ssh/$leaf.pub || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/$leaf; head -n1 ~/.ssh/$leaf.pub"
+        # chmod: a home folder that hands its own access list down (a NAS, a shared machine) leaves a new key readable, and ssh then refuses it
+        $fetch = "mkdir -p ~/.ssh; test -f ~/.ssh/$leaf.pub || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/$leaf; chmod 600 ~/.ssh/$leaf; head -n1 ~/.ssh/$leaf.pub"
     }
     # the target may have to make its first key here, which takes a moment
     $theirs = ConvertTo-SshLanKeyLine "$(@(Invoke-SshLanNative $ssh ($common + $fetch) 20000) | Select-Object -First 1)"
@@ -1144,7 +1132,7 @@ function Get-SshLanScanTargets([string]$Range) {
     }
     $Range = $Range.Trim()
     # every number in it is 0-255, said in words before anything tries to use it
-    if (@([regex]::Matches(($Range -split '/')[0], '\d+') | Where-Object { [int64]$_.Value -gt 255 }).Count) { throw "ช่วง IP ไม่ถูกต้อง: $Range (แต่ละตัวต้องไม่เกิน 255)" }
+    if (@([regex]::Matches(($Range -split '/')[0], '\d+') | Where-Object { $_.Value.Length -gt 9 -or [int]$_.Value -gt 255 }).Count) { throw "ช่วง IP ไม่ถูกต้อง: $Range (แต่ละตัวต้องไม่เกิน 255)" }
     if ($Range -match '^(\d{1,3}(?:\.\d{1,3}){3})/(\d{1,2})$') {
         $prefix = [int]$Matches[2]
         if ($prefix -gt 32) { throw "ช่วง IP ไม่ถูกต้อง: $Range" }

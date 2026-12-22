@@ -163,3 +163,12 @@ try {
     Remove-Item -LiteralPath $env:SSH_LAN_DATA_DIR -Recurse -Force -ErrorAction SilentlyContinue
     $env:SSH_LAN_DATA_DIR = $oldData
 }
+
+# set-lan-ip.ps1 also runs on its own (README): everything it calls must come from the one file it loads
+$names = { param($File) [Management.Automation.Language.Parser]::ParseFile((Join-Path $TestRoot $File), [ref]$null, [ref]$null) }
+$has = @((& $names 'scripts\ssh-lan-common.ps1').FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { $_.Name })
+$own = & $names 'scripts\ssh-lan\set-lan-ip.ps1'
+$has += @($own.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { $_.Name })
+foreach ($c in @($own.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() } | Where-Object { $_ -match 'SshLan' } | Select-Object -Unique)) {
+    Assert-True ($has -contains $c) "set-lan-ip.ps1 can find $c when it runs alone"
+}

@@ -43,6 +43,8 @@ touch "$HOME/.ssh/authorized_keys"
 [ -z "$(tail -c1 "$HOME/.ssh/authorized_keys")" ] || echo >> "$HOME/.ssh/authorized_keys"
 grep -qxF "$PUB" "$HOME/.ssh/authorized_keys" || echo "$PUB" >> "$HOME/.ssh/authorized_keys"
 [ -f "$KEY.pub" ] || ssh-keygen -q -t ed25519 -N '' -f "$KEY"
+# umask is not enough where the home folder hands its own access list down (a NAS): ssh refuses a key that others can read
+chmod 700 "$HOME/.ssh"; chmod 600 "$HOME/.ssh/authorized_keys" "$KEY"
 
 IPS=$(hostname -I 2>/dev/null || ipconfig getifaddr en0 2>/dev/null || true)
 CHASSIS=$(cat /sys/class/dmi/id/chassis_type 2>/dev/null || true)

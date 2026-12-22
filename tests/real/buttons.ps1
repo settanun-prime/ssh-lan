@@ -66,6 +66,17 @@ function Control([string]$Text) { ,@(Kids (Find-Map 'SideControl') | Where-Objec
 function Kids($El) { for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($El); $i++) { $c = [Windows.Media.VisualTreeHelper]::GetChild($El, $i); $c; Kids $c } }
 function Pick([string]$Ip) { $n = @($script:MapModel.Nodes | Where-Object { $_.Ip -eq $Ip })[0]; if (-not $n) { throw "$Ip is not on the map" }; Select-MapNode $n.Key; Show-SideTab 'acts' }
 function AuditRow([int]$Port) { @((Find-Audit 'FindingGrid').ItemsSource | Where-Object { $_.PortText -eq "$Port" -and $_.Device.Note -eq 'เครื่องนี้' })[0] }
+function SwitchRow([string]$Label) { @((Find-Audit 'FindingGrid').ItemsSource | Where-Object { $_.SwitchLabel -eq $Label -and $_.SwitchEnabled -and $_.Device.Note -eq 'เครื่องนี้' })[0] }
+# the panel is filled a section at a time: press the undo button of the line that says $script:UndoText once it is there, then wait for the work
+function UndoWhenThere {
+    if (-not (Quiet)) { return $false }
+    if (-not $script:UndoText) { return $true }
+    foreach ($b in (Control 'ย้อน')) {
+        $line = [Windows.Media.VisualTreeHelper]::GetParent($b)
+        if ((@(Kids $line | Where-Object { $_ -is [Windows.Controls.TextBlock] } | ForEach-Object { $_.Text }) -join ' ') -match $script:UndoText) { $script:UndoText = ''; Btn $b; return $false }
+    }
+    return $false
+}
 function PressRow($Row) {
     if (-not $Row) { throw 'no such row' }
     $g = Find-Audit 'FindingGrid'; $g.ScrollIntoView($Row); $g.UpdateLayout()
@@ -213,6 +224,18 @@ Step 'ตรวจความปลอดภัย' 'BtnAuditRun' 'ตรวจ
 Step 'ตรวจความปลอดภัย' 'BtnAuditFixAll' 'ปิดทุกพอร์ตที่เสี่ยง' { $script:FixAll = "$((Find-Audit 'BtnAuditFixAll').Content)"; Btn (Find-Audit 'BtnAuditFixAll') } { Want ((Rule 'test-hole').Count -eq 0 -and (Rule 'test-hole2').Count -eq 0) 'still open'; Want ($script:FixAll -match '\((\d+)\)' -and [int]$Matches[1] -ge 2) "it said: $($script:FixAll)"; $script:FixAll } -Max 300
 Step 'ตรวจความปลอดภัย' 'BtnAuditFolder' 'เปิดโฟลเดอร์ผล' { Btn (Find-Audit 'BtnAuditFolder') } { $e = @(Started 'explorer.exe'); EndAll 'explorer.exe'; Want ($e.Count -gt 0) 'no window'; Want (@(Get-ChildItem $env:SSH_LAN_DATA_DIR -Filter 'audit-*.json' -Recurse).Count -gt 0) 'no result file' } { (Quiet) -and ((Get-Date) - $script:StepAt).TotalSeconds -gt 3 }
 Step 'ตรวจความปลอดภัย' 'BtnAuditProbe' 'ทดสอบจากข้างนอก (Tailscale จำลอง)' { Btn (Find-Audit 'BtnAuditProbe') } { $t = @(Get-Content $env:SSHLAN_TEST_TS); Want ($t[0] -match 'exit-node=test-phone' -and $t[-1] -match 'exit-node=$') "asked Tailscale: $($t -join ' ; ')"; 'สลับทางออกแล้วคืนค่าเดิม (ยังไม่ได้ลองกับมือถือจริง)' } -Max 240
+# a router that has a port open (played by a small program on this PC) and a firewall that is off
+Step 'ตรวจความปลอดภัย' 'BtnAuditRun' 'ตรวจตอนไฟร์วอลล์ปิด และเราเตอร์เปิดพอร์ตไว้' {
+    $script:Fw0 = @{}; foreach ($p in 'Domain', 'Private', 'Public') { $script:Fw0[$p] = "$((Get-NetFirewallProfile -Name $p).Enabled)" }
+    $script:IgdLog = Join-Path $tmp 'router.log'; $me = Get-SshLanPrimaryLanIp
+    $script:Igd = Start-Process python -ArgumentList "`"$(Join-Path $PSScriptRoot 'fake-router.py')`" $me `"$script:IgdLog`"" -PassThru -WindowStyle Hidden
+    Set-NetFirewallProfile -Profile 'Domain', 'Private', 'Public' -Enabled False
+    for ($i = 0; $i -lt 40 -and -not (Test-Path $script:IgdLog); $i++) { Start-Sleep -Milliseconds 250 }
+    Btn (Find-Audit 'BtnAuditRun') } { Want ([bool](SwitchRow 'เปิดไฟร์วอลล์')) 'no row for the firewall'; Want ([bool](SwitchRow 'ลบการเปิดพอร์ตที่เราเตอร์')) "no row for the router's port; it heard: $((Get-Content $script:IgdLog) -join ' ; '); internet: $((Find-Audit 'InternetLine').Text)" } -Max 180
+Step 'ตรวจความปลอดภัย' '-' 'ปุ่ม ลบการเปิดพอร์ตที่เราเตอร์' { PressRow (SwitchRow 'ลบการเปิดพอร์ตที่เราเตอร์') } { $t = (Get-Content $script:IgdLog) -join ' ; '; Want ($t -match 'DeletePortMapping 9443 TCP') "the router heard: $t; the app: $(LogText)"; 'เราเตอร์ได้คำสั่งลบพอร์ตนั้น พอร์ตอื่นไม่ถูกแตะ (เราเตอร์จำลอง)' } -Max 180
+Step 'แผงเครื่อง' '-' 'ปุ่ม ย้อน (คืนพอร์ตที่เราเตอร์)' { Pick (Get-SshLanPrimaryLanIp); $window.UpdateLayout(); $script:UndoText = 'ที่เราเตอร์' } { $t = (Get-Content $script:IgdLog) -join ' ; '; Want ($t -match 'AddPortMapping 9443 TCP') "the router heard: $t; the app: $(LogText)" } { UndoWhenThere }
+Step 'ตรวจความปลอดภัย' '-' 'ปุ่ม เปิดไฟร์วอลล์' { PressRow (SwitchRow 'เปิดไฟร์วอลล์') } { Want (-not @(Get-NetFirewallProfile | Where-Object { "$($_.Enabled)" -ne 'True' }).Count) "still off: $(LogText)"; Want ((Rule 'sshd-lan').Count -eq 1 -and -not (Rule 'sshlan-keep-22').Count) 'the range chosen for SSH was widened'; 'ไฟร์วอลล์เปิดครบ และวงที่เลือกไว้ให้ SSH ไม่ถูกขยาย' } -Max 180
+Step 'แผงเครื่อง' '-' 'ปุ่ม ย้อน (คืนไฟร์วอลล์)' { Pick (Get-SshLanPrimaryLanIp); $window.UpdateLayout(); $script:UndoText = 'เปิดไฟร์วอลล์' } { $on = @(Get-NetFirewallProfile | Where-Object { "$($_.Enabled)" -eq 'True' }).Count; foreach ($p in $script:Fw0.Keys) { Set-NetFirewallProfile -Name $p -Enabled $script:Fw0[$p] }; try { $script:Igd.Kill() } catch { }; Want ($on -eq 0) "$on kinds of network still have it on: $(LogText)" } { UndoWhenThere }
 Step 'ตรวจความปลอดภัย' '-' 'ปิดหน้าต่าง' { $script:Hole.Stop(); $script:Hole2.Stop(); Remove-NetFirewallRule -Name 'test-hole', 'test-hole2' -ErrorAction SilentlyContinue; $script:AuditWin.Close() } { Want (-not $script:AuditWin -and -not (Find 'BusyBar').IsVisible) 'still open, or the bar still runs' }
 
 # --- restart and shut down another machine ---

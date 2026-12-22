@@ -91,6 +91,7 @@ printf '#!/bin/sh\necho "%s"\n' "$pw" > "$w/ask"; chmod 700 "$w/ask"
 printf 'Host other\n    HostName 192.0.2.9\n    User x\n' >> ~/.ssh/config
 check 'ssh-lan.sh pair --both' env SSH_ASKPASS="$w/ask" SSH_ASKPASS_REQUIRE=force DISPLAY=:0 "$sh" pair --target "joiner@$me" --alias box --both
 check 'pair: ssh box เข้าได้ และบล็อกเดิมในไฟล์ยังอยู่' bash -c "ssh -o BatchMode=yes box id -un | grep -qx joiner && grep -q 192.0.2.9 ~/.ssh/config"
+check 'กุญแจส่วนตัวของเครื่องที่เชิญ คนอื่นอ่านไม่ได้' bash -c "test \$(sudo stat -c %a /home/joiner/.ssh/id_ed25519_lan) = 600"
 check 'pair --both: เครื่องนั้นเข้ากลับมาได้' bash -c "ssh -o BatchMode=yes box \"ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes -i ~/.ssh/id_ed25519_lan $USER@$me id -un\" | grep -qx $USER"
 check 'ssh-lan.sh remove' sudo "$sh" remove
 check 'remove: พอร์ต 22 ไม่รับ และกฎของโปรแกรมหายไป' bash -c "! ss -ltn | grep -q ':22 ' && ! sudo ufw show added | grep -q 'port 22'"

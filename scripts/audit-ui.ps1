@@ -276,7 +276,8 @@ function Start-AuditSwitchNext {
                     if ($ctl) {
                         $script:AuditSoap = New-SshLanIgdSoap $ctl 3
                         $soap = $script:AuditSoap
-                        $maps = @(Get-SshLanIgdMappings {
+                        # (no @() around it: the list comes back as one object, and with two ports open at the router neither was found)
+                        $maps = (Get-SshLanIgdMappings {
                             param($i)
                             $r = & $script:AuditSoap 'GetGenericPortMappingEntry' @{ NewPortMappingIndex = $i }
                             @{ external = [int]$r.NewExternalPort; internalClient = [string]$r.NewInternalClient; internalPort = [int]$r.NewInternalPort

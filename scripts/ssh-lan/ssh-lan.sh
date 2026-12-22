@@ -230,6 +230,7 @@ get_auto_pubkey() {
   if [[ -z "$found" ]]; then
     show_motion 'กำลังสร้างกุญแจ' 600 >&2
     ssh-keygen -q -t ed25519 -f "$dir/id_ed25519" -N '' -C "${USER}@$(hostname -s 2>/dev/null || hostname)"
+    chmod 600 "$dir/id_ed25519"
     found="$dir/id_ed25519.pub"
     made=1
   fi
@@ -718,6 +719,7 @@ ensure_client_identity() {
     # every machine makes its own key pair: a private key is never copied from another machine
     show_motion "สร้าง ${SSH_IDENTITY}" 500
     ssh-keygen -q -t ed25519 -f "$key" -N '' -C "${USER}@$(hostname -s 2>/dev/null || hostname)-ssh-lan"
+    chmod 600 "$key"
     _green "  สร้างคู่กุญแจ ${SSH_IDENTITY}"
     fix_client_ssh_permissions
   fi
@@ -815,6 +817,7 @@ own_key() {
   local key="${HOME}/.ssh/${SSH_IDENTITY}"
   mkdir -p "${HOME}/.ssh"; chmod 700 "${HOME}/.ssh"
   [[ -f "$key.pub" ]] || ssh-keygen -q -t ed25519 -N '' -f "$key" -C "${USER}@$(hostname -s 2>/dev/null || hostname)-ssh-lan"
+  chmod 600 "$key"
   echo "$key"
 }
 
@@ -827,7 +830,7 @@ $ProgressPreference='SilentlyContinue'; $k='__KEY__'; $adm=([Security.Principal.
 $f=if($adm){Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'}else{Join-Path $env:USERPROFILE '.ssh\authorized_keys'}
 New-Item -Force -ItemType Directory (Split-Path $f)|Out-Null
 if(-not(Test-Path $f) -or -not(Select-String -LiteralPath $f -SimpleMatch -Quiet $k)){if((Test-Path $f) -and [IO.File]::ReadAllText($f) -match '[^\n]\z'){$k=[Environment]::NewLine+$k}; Add-Content -LiteralPath $f -Value $k -Encoding ascii}
-if($adm){icacls $f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'|Out-Null}
+if($adm){icacls $f /setowner '*S-1-5-32-544'|Out-Null; icacls $f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'|Out-Null}
 PS
 }
 
@@ -900,7 +903,7 @@ cmd_pair() {
     remote="powershell -NoProfile -EncodedCommand $(b64_utf16 "$(win_push_script "$pub")")"
   else
     echo '  เครื่องปลายทาง: Linux / macOS'
-    remote="umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; tail -c1 ~/.ssh/authorized_keys | grep -q . && echo >> ~/.ssh/authorized_keys; grep -qxF '$pub' ~/.ssh/authorized_keys || echo '$pub' >> ~/.ssh/authorized_keys"
+    remote="umask 077; mkdir -p ~/.ssh; chmod 700 ~/.ssh; touch ~/.ssh/authorized_keys; tail -c1 ~/.ssh/authorized_keys | grep -q . && echo >> ~/.ssh/authorized_keys; { grep -qxF '$pub' ~/.ssh/authorized_keys || echo '$pub' >> ~/.ssh/authorized_keys; } && chmod 600 ~/.ssh/authorized_keys"
   fi
 
   echo '  ใส่รหัสผ่านของเครื่องปลายทางเมื่อถูกถาม (สคริปต์นี้ไม่เห็นรหัสผ่าน)'
@@ -935,7 +938,7 @@ cmd_pair() {
   if [[ $windows -eq 1 ]]; then
     fetch="powershell -NoProfile -EncodedCommand $(b64_utf16 "$(win_fetch_script "$leaf")")"
   else
-    fetch="mkdir -p ~/.ssh; test -f ~/.ssh/$leaf.pub || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/$leaf; head -n1 ~/.ssh/$leaf.pub"
+    fetch="mkdir -p ~/.ssh; test -f ~/.ssh/$leaf.pub || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/$leaf; chmod 600 ~/.ssh/$leaf; head -n1 ~/.ssh/$leaf.pub"
   fi
   theirs=$(ssh "${common[@]}" "$fetch" 2>/dev/null | head -n1 | tr -d '\r')
   valid_pub "$theirs" || { _red '  ดึง public key ของเครื่องปลายทางไม่สำเร็จ'; return 1; }

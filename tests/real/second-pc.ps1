@@ -36,7 +36,7 @@ while (`$true) { `$c = `$l.AcceptTcpClient(); try { `$s = `$c.GetStream(); `$s.R
   `$r = [Text.Encoding]::ASCII.GetBytes("HTTP/1.0 200 OK``r``nServer: test-pc``r``nContent-Type: text/html``r``n``r``n<title>`$env:COMPUTERNAME</title>hello"); `$s.Write(`$r, 0, `$r.Length) } catch { } finally { `$c.Close() } }
 "@
 Set-Service sshd -StartupType Automatic; Start-Service sshd
-$k = "$env:ProgramData\ssh\administrators_authorized_keys"; Set-Content $k $Key -Encoding ascii; icacls $k /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
+$k = "$env:ProgramData\ssh\administrators_authorized_keys"; Set-Content $k $Key -Encoding ascii; icacls $k /setowner '*S-1-5-32-544' | Out-Null; icacls $k /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
 "$env:COMPUTERNAME sshd $((Get-Service sshd).Status) schedule $((Get-Service schedule -EA SilentlyContinue).Status)"
 '@
 $keyFile = Join-Path $env:RUNNER_TEMP 'sshlan-test-key'
