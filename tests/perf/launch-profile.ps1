@@ -11,10 +11,10 @@ Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase; Lap '
 Add-Type -AssemblyName System.Windows.Forms; Lap 'winforms'
 . (Join-Path $S 'ssh-lan-common.ps1'); Lap 'common'
 . (Join-Path $S 'ssh-lan\ssh-lan.ps1'); Lap 'core'
-Add-Type 'using System; using System.Runtime.InteropServices; public static class XTest { [DllImport("shell32.dll", CharSet=CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string id); }'; Lap 'csc'
+Add-Type -ReferencedAssemblies @('PresentationFramework', 'PresentationCore', 'WindowsBase', 'System.Xaml', [powershell].Assembly.Location) -TypeDefinition ([IO.File]::ReadAllText((Join-Path $S 'ui-draw.cs'), [Text.Encoding]::UTF8)); Lap 'csc'
 $markup = [IO.File]::ReadAllText((Join-Path $S 'ssh-lan-ui.xaml'), [Text.Encoding]::UTF8)
 $window = [Windows.Markup.XamlReader]::Parse($markup); Lap 'main xaml'
-foreach ($f in 'scan-ui.ps1','audit-ui.ps1','topology-ui.ps1','key-ui.ps1') { . (Join-Path $S $f) }; Lap 'ui scripts'
+foreach ($f in 'audit-ui.ps1','topology-ui.ps1','device-ui.ps1','key-ui.ps1','connect-ui.ps1') { . (Join-Path $S $f) }; Lap 'ui scripts'
 $res = [regex]::Match($markup, '(?s)<Window\.Resources>.*?</Window\.Resources>').Value
 $x = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $S 'ssh-lan-topology.xaml'), [Text.Encoding]::UTF8).Replace('<!--RESOURCES-->', $res)); Lap 'map xaml'
 $window.Add_ContentRendered({ Lap 'show'; $window.Close() }); [void]$window.ShowDialog()

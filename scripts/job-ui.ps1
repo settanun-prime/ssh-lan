@@ -102,6 +102,14 @@ function Add-UiLater([scriptblock]$Do, $Arg = $null) {
     if (-not $script:UiLaterTimer.IsEnabled) { $script:UiLaterTimer.Start() }
 }
 
+# told to stop, not waited for: it ends when the call it sits in lets go
+function Stop-UiWork($job) {
+    if (-not $job) { return }
+    $job.Stopped = $true
+    if (-not $job.Ps) { $job.Text = "throw 'หยุดแล้ว'" }
+    try { if ($job.Ps) { [void]$job.Ps.BeginStop($null, $null) } } catch { }
+}
+
 function Start-UiJobNow($job) {
     $job.Ps = [powershell]::Create()
     $job.Ps.Runspace = $job.Rs
@@ -151,7 +159,7 @@ function Complete-UiJob {
     try { if ($j.Handle) { $j.Result = @($j.Ps.EndInvoke($j.Handle)) } } catch {
         $e = $_.Exception
         while ($e.InnerException) { $e = $e.InnerException }
-        $j.Error = $e.Message
+        $j.Error = $(if ($j.Stopped) { 'หยุดแล้ว' } else { $e.Message })
     }
     $rs = $j.Rs
     try { $j.Ps.Dispose() } catch { }

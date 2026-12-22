@@ -55,7 +55,13 @@ if ($Dhcp) {
     Set-NetIPInterface -InterfaceAlias $alias -Dhcp Enabled
     Set-DnsClientServerAddress -InterfaceAlias $alias -ResetServerAddresses
     Restart-NetAdapter -Name $alias
-    Write-Host 'คืนเป็นเลข IP อัตโนมัติ (DHCP) แล้ว — รอสักครู่ให้เราเตอร์แจกเลขใหม่'
+    Write-Host 'คืนเป็นเลข IP อัตโนมัติ (DHCP) แล้ว รอเราเตอร์แจกเลขใหม่...'
+    for ($i = 0; $i -lt 40; $i++) {
+        $got = @(Get-NetIPAddress -InterfaceAlias $alias -AddressFamily IPv4 -PrefixOrigin Dhcp -ErrorAction SilentlyContinue)[0]
+        if ($got) { Write-Host "ได้เลขใหม่แล้ว: $($got.IPAddress)"; return }
+        Start-Sleep -Milliseconds 500
+    }
+    Write-Host ' [!] เราเตอร์ยังไม่แจกเลขใหม่ใน 20 วินาที ตรวจสายแลน/Wi-Fi และเราเตอร์'
     return
 }
 

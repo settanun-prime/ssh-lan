@@ -68,6 +68,8 @@ $script:Shot = {
 }
 $script:Press = { param($Btn) $Btn.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
 $dead = '10.255.255.1'   # an address nothing answers on
+# the version before had a scanner window of its own; now its table is a view of the map and its buttons are in the map's side panel
+$Now = Test-Path -LiteralPath (Join-Path $AppRoot 'scripts\connect-ui.ps1')
 $script:FakeRows = @(foreach ($i in 1..$Devices) {
     [pscustomobject]@{
         Online = ($i % 7 -ne 0); Dot = '#4ADE80'; Name = $(if ($i -eq 1) { 'router' } else { "BOX-{0:00}" -f $i }); NameFrom = 'DNS'; Ip = "192.0.2.$i"; Mac = ('02-00-00-00-00-{0:X2}' -f $i); Os = $(if ($i % 3) { 'Windows' } else { 'Ubuntu' }); Ttl = 64
@@ -86,7 +88,7 @@ $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name;
 & $add 'first_scan' { } { -not $script:MapPs -and -not $script:MapDrawQ } 90000
 & $add 'test_button' { $script:FF = [Heart]::FirstFrame($window.Dispatcher); & $script:Press (Find 'BtnTest') } { & $script:Idle }
 & $add 'shot_2' { & $script:Shot $window 'main-log' } { $true }
-& $add 'find_ssh_hosts' { (Find 'PairBox').Text = ''; & $script:Press (Find 'BtnPair') } { & $script:Idle }
+if (-not $Now) { & $add 'find_ssh_hosts' { (Find 'PairBox').Text = ''; & $script:Press (Find 'BtnPair') } { & $script:Idle } }
 & $add 'map_draw' {
     Show-MainTab 'map'
     $script:MapAuto.Stop()
@@ -111,19 +113,34 @@ $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name;
     # how smooth is it while something moves: the app's own progress bar, over the map with its pulses
     # with the bench itself quiet: its knocking and its own timer run on the same thread
     [Heart]::Paused = $true; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(500); Start-SshLanBusyMotion; [Heart]::FramesOn() } { ([Heart]::Now - $script:T0) -gt 10000 }
-& $add 'open_scan_window' {
+& $add 'open_window' {
     $fr = [Heart]::FramesOff(); $R['frame_p95_ms'] = [Math]::Round($fr[1], 1); $R['frame_p50_ms'] = [Math]::Round($fr[0], 1); $pc = [Heart]::Pictures(); $R['picture_p50_ms'] = [Math]::Round($pc[0], 1); $R['picture_p95_ms'] = [Math]::Round($pc[1], 1); $R['frame_count'] = $fr[2]; Write-Host "  frames: $([Heart]::Late())"
-    [Heart]::Paused = $false; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20); Stop-SshLanBusyMotion; & $script:Press (Find 'BtnLanScan')
-} { $script:ScanWin -and $script:ScanWin.IsLoaded -and $script:ScanWin.Content.ActualWidth -gt 0 }
-& $add 'scan_window_idle' { } { & $script:Idle } 90000
-& $add 'scan_window_rows' { (Find-Scan 'HostGrid').ItemsSource = $script:FakeRows } { ([Heart]::Now - $script:T0) -gt 500 }
-& $add 'shot_5' { & $script:Shot $script:ScanWin 'scan' } { $true }
-& $add 'open_ssh_dead' { (Find-Scan 'HostGrid').ItemsSource = @($script:DeadRow); (Find-Scan 'HostGrid').SelectedIndex = 0; & $script:Press (Find-Scan 'BtnSsh') } { & $script:Idle }
-& $add 'diagnose_dead' { & $script:Press (Find-Scan 'BtnDiagnose') } { & $script:Idle }
-& $add 'run_command_dead' { (Find-Scan 'CmdBox').Text = 'hostname'; & $script:Press (Find-Scan 'BtnRun') } { & $script:Idle }
-& $add 'invite_start' { & $script:Press (Find-Scan 'BtnInvite') } { $script:Invite -and (& $script:Idle) } 30000
-& $add 'shot_6' { & $script:Shot $script:ScanWin 'scan-invite' } { $true }
-& $add 'invite_stop' { & $script:Press (Find-Scan 'BtnStopInvite') } { -not $script:Invite -and -not $script:InviteClosing -and (& $script:Idle) }
+    [Heart]::Paused = $false; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20); Stop-SshLanBusyMotion; & $script:Press (Find $(if ($Now) { 'BtnConnect' } else { 'BtnLanScan' }))
+} { $w = $(if ($Now) { $script:ConnectWin } else { $script:ScanWin }); $w -and $w.IsLoaded -and $w.Content.ActualWidth -gt 0 }
+& $add 'window_idle' { } { & $script:Idle } 90000
+& $add 'shot_5' { & $script:Shot $(if ($Now) { $script:ConnectWin } else { $script:ScanWin }) 'second-window' } { $true }
+if ($Now) {
+    & $add 'shot_5b' { Show-ConnectPage 'Password'; $script:ConnectWin.UpdateLayout(); & $script:Shot $script:ConnectWin 'connect-password' } { $true }
+    & $add 'shot_5c' { Show-ConnectPage 'Key'; $script:ConnectWin.UpdateLayout(); & $script:Shot $script:ConnectWin 'connect-key'; Show-ConnectPage 'Invite' } { $true }
+    & $add 'table_rows' { & $script:Press (Find-Map 'BtnMapList') } { $script:MapGrid -and ([Heart]::Now - $script:T0) -gt 500 }
+    & $add 'shot_6' { & $script:Shot $window 'main-table' } { $true }
+    & $add 'dead_row' { $script:MapDevices = @($script:DeadRow); $script:MapData = @{ Audit = $null; Peers = @(); Local = $null; Ssh = $null }; Update-MapModel } { & $script:Idle }
+    & $add 'dead_select' { Select-MapNode $dead; Show-SideTab 'acts' } { -not ($script:MapSideQ -and $script:MapSideQ.Count) -and ([Heart]::Now - $script:T0) -gt 600 }
+    & $add 'shot_7' { & $script:Shot $window 'main-actions' } { $true }
+    & $add 'open_ssh_dead' { & $script:Press (Find-Map 'BtnSideSsh') } { & $script:Idle }
+    & $add 'diagnose_dead' { & $script:Press (Find-Map 'BtnSideDiagnose') } { & $script:Idle }
+    & $add 'run_command_dead' { (Find-Map 'CmdBox').Text = 'hostname'; & $script:Press (Find-Map 'BtnRun') } { & $script:Idle }
+    & $add 'invite_start' { & $script:Press (Find-Connect 'BtnInvite') } { $script:Invite -and (& $script:Idle) } 30000
+    & $add 'shot_8' { & $script:Shot $script:ConnectWin 'connect-invite' } { $true }
+    & $add 'invite_stop' { & $script:Press (Find-Connect 'BtnStopInvite') } { -not $script:Invite -and -not $script:InviteClosing -and (& $script:Idle) }
+} else {
+    & $add 'table_rows' { (Find-Scan 'HostGrid').ItemsSource = $script:FakeRows } { ([Heart]::Now - $script:T0) -gt 500 }
+    & $add 'open_ssh_dead' { (Find-Scan 'HostGrid').ItemsSource = @($script:DeadRow); (Find-Scan 'HostGrid').SelectedIndex = 0; & $script:Press (Find-Scan 'BtnSsh') } { & $script:Idle }
+    & $add 'diagnose_dead' { & $script:Press (Find-Scan 'BtnDiagnose') } { & $script:Idle }
+    & $add 'run_command_dead' { (Find-Scan 'CmdBox').Text = 'hostname'; & $script:Press (Find-Scan 'BtnRun') } { & $script:Idle }
+    & $add 'invite_start' { & $script:Press (Find-Scan 'BtnInvite') } { $script:Invite -and (& $script:Idle) } 30000
+    & $add 'invite_stop' { & $script:Press (Find-Scan 'BtnStopInvite') } { -not $script:Invite -and -not $script:InviteClosing -and (& $script:Idle) }
+}
 # does the title button fill the screen and give the old size back? (the version before had no such button)
 & $add 'maximize' { if (Find 'Maximize') { $script:W0 = $window.ActualWidth; & $script:Press (Find 'Maximize') } } { ([Heart]::Now - $script:T0) -gt 900 }
 & $add 'restore' {
@@ -132,7 +149,7 @@ $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name;
         & $script:Shot $window 'main-maximized'; & $script:Press (Find 'Maximize')
     }
 } { ([Heart]::Now - $script:T0) -gt 900 }
-# text that does not fit where it stands: every visible label of the main and the scan window
+# text that does not fit where it stands: every visible label of the main and the second window
 & $add 'layout' {
     if (Find 'Maximize') { $R['restored_ok'] = [Math]::Abs($window.ActualWidth - $script:W0) -lt 2 }
     $cut = New-Object System.Collections.Generic.List[string]
@@ -145,13 +162,14 @@ $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name;
         }
         for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($el); $i++) { & $walk ([Windows.Media.VisualTreeHelper]::GetChild($el, $i)) $where }
     }
-    & $walk $window 'main'; & $walk $script:ScanWin 'scan'
+    & $walk $window 'main'
+    if ($Now) { foreach ($p in 'Invite', 'Password', 'Key') { Show-ConnectPage $p; $script:ConnectWin.UpdateLayout(); & $walk $script:ConnectWin "connect $p" } } else { & $walk $script:ScanWin 'scan' }
     $cut | ForEach-Object { Write-Host "cut off: $_" }
     $R['labels_cut_off'] = $cut.Count
 } { $true }
 # not a speed: does what is typed in the range box reach the scan?
-& $add 'range_box' { (Find-Scan 'RangeBox').Text = '127.0.0.1'; & $script:Press (Find-Scan 'BtnScan') } { & $script:Idle } 90000
-& $add 'range_box_check' { $got = @((Find-Scan 'HostGrid').ItemsSource); $R['range_box_works'] = $got.Count -gt 0 -and @($got | Where-Object { $_.Ip -ne '127.0.0.1' }).Count -eq 0; $R['range_box_rows'] = $got.Count } { $true }
+& $add 'range_box' { if ($Now) { Show-MainTab 'map'; Show-MapView 'list'; (Find-Map 'RangeBox').Text = '127.0.0.1'; & $script:Press (Find-Map 'BtnMapScan') } else { (Find-Scan 'RangeBox').Text = '127.0.0.1'; & $script:Press (Find-Scan 'BtnScan') } } { & $script:Idle } 90000
+& $add 'range_box_check' { $got = @($(if ($Now) { $script:MapGrid.ItemsSource } else { (Find-Scan 'HostGrid').ItemsSource })); $R['range_box_works'] = $got.Count -gt 0 -and @($got | Where-Object { $_.Ip -ne '127.0.0.1' }).Count -eq 0; $R['range_box_rows'] = $got.Count } { $true }
 
 $script:Cur = $null; $script:T0 = 0; $script:DoneAt = 0; $script:FF = $null
 $script:Finish = {

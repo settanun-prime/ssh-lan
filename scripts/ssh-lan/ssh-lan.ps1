@@ -32,7 +32,8 @@ try {
 $script:SshLanCfg = Get-SshLanSettings
 
 # --- core ---
-function Test-SshLanAdmin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators') }
+# by number, not by name: the group is called something else on a Windows in another language
+function Test-SshLanAdmin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
 
 function Invoke-SshLanElevate {
     Write-Host 'This action needs Administrator.' -ForegroundColor Yellow
@@ -44,13 +45,40 @@ function Invoke-SshLanElevate {
 }
 
 function Assert-SshLanAdmin {
-    if (-not (Test-SshLanAdmin)) { Invoke-SshLanElevate }
+    if (Test-SshLanAdmin) { return }
+    # the window has no console to ask in: it offers the way there itself before it starts the work
+    if ($env:SSH_LAN_UI) { throw 'ต้องเปิดโปรแกรมแบบผู้ดูแลก่อน (ปุ่ม "เปิดใหม่แบบผู้ดูแล")' }
+    Invoke-SshLanElevate
+}
+
+$script:SshLanNoServer = 'เครื่องนี้ยังไม่มี OpenSSH Server ติดตั้งที่ การตั้งค่า > ระบบ > ฟีเจอร์เสริม > ดูฟีเจอร์ > OpenSSH Server แล้วลองอีกครั้ง'
+
+# is this account an administrator (whether or not it runs as one now)? sshd reads the keys of those from another file.
+# Asked of the account itself: listing the group fails on a PC that has a deleted account left in it
+function Test-SshLanAdminUser([string]$User) {
+    $sid = 'S-1-5-32-544'
+    if ($User -eq $env:USERNAME) { return [bool]@([Security.Principal.WindowsIdentity]::GetCurrent().Claims | Where-Object { $_.Value -eq $sid }).Count }
+    try {
+        $name = (([Security.Principal.SecurityIdentifier]$sid).Translate([Security.Principal.NTAccount]).Value -split '\\')[-1]
+        foreach ($m in @(([ADSI]"WinNT://./$name,group").Invoke('Members'))) { if ("$($m.GetType().InvokeMember('Name', 'GetProperty', $null, $m, $null))" -eq $User) { return $true } }
+    } catch { }
+    return $false
+}
+
+function Get-SshLanProfileDir([string]$User) {
+    if ($User -eq $env:USERNAME) { return $env:USERPROFILE }
+    try {
+        $id = (New-Object Security.Principal.NTAccount $User).Translate([Security.Principal.SecurityIdentifier]).Value
+        $dir = [string](Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$id" -ErrorAction Stop).ProfileImagePath
+        if ($dir) { return [Environment]::ExpandEnvironmentVariables($dir) }
+    } catch { }
+    return "C:\Users\$User"
 }
 
 function Get-SshLanAdminKeyFile {
     param([string]$User = $env:USERNAME)
-    $isAdmin = [bool](Get-LocalGroupMember -Group Administrators -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*\$User" })
-    $path = if ($isAdmin) { "$env:ProgramData\ssh\administrators_authorized_keys" } else { "C:\Users\$User\.ssh\authorized_keys" }
+    $isAdmin = Test-SshLanAdminUser $User
+    $path = if ($isAdmin) { "$env:ProgramData\ssh\administrators_authorized_keys" } else { Join-Path (Get-SshLanProfileDir $User) '.ssh\authorized_keys' }
     return @{ Path = $path; IsAdminUser = $isAdmin }
 }
 
@@ -59,12 +87,12 @@ function Resolve-SshLanPublicKey {
     if ($Line) {
         $Line = $Line.Trim()
     } else {
-        if (-not $Path) { throw 'No public key path or line provided.' }
-        if (-not (Test-Path -LiteralPath $Path)) { throw "File not found: $Path" }
+        if (-not $Path) { throw 'ยังไม่ได้ให้กุญแจสาธารณะ' }
+        if (-not (Test-Path -LiteralPath $Path)) { throw "ไม่พบไฟล์: $Path" }
         $Line = (Get-Content -LiteralPath $Path | Where-Object { $_ -match '\S' } | Select-Object -First 1)
     }
     $Line = $Line.Trim().Trim([char]0xFEFF)
-    if ($Line -notmatch '^(ssh-(ed25519|rsa|ecdsa)|ecdsa-sha2-)') { throw 'Invalid public key line.' }
+    if ($Line -notmatch '^(ssh-(ed25519|rsa|ecdsa)|ecdsa-sha2-)') { throw 'กุญแจสาธารณะผิดรูปแบบ (ต้องขึ้นต้นด้วย ssh-ed25519, ssh-rsa หรือ ecdsa-sha2-)' }
     return $Line
 }
 
@@ -78,14 +106,23 @@ function Add-SshLanKeyLine {
 }
 
 function Set-SshLanKeyAcl { param([string]$Path)
-    if (Test-Path -LiteralPath $Path) { icacls $Path /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null }
+    if (Test-Path -LiteralPath $Path) { icacls $Path /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null }
 }
 
 function Set-SshLanSshdConfig {
     param([hashtable]$Settings)
     $configPath = "$env:ProgramData\ssh\sshd_config"
-    if (-not (Test-Path -LiteralPath $configPath)) { throw 'OpenSSH Server not installed (no sshd_config).' }
-    Copy-Item -LiteralPath $configPath -Destination "$configPath.bak-$(Get-Date -Format 'yyyyMMdd-HHmmss')" -Force
+    # the server writes its settings file the first time it starts: until then the one Windows ships is the starting point
+    if (-not (Test-Path -LiteralPath $configPath)) {
+        $first = @("$env:SystemRoot\System32\OpenSSH\sshd_config_default", "$env:ProgramFiles\OpenSSH\sshd_config_default") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if (-not $first) { throw $script:SshLanNoServer }
+        New-Item -ItemType Directory -Force -Path (Split-Path $configPath) | Out-Null
+        Copy-Item -LiteralPath $first -Destination $configPath
+    }
+    $script:SshLanConfigBackup = "$configPath.bak-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+    Copy-Item -LiteralPath $configPath -Destination $script:SshLanConfigBackup -Force
+    # the newest ten are kept
+    Get-ChildItem -LiteralPath (Split-Path $configPath) -Filter 'sshd_config.bak-*' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -Skip 10 | Remove-Item -Force -ErrorAction SilentlyContinue
     $lines = @(Get-Content -LiteralPath $configPath)
     # sshd reads everything after a Match line as part of that Match, and Windows ships the file with
     # "Match Group administrators" at the end: a setting added below it does not hold for other users.
@@ -192,7 +229,7 @@ function Get-SshLanAllowAfterAdd([string[]]$Existing, [string]$Ip) {
 function Invoke-SshLanAddPeer {
     param([string]$Line, [string]$Ip = '', [string[]]$ExtraIp = @())
     Assert-SshLanAdmin
-    if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { throw 'Install OpenSSH Server first (Windows Optional features).' }
+    if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { throw $script:SshLanNoServer }
     # the other PC's addresses, its LAN address first; each is let in on its own, nothing wider
     $all = @(@($Ip) + @($ExtraIp) | Where-Object { $_ } | Select-Object -Unique)
     $rule = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
@@ -220,9 +257,9 @@ function Invoke-SshLanAddPeer {
 
 function Invoke-SshLanHarden {
     param([string]$SubnetIn, [string]$Path = '', [string]$Line = '')
-    if (-not $SubnetIn) { throw 'Subnet required, e.g. 192.0.2.0/24' }
+    if (-not $SubnetIn) { throw 'ยังไม่ได้เลือกวง IP ที่อนุญาต เช่น 192.0.2.0/24' }
     Assert-SshLanAdmin
-    if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { throw 'Install OpenSSH Server first (Windows Optional features).' }
+    if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { throw $script:SshLanNoServer }
     if (-not $Path -and -not $Line) {
         $def = "$env:USERPROFILE\.ssh\$($script:SshLanCfg.identityFile).pub"
         if (Test-Path -LiteralPath $def) { $Path = $def }
@@ -235,7 +272,7 @@ function Invoke-SshLanHarden {
     $info = Get-SshLanAdminKeyFile -User $LoginUser
     $dir = Split-Path -Parent $info.Path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    # add, never replace: pressing this again must not drop the keys other machines were given with "เพิ่มกุญแจเครื่องอื่น"
+    # add, never replace: pressing this again must not drop the keys other machines were given in the connect window
     [void](Add-SshLanKeyLine -Path $info.Path -Key $pub)
     if ($info.IsAdminUser) { Set-SshLanKeyAcl -Path $info.Path }
     Get-NetFirewallRule -Name '*OpenSSH-Server*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
@@ -245,7 +282,12 @@ function Invoke-SshLanHarden {
         PasswordAuthentication = 'no'; PubkeyAuthentication = 'yes'; KbdInteractiveAuthentication = 'no'
         AuthenticationMethods = 'publickey'; PermitEmptyPasswords = 'no'; MaxAuthTries = '3'; AllowUsers = $LoginUser
     }
-    Test-SshLanSshdConfig
+    # settings the server will not start with are not left behind: the file goes back to what it was
+    try { Test-SshLanSshdConfig } catch {
+        $why = $_.Exception.Message
+        Copy-Item -LiteralPath $script:SshLanConfigBackup -Destination "$env:ProgramData\ssh\sshd_config" -Force
+        throw "OpenSSH ไม่รับการตั้งค่าใหม่ จึงคืนไฟล์ sshd_config เป็นของเดิม: $why"
+    }
     Set-Service sshd -StartupType Automatic
     # Automatic alone leaves a Disabled/Stopped service down after "ปิดการรับ"; start so the ready message is true.
     # a server that was already running keeps its old rules (passwords allowed) until it is restarted
@@ -299,7 +341,7 @@ function Invoke-SshLanRemove {
             }
         } catch { }
         if ($amber -gt 0) {
-            Write-Host "จุดเหลืองบนแผนผัง = ผล audit ($amber รายการควรตรวจ) ไม่เกี่ยวกับปุ่มปิด SSH · คลิกเครื่องนี้ → แผงข้าง เพื่อปิดทีละพอร์ต"
+            Write-Host "จุดเหลืองบนแผนผัง = ผล audit ($amber รายการควรตรวจ) ไม่เกี่ยวกับปุ่มปิด SSH · ปิดทีละพอร์ตได้ที่ปุ่มตรวจความปลอดภัย"
         }
     } else {
         Write-Host 'Remove OK.' -ForegroundColor Green
@@ -764,7 +806,7 @@ function Repair-ThisClient {
             New-Item -ItemType Directory -Force -Path (Split-Path $key) | Out-Null
             Show-SshLanMotion -Label 'สร้างกุญแจ' -Ms 500
             if (-not (New-SshLanKey $key "$env:USERNAME@$env:COMPUTERNAME")) { throw 'สร้างกุญแจไม่สำเร็จ' }
-            Write-Host '  นำบรรทัดนี้ไปเพิ่มบนเครื่องรับ SSH (ปุ่ม เพิ่มกุญแจเครื่องอื่น)' -ForegroundColor Yellow
+            Write-Host '  นำบรรทัดนี้ไปเพิ่มบนเครื่องรับ SSH (ปุ่ม เชื่อมเครื่องอื่น > ไม่ใช้รหัสผ่าน)' -ForegroundColor Yellow
             Get-Content -LiteralPath $pub | ForEach-Object { Write-Host $_ }
         }
     }
@@ -779,7 +821,7 @@ function Repair-ThisClient {
         foreach ($l in $said) { Write-Host "  $l" }
     }
     Write-Host ''
-    if (-not $ok) { Write-Host " [!] ตั้งค่าเครื่องนี้แล้ว แต่ยังเข้า $($script:SshLanCfg.hostAlias) ไม่ได้: ที่เครื่องรับ SSH กด 'เพิ่มกุญแจเครื่องอื่น' แล้ววางกุญแจของเครื่องนี้" -ForegroundColor Yellow; Write-Host ''; return }
+    if (-not $ok) { Write-Host " [!] ตั้งค่าเครื่องนี้แล้ว แต่ยังเข้า $($script:SshLanCfg.hostAlias) ไม่ได้: ที่เครื่องรับ SSH กด 'เชื่อมเครื่องอื่น' > 'ไม่ใช้รหัสผ่าน' แล้ววางกุญแจของเครื่องนี้" -ForegroundColor Yellow; Write-Host ''; return }
     Write-Host "  เสร็จ ปิด VS Code แล้วเปิดใหม่ แล้วเชื่อม $($script:SshLanCfg.hostAlias)" -ForegroundColor Green
     Write-Host ''
 }
@@ -861,8 +903,8 @@ function Show-SshLanFoundHosts {
     if ($found.Count -eq 0) {
         Write-Host ' [!] ไม่พบเครื่องที่เปิดรับ SSH ในวงบ้าน'
         Write-Host '     จับคู่คือเครื่องนี้ต่อไปหาเครื่องนั้น เครื่องนั้นต้องเปิดรับ SSH และอนุญาต IP ของเครื่องนี้ก่อน'
-        Write-Host '     ถ้าเครื่องนั้นมีโปรแกรมนี้: ทั้งสองเครื่องกด "เพิ่มกุญแจเครื่องอื่น" ส่งกุญแจให้กัน (วางแล้วกดเพิ่ม โปรแกรมเปิดรับและตั้งชื่อเรียกให้เอง)'
-        Write-Host '     ถ้าไม่มี: กด "เชื่อมเครื่องอื่น (ง่ายสุด)" เครื่องนั้นเปิดลิงก์เดียวก็ตั้งให้เอง'
+        Write-Host '     ถ้าเครื่องนั้นมีโปรแกรมนี้: ทั้งสองเครื่องกด "เชื่อมเครื่องอื่น" > "ไม่ใช้รหัสผ่าน" ส่งกุญแจให้กัน (วางแล้วกดเพิ่ม โปรแกรมเปิดรับและตั้งชื่อเรียกให้เอง)'
+        Write-Host '     ถ้าไม่มี: กด "เชื่อมเครื่องอื่น" > "เครื่องใหม่" เครื่องนั้นเปิดลิงก์เดียวก็ตั้งให้เอง'
         return
     }
     foreach ($ip in $found) { Write-Host "  พบ $ip" }
@@ -892,11 +934,11 @@ function Invoke-SshLanPair {
 
     if ($isWindows) {
         $remote = 'powershell -NoProfile -EncodedCommand ' + (ConvertTo-SshLanEncodedCommand @"
-`$ProgressPreference='SilentlyContinue'; `$k='$pub'; `$adm=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
+`$ProgressPreference='SilentlyContinue'; `$k='$pub'; `$adm=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 `$f=if(`$adm){Join-Path `$env:ProgramData 'ssh\administrators_authorized_keys'}else{Join-Path `$env:USERPROFILE '.ssh\authorized_keys'}
 New-Item -Force -ItemType Directory (Split-Path `$f)|Out-Null
 if(-not(Test-Path `$f) -or -not(Select-String -LiteralPath `$f -SimpleMatch -Quiet `$k)){Add-Content -LiteralPath `$f -Value `$k -Encoding ascii}
-if(`$adm){icacls `$f /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'|Out-Null}
+if(`$adm){icacls `$f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'|Out-Null}
 "@)
     } else {
         $remote = "umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; grep -qxF '$pub' ~/.ssh/authorized_keys || echo '$pub' >> ~/.ssh/authorized_keys"
@@ -904,7 +946,7 @@ if(`$adm){icacls `$f /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'|
 
     Write-Host 'ใส่รหัสผ่านของเครื่องปลายทางในหน้าต่างที่เปิดขึ้น (โปรแกรมนี้ไม่เห็นรหัสผ่าน)'
     $code = Invoke-SshLanSshWindow @('-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=10', "$User@$Target", $remote)
-    if ($code -ne 0) { throw "ใส่กุญแจที่เครื่องปลายทางไม่สำเร็จ (ssh ออกด้วยรหัส $code) — ตรวจชื่อผู้ใช้/รหัสผ่าน และดูว่าเครื่องนั้นยังเปิดให้ล็อกอินด้วยรหัสผ่านอยู่ (ถ้าเครื่องนั้นปิดรหัสผ่านไว้ ให้ใช้ปุ่ม 'เชื่อมเครื่องอื่น (ง่ายสุด)' แทน)" }
+    if ($code -ne 0) { throw "ใส่กุญแจที่เครื่องปลายทางไม่สำเร็จ (ssh ออกด้วยรหัส $code) — ตรวจชื่อผู้ใช้/รหัสผ่าน และดูว่าเครื่องนั้นยังเปิดให้ล็อกอินด้วยรหัสผ่านอยู่ (ถ้าเครื่องนั้นปิดรหัสผ่านไว้ ให้เลือก 'เครื่องใหม่' หรือ 'ไม่ใช้รหัสผ่าน' แทน)" }
 
     # prove it: the key alone must open the door now
     $common = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'IdentitiesOnly=yes', '-i', $key, "$User@$Target")
@@ -1951,15 +1993,17 @@ function Invoke-SshLanRemote([string]$Target, [string]$Command) {
     # ssh writes warnings to stderr; under Stop, PowerShell 5.1 would turn each line into a terminating error
     $ErrorActionPreference = 'Continue'
     $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
-    $opts = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8')
+    $opts = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=3')
     if ($Target -match '@') {
         $key = Join-Path $env:USERPROFILE ".ssh\$($script:SshLanCfg.identityFile)"
         $opts += @('-o', 'StrictHostKeyChecking=accept-new', '-o', 'IdentitiesOnly=yes', '-i', $key)
     }
-    $out = & $ssh @opts $Target $Command 2>&1
+    if (-not (Test-Path -LiteralPath $ssh)) { throw 'ไม่พบโปรแกรม ssh ติดตั้ง OpenSSH Client ที่ การตั้งค่า > ระบบ > ฟีเจอร์เสริม' }
+    & $ssh @opts $Target $Command 2>&1 | ForEach-Object { Write-Host "  $_" }
     $code = $LASTEXITCODE
-    foreach ($line in $out) { Write-Host "  $line" }
-    if ($code -ne 0) { throw "คำสั่งบน $Target จบด้วยรหัส $code — ยังไม่ได้จับคู่ หรือคำสั่งต้องใช้สิทธิ์ที่ไม่มี" }
+    # 255 is ssh's own: it never got in, or the line was cut. Anything else is the answer of the command itself
+    if ($code -eq 255) { throw "เข้า $Target ไม่ได้ หรือการเชื่อมต่อหลุด (ยังไม่ได้จับคู่ หรือเครื่องนั้นปิดอยู่)" }
+    if ($code -ne 0) { throw "คำสั่งบน $Target จบด้วยรหัส $code (ดูข้อความด้านบน: คำสั่งผิด หรือต้องใช้สิทธิ์ที่บัญชีนั้นไม่มี)" }
     Write-Host " [✓] รันบน $Target เสร็จ"
 }
 
@@ -2021,16 +2065,18 @@ function Test-SshLanReach([string]$Ip, [string]$User, [string]$Alias, [int]$Port
     } elseif ($offer -match 'keyboard-interactive') {
         # keyboard-interactive is offered even when password login is off, so it proves nothing either way
         Write-Host "     ไม่แน่ชัดว่ายังใช้รหัสผ่านได้: ลองกด 'จับคู่' ด้วยชื่อผู้ใช้ $User ก่อน"
-        Write-Host "     ถ้าไม่ผ่าน: คัดลอก ~/.ssh/$($script:SshLanCfg.identityFile).pub ของเครื่องนี้ไปกด 'เพิ่มกุญแจเครื่องอื่น' บนเครื่องนั้น"
+        Write-Host "     ถ้าไม่ผ่าน: คัดลอก ~/.ssh/$($script:SshLanCfg.identityFile).pub ของเครื่องนี้ไปเพิ่มบนเครื่องนั้น (เชื่อมเครื่องอื่น > ไม่ใช้รหัสผ่าน)"
     } else {
-        Write-Host "     แก้: เครื่องนั้นปิดล็อกอินด้วยรหัสผ่านแล้ว คัดลอก public key ของเครื่องนี้ (~/.ssh/$($script:SshLanCfg.identityFile).pub) ไปกด 'เพิ่มกุญแจเครื่องอื่น' บนเครื่องนั้น"
+        Write-Host "     แก้: เครื่องนั้นปิดล็อกอินด้วยรหัสผ่านแล้ว คัดลอก public key ของเครื่องนี้ (~/.ssh/$($script:SshLanCfg.identityFile).pub) ไปเพิ่มบนเครื่องนั้น (เชื่อมเครื่องอื่น > ไม่ใช้รหัสผ่าน)"
         Write-Host "     หรือชื่อผู้ใช้ไม่ถูก: เครื่องนั้นอนุญาตเฉพาะผู้ใช้ใน AllowUsers"
     }
 }
 
 function Invoke-SshLanPower([string]$Target, [string]$Os, [switch]$Restart) {
-    $cmd = if ($Os -eq 'Windows') { if ($Restart) { 'shutdown /r /t 5' } else { 'shutdown /s /t 5' } }
-           elseif ($Restart) { 'sudo -n reboot' } else { 'sudo -n shutdown -h now' }
+    # Linux and macOS: asked first whether sudo works without a password, then left running on its own, so that the answer comes back
+    # before the machine goes down (a cut line used to be reported as a failure)
+    $cmd = if ($Os -match '(?i)windows') { if ($Restart) { 'shutdown /r /t 5' } else { 'shutdown /s /t 5' } }
+           else { "sudo -n true && (sudo -n sh -c 'sleep 2; shutdown $(if ($Restart) { '-r' } else { '-h' }) now' >/dev/null 2>&1 &)" }
     Invoke-SshLanRemote $Target $cmd
 }
 

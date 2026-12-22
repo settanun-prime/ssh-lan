@@ -304,7 +304,6 @@
     <TextBlock x:Name="StrClient" Visibility="Collapsed" Text="ตั้งเครื่องนี้ให้เชื่อมต่อ"/>
     <TextBlock x:Name="StrNoSshd" Visibility="Collapsed" Text="ยังไม่ติดตั้ง"/>
     <TextBlock x:Name="StrReady" Visibility="Collapsed" Text="พร้อมใช้งาน"/>
-    <TextBlock x:Name="StrRefreshed" Visibility="Collapsed" Text="อัปเดตสถานะแล้ว"/>
     <TextBlock x:Name="StrNoExe" Visibility="Collapsed" Text="ไม่พบไฟล์โปรแกรม"/>
     <TextBlock x:Name="StrNoSsh" Visibility="Collapsed" Text="ไม่พบโปรแกรม ssh"/>
     <TextBlock x:Name="StrAskRemove" Visibility="Collapsed" Text="ปิดการรับ SSH บนเครื่องนี้หรือไม่"/>
@@ -363,8 +362,8 @@
               </StackPanel>
             </StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True">
-              <Button x:Name="BtnUpdate" Content="รีเฟรช" Margin="0,0,12,0" Padding="12,4" FontSize="12"
-                      ToolTip="เปิดแอปใหม่เพื่อโหลดโค้ดล่าสุดจากโฟลเดอร์นี้"/>
+              <!-- only there when the folder holds a newer version than this window -->
+              <Button x:Name="BtnUpdate" Style="{StaticResource PrimaryButton}" Content="อัปเดต" Margin="0,0,12,0" Padding="12,4" FontSize="12" Visibility="Collapsed"/>
               <TextBlock x:Name="AdminBadge" Text="" Foreground="#F5C451" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,8,0" FontSize="12"/>
               <Button x:Name="Minimize" Style="{StaticResource TitleButton}" Content="&#xE921;" ToolTip="ย่อหน้าต่าง"/>
               <Button x:Name="Maximize" Style="{StaticResource TitleButton}" Content="&#xE922;" ToolTip="ขยายเต็มจอ"/>
@@ -413,20 +412,17 @@
             <ScrollViewer Grid.Column="0" Margin="0,0,10,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <StackPanel x:Name="LeftPanel" Margin="0,0,6,0">
                 <!-- grouped by what the user is doing; one yellow button for the one main action -->
-                <TextBlock Text="บริการ SSH ของเครื่องนี้" Foreground="#F4F7FB" FontSize="13" FontWeight="SemiBold" Margin="2,0,0,8"/>
+                <TextBlock Text="เครื่องอื่น" Foreground="#F4F7FB" FontSize="13" FontWeight="SemiBold" Margin="2,0,0,8"/>
+                <Button x:Name="BtnConnect" Content="เชื่อมเครื่องอื่น…" Margin="0,0,0,6"
+                        ToolTip="ทุกวิธีเชื่อมกับเครื่องอื่นอยู่ในหน้าต่างเดียว: ส่งลิงก์เชิญ ใส่รหัสผ่าน หรือแลกกุญแจ"/>
+                <TextBlock Text="บริการ SSH ของเครื่องนี้" Foreground="#F4F7FB" FontSize="13" FontWeight="SemiBold" Margin="2,16,0,8"/>
                 <TextBlock x:Name="SubnetLabel" Text="อนุญาตให้เข้าจาก" Style="{StaticResource StatLabel}" Margin="0,0,0,6"/>
                 <ComboBox x:Name="SubnetBox" Height="38" Margin="0,0,0,10" MaxDropDownHeight="320"/>
                 <Button x:Name="BtnPrimary" Style="{StaticResource PrimaryButton}" Content="เปิดรับ SSH" Margin="0,0,0,6"/>
                 <Button x:Name="BtnTest" Content="ทดสอบการเชื่อมต่อ" Margin="0,0,0,6"/>
-                <Button x:Name="BtnAddClient" Content="เพิ่มกุญแจเครื่องอื่น" Margin="0,0,0,6"/>
-                <Button x:Name="BtnRefresh" Content="อัปเดตสถานะ" Margin="0,0,0,6"/>
-                <TextBlock Text="เครื่องในวง LAN" Foreground="#F4F7FB" FontSize="13" FontWeight="SemiBold" Margin="2,16,0,8"/>
-                <Button x:Name="BtnConnect" Content="เชื่อมเครื่องอื่น (ง่ายสุด)" Margin="0,0,0,6"
-                        ToolTip="เปิดลิงก์เชิญ 15 นาที: เครื่องอื่นในวง LAN เปิดลิงก์แล้วติดตั้งและจับคู่เองทั้งสองทาง ไม่ต้องคัดลอกกุญแจ (ต้องเปิดแบบผู้ดูแล)"/>
-                <Button x:Name="BtnLanScan" Content="รายการเครื่องและสั่งงาน" Margin="0,0,0,6"
-                        ToolTip="ตารางทุกเครื่องในวงเราเตอร์เดียวกัน (สายแลนและ Wi-Fi) สั่ง SSH, จับคู่, Remote Desktop, ปลุกเครื่อง, เชิญเครื่องใหม่"/>
-                <Button x:Name="BtnMap" Content="แผนผังเครือข่าย" Margin="0,0,0,6"
-                        ToolTip="แผนผังจากข้อมูลจริง: มีกี่เครื่อง ชนิดอะไร ต่อสายหรือ Wi-Fi จับคู่ SSH แล้วไหม และผล audit ของแต่ละเครื่อง"/>
+                <Button x:Name="BtnDiscover" Content="ให้เครื่องอื่นมองเห็น" Margin="0,0,0,6"
+                        ToolTip="ตั้งเครือข่ายเป็นส่วนตัว เปิด Network Discovery แชร์ไฟล์ และ ping เฉพาะวง LAN (ต้องเป็นผู้ดูแล)"/>
+                <Button x:Name="BtnRemove" Style="{StaticResource DangerButton}" Content="ปิดการรับ SSH" Margin="0,0,0,6"/>
                 <StackPanel x:Name="IpPanel">
                   <TextBlock Text="เลข IP ของเครื่องนี้" Foreground="#F4F7FB" FontSize="13" FontWeight="SemiBold" Margin="2,16,0,8"/>
                   <TextBlock Text="เลข IP คงที่ใหม่" Style="{StaticResource StatLabel}" Margin="0,0,0,6"
@@ -440,15 +436,7 @@
                           ToolTip="เมื่อเครื่องอื่นเปลี่ยนมาใช้เลข IP คงที่ใหม่ครบแล้ว"/>
                   <Button x:Name="BtnDhcp" Content="คืนเป็น IP อัตโนมัติ" Margin="0,0,0,6"/>
                 </StackPanel>
-                <StackPanel x:Name="PairPanel">
-                  <TextBlock Text="จับคู่กับเครื่องอื่น" Foreground="#F4F7FB" FontSize="13" FontWeight="SemiBold" Margin="2,16,0,8"/>
-                  <TextBlock Text="ผู้ใช้@IP ของเครื่องนั้น" Style="{StaticResource StatLabel}" Margin="0,0,0,6"/>
-                  <TextBox x:Name="PairBox" Margin="0,0,0,6" ToolTip="เช่น user@192.0.2.20 หรือเว้นว่างแล้วกดปุ่มเพื่อสแกนหาเครื่องที่เปิดรับ SSH"/>
-                  <CheckBox x:Name="PairBoth" Content="ให้เครื่องนั้นเข้ามาหาเครื่องนี้ด้วย" Foreground="#C5CEDD" FontSize="12" Margin="2,0,0,8"/>
-                  <Button x:Name="BtnPair" Content="จับคู่เครื่อง" Margin="0,0,0,6"/>
-                </StackPanel>
                 <Button x:Name="BtnAdmin" Content="เปิดใหม่แบบผู้ดูแล" Margin="0,16,0,6"/>
-                <Button x:Name="BtnRemove" Style="{StaticResource DangerButton}" Content="ปิดการรับ SSH"/>
               </StackPanel>
             </ScrollViewer>
             <Border Grid.Column="1" CornerRadius="12" Background="#0A0D14" BorderBrush="#2A3348" BorderThickness="1" Padding="14,12,6,12">
@@ -461,7 +449,7 @@
                 <Grid Grid.Row="0" Margin="0,0,8,8">
                   <StackPanel Orientation="Horizontal" Margin="0,0,0,2">
                     <Button x:Name="TabMap" Style="{StaticResource TabButton}" Margin="0,0,12,0" BorderBrush="#F5C451">
-                      <TextBlock x:Name="TabMapText" Text="แผนผังเครือข่าย" FontSize="14" FontWeight="SemiBold" Foreground="#F5C451"/>
+                      <TextBlock x:Name="TabMapText" Text="เครื่องในเครือข่าย" FontSize="14" FontWeight="SemiBold" Foreground="#F5C451"/>
                     </Button>
                     <Button x:Name="TabLog" Style="{StaticResource TabButton}">
                       <StackPanel Orientation="Horizontal">
@@ -470,6 +458,7 @@
                       </StackPanel>
                     </Button>
                   </StackPanel>
+                  <Button x:Name="BtnStop" HorizontalAlignment="Right" VerticalAlignment="Center" Padding="12,3" FontSize="12" Content="หยุดงานนี้" Visibility="Collapsed"/>
                   <Border x:Name="BusyBar" Height="1" VerticalAlignment="Bottom" CornerRadius="1" ClipToBounds="True"
                           Background="Transparent" Visibility="Collapsed" IsHitTestVisible="False">
                     <Border Width="56" HorizontalAlignment="Left" CornerRadius="1">

@@ -2,6 +2,7 @@
 # red first. The สั่ง column changes a machine only after a confirm. The audit round itself stays read-only.
 # Uses app.ps1's $window, $markup, $root, Add-Log
 $script:AuditWin = $null
+$script:AuditUndoAt = 'ย้อนได้: เลือกเครื่องนั้นในหน้าหลัก > สั่งงาน > เปลี่ยนล่าสุด'
 $script:AuditDot = @{ red = '#F87171'; amber = '#F5C451'; green = '#4ADE80'; gray = '#8F9BB3' }
 $script:AuditActPs = $null
 $script:AuditActHandle = $null
@@ -25,7 +26,7 @@ function Update-AuditFixAllButton {
     if (-not $btn) { return }
     $n = 0
     if ($grid -and $grid.ItemsSource) {
-        $n = @($grid.ItemsSource | Where-Object { $_.Color -eq 'red' -and $_.SwitchEnabled }).Count
+        $n = @($grid.ItemsSource | Where-Object { $_.Color -eq 'red' -and $_.SwitchEnabled -and $_.SwitchAction -ne 'reopen' }).Count
     }
     $btn.Content = "ปิดทุกพอร์ตที่เสี่ยง ($n)"
     $btn.IsEnabled = ($n -gt 0) -and -not (Test-AuditBusy)
@@ -54,30 +55,13 @@ function Set-AuditBusy([bool]$Busy) {
     Update-AuditFixAllButton
 }
 
-function Get-AuditDialogOwner {
-    $cands = New-Object System.Collections.Generic.List[object]
-    foreach ($w in @($script:AuditWin, $script:MapWin)) { if ($w) { [void]$cands.Add($w) } }
-    if (Get-Variable -Name window -Scope Script -ErrorAction SilentlyContinue) {
-        if ($script:window) { [void]$cands.Add($script:window) }
-    }
-    foreach ($w in $cands) { if ($w.IsActive) { return $w } }
-    foreach ($w in $cands) { if ($w.IsLoaded) { return $w } }
-    return $null
-}
-
-function Show-AuditYesNo([string]$Text) {
-    $owner = Get-AuditDialogOwner
-    $ask = if ($owner) { [Windows.MessageBox]::Show($owner, $Text, 'SSH LAN', 'YesNo', 'Question') }
-           else { [Windows.MessageBox]::Show($Text, 'SSH LAN', 'YesNo', 'Question') }
-    return ($ask -eq 'Yes')
-}
+function Show-AuditYesNo([string]$Text) { return ((Show-AppMessage $Text 'YesNo' 'Question') -eq 'Yes') }
 
 # $ExitNode set = first knock our public IP from outside through that Tailscale exit node and fold it into this round
 function Start-AuditRun([object[]]$Devices, [string]$ExitNode = '') {
     if (Test-AuditBusy) { return }
     Set-AuditBusy $true
-    try { Start-SshLanBusyMotion } catch { }
-    try { if (Get-Command Start-MapLoadMotion -ErrorAction SilentlyContinue) { Start-MapLoadMotion 'กำลังตรวจความปลอดภัย...' } } catch { }
+    Start-MapLoadMotion 'กำลังตรวจความปลอดภัย...'
     $script:AuditPs = [powershell]::Create()
     $null = $script:AuditPs.AddScript({
         param($Root, $Devices, $ExitNode)
@@ -138,15 +122,15 @@ function Start-AuditRun([object[]]$Devices, [string]$ExitNode = '') {
             Show-AuditResult $out.Audit
             $script:AuditExitNodes = @($out.ExitNodes)
             (Find-Audit 'AuditStatus').Text = "ตรวจ $(@($out.Audit.ByMachine.Keys).Count) เครื่อง ($secs วินาที) · บันทึกที่ $($out.Audit.Path)"
-            $script:AuditPath = $out.Audit.Path
+            # the colours on the map come from this audit: read it again without another scan
+            if ($script:MapWin -and -not $script:MapPs -and @($script:MapDevices).Count) { Start-MapRefresh @($script:MapDevices) }
             foreach ($line in @($out.Cleared)) { if ($line) { Add-Log ([string]$line) } }
         } catch {
             $e = $_.Exception
             while ($e.InnerException) { $e = $e.InnerException }
             (Find-Audit 'AuditStatus').Text = '[!] ' + $e.Message
         } finally {
-            try { if (Get-Command Stop-MapLoadMotion -ErrorAction SilentlyContinue) { Stop-MapLoadMotion } } catch { }
-            try { if (-not $script:Busy) { Stop-SshLanBusyMotion } } catch { }
+            Stop-MapLoadMotion
             if ($script:AuditPs) {
                 try { $script:AuditPs.Dispose() } catch {}
                 $script:AuditPs = $null
@@ -185,7 +169,9 @@ function Get-AuditSwitchEffect($Device, $Finding, $Switch) {
         if ($also.Count) { return "พอร์ต $($also -join ', ') ที่กฎเดียวกันครอบจะปิดด้วย" }
         return 'ปิดพอร์ตนี้'
     }
-    if ($action -eq 'reopen') { return 'เปิดพอร์ตนี้คืน' }
+    if ($action -eq 'undo') { return 'กลับไปเป็นอย่างก่อนที่แอปจะเปลี่ยน' }
+    if ($action -eq 'temp-close') { return 'ปิดพอร์ตที่เปิดไว้แบบมีเวลา' }
+    if ($action -eq 'temp-open') { return 'คนนอกวง LAN จะเข้าพอร์ตนี้ได้จนกว่าจะหมดเวลา แล้วปิดเอง' }
     if ($action -eq 'upnp-delete') { return 'ลบการเปิดพอร์ตที่เราเตอร์' }
     $label = Get-SshLanText $Switch 'Label'
     if ($label) { return $label }
@@ -196,7 +182,8 @@ function Confirm-SshLanSwitch($Device, $Finding, $Switch) {
     $who = Get-AuditSwitchWho $Device $Finding
     $label = Get-SshLanText $Switch 'Label'
     $effect = Get-AuditSwitchEffect $Device $Finding $Switch
-    $text = "จะ $label บน $($who.Machine) ($($who.Ip))`nผล: $effect`nย้อนได้ที่ปุ่ม เปิดคืน หรือในแผนผัง"
+    $back = if ((Get-SshLanText $Switch 'Action') -eq 'undo') { '' } else { "`n$($script:AuditUndoAt)" }
+    $text = "จะ $label บน $($who.Machine) ($($who.Ip))`nผล: $effect$back"
     return (Show-AuditYesNo $text)
 }
 
@@ -208,7 +195,7 @@ function Confirm-AuditRiskyRows($Rows) {
         $effect = Get-AuditSwitchEffect $row.Device $row.Finding $row.Switch
         [void]$blocks.Add("จะ $label บน $($who.Machine) ($($who.Ip))`nผล: $effect")
     }
-    $text = ($blocks -join "`n`n") + "`nย้อนได้ที่ปุ่ม เปิดคืน หรือในแผนผัง"
+    $text = ($blocks -join "`n`n") + "`n`n$($script:AuditUndoAt)"
     return (Show-AuditYesNo $text)
 }
 
@@ -433,6 +420,8 @@ function ConvertTo-AuditRows($Audit) {
         $action = [string]$sw.Action
         $label = [string]$sw.Label
         $why = [string]$sw.Why
+        # undoing is done in one place, the machine's own list of changes: the row takes the person there
+        if ($action -eq 'reopen') { $label = 'ดูรายการย้อน'; $why = "แอปปิดพอร์ตนี้ไว้ $($script:AuditUndoAt)" }
         # disabled rows still need a visible สั่ง cell (empty label looked like "no button")
         if (-not $label -and $action -ne 'none') { $label = $(if ($why) { $why } else { 'ดูเหตุผล' }) }
         $tip = if ($why) { $why } else { $label }
@@ -467,6 +456,16 @@ function Show-AuditResult($Audit) {
     Update-AuditFixAllButton
 }
 
+# the machine's own page in the main window, open at what can be done with it (the changes made to it are listed there)
+function Show-DeviceUndo([string]$Mac, [string]$Ip) {
+    $key = if ($Mac) { $Mac } else { $Ip }
+    if (-not $script:MapModel -or -not (Get-MapNode $key)) { [void](Show-AppMessage 'ไม่พบเครื่องนี้ในแผนผังตอนนี้ กดสแกนใหม่ในหน้าหลักก่อน'); return }
+    Show-MainTab 'map'
+    Select-MapNode $key
+    Show-SideTab 'acts'
+    [void]$window.Activate()
+}
+
 function Start-AuditProbe {
     $node = @($script:AuditExitNodes)[0]
     if (-not $node) { return }
@@ -477,13 +476,16 @@ function Start-AuditProbe {
 }
 
 function Show-AuditWindow([object[]]$Devices) {
-    if ($script:AuditWin) { $script:AuditWin.Activate() | Out-Null; return }
+    if ($script:AuditWin) {
+        if (@($Devices | Where-Object { $_ }).Count -and -not (Test-AuditBusy)) { $script:AuditDevices = @($Devices | Where-Object { $_ }) }
+        if ("$($script:AuditWin.WindowState)" -eq 'Minimized') { $script:AuditWin.WindowState = 'Normal' }
+        $script:AuditWin.Activate() | Out-Null; return
+    }
     $res = [regex]::Match($markup, '(?s)<Window\.Resources>.*?</Window\.Resources>').Value
     $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ssh-lan-audit.xaml'), [Text.Encoding]::UTF8).Replace('<!--RESOURCES-->', $res)
     $reader = [Xml.XmlReader]::Create([IO.StringReader]::new($text))
     try { $script:AuditWin = [Windows.Markup.XamlReader]::Load($reader) } finally { $reader.Dispose() }
-    $owner = if ($script:ScanWin) { $script:ScanWin } elseif ($window.IsLoaded) { $window } else { $null }
-    if ($owner) { $script:AuditWin.Owner = $owner }
+    if ($window.IsLoaded) { $script:AuditWin.Owner = $window }
     if ($window.Icon) { $script:AuditWin.Icon = $window.Icon }
     $script:AuditDevices = @($Devices | Where-Object { $_ })
 
@@ -493,7 +495,7 @@ function Show-AuditWindow([object[]]$Devices) {
     (Find-Audit 'BtnAuditFixAll').Add_Click({
         $grid = Find-Audit 'FindingGrid'
         $risky = @()
-        if ($grid -and $grid.ItemsSource) { $risky = @($grid.ItemsSource | Where-Object { $_.Color -eq 'red' -and $_.SwitchEnabled }) }
+        if ($grid -and $grid.ItemsSource) { $risky = @($grid.ItemsSource | Where-Object { $_.Color -eq 'red' -and $_.SwitchEnabled -and $_.SwitchAction -ne 'reopen' }) }
         Start-AuditSwitchOnRows $risky
     })
     $gridClick = {
@@ -501,7 +503,7 @@ function Show-AuditWindow([object[]]$Devices) {
         $row = Get-AuditButtonRow $e.OriginalSource
         if (-not $row) { return }
         $e.Handled = $true
-        Start-AuditSwitchOnRows @($row)
+        if ($row.SwitchAction -eq 'reopen') { Show-DeviceUndo ([string]$row.Device.Mac) ([string]$row.Ip) } else { Start-AuditSwitchOnRows @($row) }
     }
     (Find-Audit 'FindingGrid').AddHandler([System.Windows.Controls.Button]::ClickEvent, [System.Windows.RoutedEventHandler]$gridClick)
     $script:AuditWin.Add_Closed({

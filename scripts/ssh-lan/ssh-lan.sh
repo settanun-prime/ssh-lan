@@ -640,7 +640,7 @@ ssh_lan_push_server_pubkey() {
     "$pub" "${SSH_SERVER_USER}@${SSH_SERVER_IP}:${remote_pub}" 2>/dev/null || return 1
   ssh -o BatchMode=yes -o ConnectTimeout=20 -i "$via" -o IdentitiesOnly=yes \
     "${SSH_SERVER_USER}@${SSH_SERVER_IP}" \
-    'powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference=\"Stop\"; $kf=\"$env:ProgramData\ssh\administrators_authorized_keys\"; $p=Join-Path $env:LOCALAPPDATA \"Temp\ssh-lan-client.pub\"; if(-not(Test-Path -LiteralPath $p)){exit 2}; $l=(Get-Content -LiteralPath $p -Raw).Trim(); if($l -notmatch \"^ssh-\"){exit 3}; $dir=Split-Path $kf; if(-not(Test-Path -LiteralPath $dir)){New-Item -ItemType Directory -Force -Path $dir|Out-Null}; if((Test-Path -LiteralPath $kf) -and (Select-String -LiteralPath $kf -SimpleMatch $l -Quiet)){exit 0}; Add-Content -LiteralPath $kf -Value $l -Encoding ascii; icacls $kf /inheritance:r /grant \"Administrators:F\" /grant \"SYSTEM:F\" | Out-Null; Restart-Service sshd -Force -ErrorAction SilentlyContinue"' \
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference=\"Stop\"; $kf=\"$env:ProgramData\ssh\administrators_authorized_keys\"; $p=Join-Path $env:LOCALAPPDATA \"Temp\ssh-lan-client.pub\"; if(-not(Test-Path -LiteralPath $p)){exit 2}; $l=(Get-Content -LiteralPath $p -Raw).Trim(); if($l -notmatch \"^ssh-\"){exit 3}; $dir=Split-Path $kf; if(-not(Test-Path -LiteralPath $dir)){New-Item -ItemType Directory -Force -Path $dir|Out-Null}; if((Test-Path -LiteralPath $kf) -and (Select-String -LiteralPath $kf -SimpleMatch $l -Quiet)){exit 0}; Add-Content -LiteralPath $kf -Value $l -Encoding ascii; icacls $kf /inheritance:r /grant \"*S-1-5-32-544:F\" /grant \"*S-1-5-18:F\" | Out-Null; Restart-Service sshd -Force -ErrorAction SilentlyContinue"' \
     2>/dev/null || return 1
   return 0
 }
@@ -773,11 +773,11 @@ b64_utf16() { printf '%s' "$1" | iconv -f UTF-8 -t UTF-16LE | base64 | tr -d '\n
 
 win_push_script() {
   sed "s|__KEY__|$1|" <<'PS'
-$ProgressPreference='SilentlyContinue'; $k='__KEY__'; $adm=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
+$ProgressPreference='SilentlyContinue'; $k='__KEY__'; $adm=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $f=if($adm){Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'}else{Join-Path $env:USERPROFILE '.ssh\authorized_keys'}
 New-Item -Force -ItemType Directory (Split-Path $f)|Out-Null
 if(-not(Test-Path $f) -or -not(Select-String -LiteralPath $f -SimpleMatch -Quiet $k)){Add-Content -LiteralPath $f -Value $k -Encoding ascii}
-if($adm){icacls $f /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'|Out-Null}
+if($adm){icacls $f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'|Out-Null}
 PS
 }
 

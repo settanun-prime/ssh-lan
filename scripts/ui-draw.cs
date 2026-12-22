@@ -1,0 +1,278 @@
+// The parts of the windows that are drawn many times over: a device on the map, a cable, a moving dot, an animation.
+// The same code in PowerShell took about ten times as long and had to be compiled again at every start, on the window's own thread.
+// Built by app.ps1 with the compiler that ships with Windows, so only C# 5 here.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Management.Automation;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Shapes;
+
+public static class SshLanWindowIdentity {
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string id);
+    [DllImport("user32.dll", CharSet = CharSet.Auto)] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+    public const int WM_SETICON = 0x0080;
+}
+
+// a device that is on the canvas: its box, and the "port open for a while" line when it has one
+public sealed class SshLanBox {
+    public Border Box; public TextBlock TempText; public FrameworkElement TempBadge;
+}
+
+public static class SshLanDraw {
+    public static MouseEventHandler Enter, Leave;
+    public static MouseButtonEventHandler Click;
+    public static IDictionary Glyphs, Kinds, Colors;
+
+    static readonly Dictionary<string, SolidColorBrush> brushes = new Dictionary<string, SolidColorBrush>();
+    static readonly Dictionary<string, DoubleCollection> dashes = new Dictionary<string, DoubleCollection>();
+    static readonly FontFamily icons = new FontFamily("Segoe MDL2 Assets");
+    static readonly IEasingFunction ease = MakeEase();
+    static IEasingFunction MakeEase() { var e = new ExponentialEase { EasingMode = EasingMode.EaseOut, Exponent = 6 }; e.Freeze(); return e; }
+
+    // each colour is made once and frozen, which also lets the drawing thread use it without asking
+    public static SolidColorBrush Brush(string hex) {
+        SolidColorBrush b;
+        lock (brushes) {
+            if (!brushes.TryGetValue(hex, out b)) { b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); b.Freeze(); brushes[hex] = b; }
+        }
+        return b;
+    }
+    public static DoubleCollection Dash(string text) {
+        DoubleCollection d;
+        lock (dashes) { if (!dashes.TryGetValue(text, out d)) { d = DoubleCollection.Parse(text); d.Freeze(); dashes[text] = d; } }
+        return d;
+    }
+
+    // a value out of what PowerShell hands over: a hashtable or an object with properties
+    static object Get(object o, string name) {
+        if (o == null) return null;
+        var ps = o as PSObject; object v = null;
+        var d = (ps != null ? ps.BaseObject : o) as IDictionary;
+        if (d != null) v = d[name];
+        else { var p = PSObject.AsPSObject(o).Properties[name]; if (p != null) v = p.Value; }
+        ps = v as PSObject;
+        return ps != null && !(ps.BaseObject is PSCustomObject) ? ps.BaseObject : v;
+    }
+    static string Str(object o, string name) { var v = Get(o, name); return v == null ? "" : LanguagePrimitives.ConvertTo<string>(v); }
+    static bool Yes(object o, string name) { return LanguagePrimitives.IsTrue(Get(o, name)); }
+    static double Num(object o, string name) { var v = Get(o, name); return v == null ? 0 : LanguagePrimitives.ConvertTo<double>(v); }
+    static string Look(IDictionary d, string key) { var v = d == null || !d.Contains(key) ? null : d[key]; return v == null ? "" : v.ToString(); }
+    static IEnumerable Items(object o, string name) { var v = Get(o, name); if (v == null) return new object[0]; return v is string || !(v is IEnumerable) ? new object[] { v } : (IEnumerable)v; }
+
+    public static string Age(DateTime when) {
+        int m = (int)Math.Round((DateTime.Now - when).TotalMinutes);
+        if (m < 2) return "เมื่อสักครู่";
+        if (m < 60) return m + " นาทีก่อน";
+        if (m < 1440) return (int)Math.Round(m / 60.0) + " ชม. ก่อน";
+        return (int)Math.Round(m / 1440.0) + " วันก่อน";
+    }
+    public static string Left(DateTime expires) {
+        var left = expires - DateTime.Now;
+        if (left.TotalSeconds < 60) return "0 ชม. 0 นาที";
+        return (int)Math.Floor(left.TotalHours) + " ชม. " + left.Minutes + " นาที";
+    }
+
+    public static TextBlock Text(string text, double size, string color, bool bold, bool glyph) {
+        var t = new TextBlock { Text = text, FontSize = size, Foreground = Brush(color), TextTrimming = TextTrimming.CharacterEllipsis };
+        if (bold) t.FontWeight = FontWeights.SemiBold;
+        if (glyph) t.FontFamily = icons;
+        return t;
+    }
+
+    // one property animation. times: 0 = once, otherwise it swings there and back that many times and stops
+    public static void Move(IAnimatable target, DependencyProperty property, double? from, double to, int ms, int begin, int times) {
+        var a = new DoubleAnimation { From = from, To = to, Duration = TimeSpan.FromMilliseconds(ms), BeginTime = TimeSpan.FromMilliseconds(begin) };
+        if (times == 0) a.EasingFunction = ease;
+        else { a.AutoReverse = true; a.RepeatBehavior = new RepeatBehavior(times); }
+        target.BeginAnimation(property, a);
+    }
+    // a light that slides along a thin line for as long as something is being worked on
+    public static void Slide(TranslateTransform light, double from, double to, double seconds) {
+        var a = new DoubleAnimation(from, to, TimeSpan.FromSeconds(seconds)) { RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
+        light.BeginAnimation(TranslateTransform.XProperty, a);
+    }
+    public static void StopSlide(TranslateTransform light, double rest) { light.BeginAnimation(TranslateTransform.XProperty, null); light.X = rest; }
+
+    public static void Put(Canvas canvas, UIElement el, double x, double y, int z) {
+        Canvas.SetLeft(el, x); Canvas.SetTop(el, y); Panel.SetZIndex(el, z);
+        canvas.Children.Add(el);
+    }
+
+    public static string EdgeColor(object node, bool chosen) { return chosen ? "#F5C451" : Str(node, "Color") == "red" ? "#7F2D33" : "#2A3348"; }
+
+    // --- a device: icon, name, address, audit dot, online dot. Tiles in the group view are smaller, rows of the Tailscale list smaller still ---
+    public static SshLanBox Node(Canvas canvas, object n, object place, int begin, bool intro, bool chosen, bool motion, double oldX, double oldY) {
+        double w = Num(place, "W"), h = Num(place, "H"), x = Num(place, "X"), y = Num(place, "Y");
+        bool small = Yes(place, "Small"), tile = Yes(place, "Tile"), online = Yes(n, "Online"), inLan = Yes(n, "InLan");
+        string color = Str(n, "Color");
+        var made = new SshLanBox();
+        var b = new Border {
+            Width = w, Height = h, CornerRadius = new CornerRadius(small ? 8 : 12), Background = Brush(Yes(n, "IsSelf") ? "#1C2540" : "#151C2C"),
+            BorderThickness = new Thickness(1), BorderBrush = Brush(EdgeColor(n, chosen)), Cursor = Cursors.Hand, Tag = Str(n, "Key")
+        };
+        var grid = small ? Row(n, online) : Face(n, w, tile);
+        // the audit result in the corner. In the Tailscale list the dot is the machine's state in the tailnet: it was never audited from here
+        string dotColor = inLan ? Look(Colors, color) : online ? "#4ADE80" : "#4B5568";
+        var dot = Dot(10, dotColor == "" ? "#8F9BB3" : dotColor, HorizontalAlignment.Right, small ? VerticalAlignment.Center : VerticalAlignment.Top, small ? new Thickness(0, 0, 8, 0) : new Thickness(0, 6, 6, 0));
+        grid.Children.Add(dot);
+        if (!small) {
+            grid.Children.Add(Dot(7, online ? "#4ADE80" : "#4B5568", HorizontalAlignment.Left, VerticalAlignment.Top, new Thickness(7, 7, 0, 0)));
+            if (Yes(n, "Paired")) {
+                var k = Text("\uE8D7", 10, "#4ADE80", false, true);
+                k.HorizontalAlignment = HorizontalAlignment.Left; k.VerticalAlignment = tile ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+                k.Margin = tile ? new Thickness(18, 4, 0, 0) : new Thickness(7, 0, 0, 6);
+                k.ToolTip = "จับคู่ SSH แล้ว (" + Str(n, "Alias") + ")";
+                grid.Children.Add(k);
+            }
+            string ts = ""; foreach (var ip in Items(n, "TsIps")) { if (ip != null) { ts = ip.ToString(); break; } }
+            // purple = on the tailnet (membership), left of the audit dot and never over the address
+            if (ts != "" && inLan) {
+                var m = Text("TS", 9, "#C4B5FD", true, false);
+                m.HorizontalAlignment = HorizontalAlignment.Right; m.VerticalAlignment = VerticalAlignment.Top; m.Margin = new Thickness(0, 4, 18, 0);
+                m.ToolTip = "มี Tailscale (" + ts + ") · ไม่ได้แปลว่าเข้าทุกบริการได้ ดูพอร์ตในแผงข้าง";
+                grid.Children.Add(m);
+            }
+            Badge(made, n, w, grid);
+        }
+        b.Child = grid;
+        double full = online ? 1 : 0.5;
+        b.Opacity = full;
+        var tr = new TranslateTransform(); b.RenderTransform = tr;
+        bool slide = motion && !intro && !double.IsNaN(oldX) && (oldX != x || oldY != y);
+        Put(canvas, b, slide ? oldX : x, slide ? oldY : y, 5);
+        if (motion && intro) {
+            // found: floats up at the end of its line
+            b.Opacity = 0; Move(b, UIElement.OpacityProperty, 0, full, 550, begin, 0); Move(tr, TranslateTransform.YProperty, 14, 0, 550, begin, 0);
+            // a risky port: three slow blinks as it arrives, then it stays red. Nothing on the map moves for ever
+            if (color == "red" && inLan) Move(dot, UIElement.OpacityProperty, 1, 0.3, 900, begin, 3);
+        } else if (slide) {
+            Move(b, Canvas.LeftProperty, oldX, x, 600, 0, 0); Move(b, Canvas.TopProperty, oldY, y, 600, 0, 0);
+        }
+        if (Enter != null) b.MouseEnter += Enter;
+        if (Leave != null) b.MouseLeave += Leave;
+        if (Click != null) b.MouseLeftButtonUp += Click;
+        made.Box = b;
+        return made;
+    }
+
+    static Ellipse Dot(double size, string color, HorizontalAlignment h, VerticalAlignment v, Thickness margin) {
+        return new Ellipse { Width = size, Height = size, Fill = Brush(color), HorizontalAlignment = h, VerticalAlignment = v, Margin = margin };
+    }
+
+    // glyph, then "name  os · age" cut to the room left; the state dot sits at the right edge
+    static Grid Row(object n, bool online) {
+        var grid = new Grid();
+        var row = new DockPanel { Margin = new Thickness(8, 0, 24, 0), VerticalAlignment = VerticalAlignment.Center, LastChildFill = true };
+        var g = Text(Look(Glyphs, Str(n, "Kind")), 14, "#C4B5FD", false, true); g.Margin = new Thickness(0, 0, 8, 0); g.VerticalAlignment = VerticalAlignment.Center;
+        DockPanel.SetDock(g, System.Windows.Controls.Dock.Left); row.Children.Add(g);
+        var seen = Get(n, "TsSeen");
+        string age = online ? "ออนไลน์" : seen != null ? Age(LanguagePrimitives.ConvertTo<DateTime>(seen)) : "ออฟไลน์";
+        string label = Str(n, "Label"), os = Str(n, "Os");
+        var t = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, ToolTip = label + " · " + os + " · " + age };
+        t.Inlines.Add(new Run(label) { FontSize = 12, Foreground = Brush("#F4F7FB") });
+        t.Inlines.Add(new Run("  " + os + " · " + age) { FontSize = 11, Foreground = Brush(online ? "#86EFAC" : "#8F9BB3") });
+        row.Children.Add(t); grid.Children.Add(row);
+        return grid;
+    }
+
+    static Grid Face(object n, double w, bool tile) {
+        var grid = new Grid();
+        var st = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 0) };
+        string kind = Str(n, "Kind"), name = Str(n, "Name");
+        var g = Text(Look(Glyphs, kind), tile ? 20 : 28, Yes(n, "IsRouter") ? "#F5C451" : kind == "unknown" ? "#6B7487" : "#DCE3F0", false, true);
+        g.HorizontalAlignment = HorizontalAlignment.Center; g.Margin = new Thickness(0, 0, 0, tile ? 2 : 4); st.Children.Add(g);
+        var t = Text(Str(n, "Label"), tile ? 11 : 13, "#F4F7FB", !tile, false); t.HorizontalAlignment = HorizontalAlignment.Center; t.MaxWidth = Math.Max(20, w - 10); st.Children.Add(t);
+        if (!tile || name != "") {
+            var ip = Text(name != "" ? Str(n, "Ip") : Look(Kinds, kind), tile ? 10 : 11, "#8F9BB3", false, false); ip.HorizontalAlignment = HorizontalAlignment.Center; st.Children.Add(ip);
+        }
+        grid.Children.Add(st);
+        return grid;
+    }
+
+    // a port opened for a while: how long is left, under the device
+    static void Badge(SshLanBox made, object n, double w, Grid grid) {
+        object soon = null; var first = DateTime.MaxValue; var tips = new List<string>();
+        foreach (var t in Items(n, "TempOpen")) {
+            if (t == null || Get(t, "Expires") == null) continue;
+            var e = LanguagePrimitives.ConvertTo<DateTime>(Get(t, "Expires"));
+            tips.Add("พอร์ต " + Str(t, "Port") + " เหลือ " + Left(e));
+            if (e < first) { first = e; soon = t; }
+        }
+        if (soon == null) return;
+        var badge = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(6, 0, 28, 4), ToolTip = string.Join("\n", tips.ToArray()) };
+        badge.Children.Add(Dot(6, "#F5C451", HorizontalAlignment.Left, VerticalAlignment.Center, new Thickness(0, 0, 4, 0)));
+        var tb = Text("เปิด " + Str(soon, "Port") + " · " + Left(first), 9, "#F5C451", false, false); tb.VerticalAlignment = VerticalAlignment.Center; tb.MaxWidth = Math.Max(40, w - 40);
+        badge.Children.Add(tb); grid.Children.Add(badge);
+        made.TempText = tb; made.TempBadge = badge;
+    }
+
+    // --- a cable. ways: a list of points; ssh and Tailscale lines follow all of them, the others are the last drop to the device ---
+    public static Shape Edge(Canvas canvas, object e, string color, string dash, double opacity, int begin, bool intro) {
+        Shape l; string style = Str(e, "Style"); var ways = Points(Get(e, "Points"));
+        if (style == "tailscale" || style == "ssh") {
+            var p = new Polyline(); foreach (var pt in ways) p.Points.Add(pt); l = p;
+            if (intro) Move(l, UIElement.OpacityProperty, 0, opacity, 500, begin, 0); else l.Opacity = opacity;
+        } else {
+            var s = new Line { X1 = Num(e, "X1"), Y1 = Num(e, "Y1"), X2 = Num(e, "X2"), Y2 = Num(e, "Y2"), Opacity = opacity }; l = s;
+            // found: the cable draws out toward the device
+            if (intro) { if (s.X1 != s.X2) Move(s, Line.X2Property, s.X1, s.X2, 500, begin, 0); Move(s, Line.Y2Property, s.Y1, s.Y2, 500, begin, 0); }
+        }
+        l.StrokeThickness = 2; l.Stroke = Brush(color);
+        if (!string.IsNullOrEmpty(dash)) l.StrokeDashArray = Dash(dash);
+        Put(canvas, l, 0, 0, 1);
+        if (style == "ssh" && ways.Count > 0) {
+            // an arrowhead pointing up into the box at each end the SSH goes to: one = one way, two = both ways
+            string dir = Str(e, "Dir");
+            if (dir == "out" || dir == "both") Arrow(canvas, ways[ways.Count - 1], color, opacity);
+            if (dir == "in" || dir == "both") Arrow(canvas, ways[0], color, opacity);
+        }
+        return l;
+    }
+    static void Arrow(Canvas canvas, Point at, string color, double opacity) {
+        var a = new Polygon { Fill = Brush(color), Opacity = opacity };
+        a.Points.Add(at); a.Points.Add(new Point(at.X - 5, at.Y + 8)); a.Points.Add(new Point(at.X + 5, at.Y + 8));
+        Put(canvas, a, 0, 0, 1);
+    }
+    public static List<Point> Points(object o) {
+        var list = new List<Point>(); var all = (o is PSObject ? ((PSObject)o).BaseObject : o) as IEnumerable; if (all == null) return list;
+        foreach (var raw in all) {
+            var pair = (raw is PSObject ? ((PSObject)raw).BaseObject : raw) as IList;
+            if (pair != null && pair.Count > 1) list.Add(new Point(LanguagePrimitives.ConvertTo<double>(pair[0]), LanguagePrimitives.ConvertTo<double>(pair[1])));
+        }
+        return list;
+    }
+
+    // the dots of one direction along one route, evenly spread over the trip from the first moment
+    public static List<Hashtable> Dots(Canvas canvas, object route, bool forward, int count, int ms, string color) {
+        var made = new List<Hashtable>(); var pts = Points(route); if (!forward) pts.Reverse();
+        if (pts.Count < 2) return made;
+        var fig = new PathFigure { StartPoint = pts[0] }; double len = 0;
+        for (int i = 1; i < pts.Count; i++) { fig.Segments.Add(new LineSegment(pts[i], true)); len += Math.Abs(pts[i].X - pts[i - 1].X) + Math.Abs(pts[i].Y - pts[i - 1].Y); }
+        if (len < 1) return made;
+        var geo = new PathGeometry(); geo.Figures.Add(fig); geo.Freeze();
+        for (int k = 0; k < count; k++) {
+            var tt = new TranslateTransform();
+            var dot = new Ellipse { Width = 9, Height = 9, Fill = Brush(color), Stroke = Brush("#0B1220"), StrokeThickness = 1, IsHitTestVisible = false, RenderTransform = tt };
+            Put(canvas, dot, -4.5, -4.5, 4);
+            // dot k starts k/n of the trip in, now: a positive delay would leave it resting at the canvas corner until its turn
+            int begin = -(int)Math.Round((double)k * ms / count);
+            Follow(tt, TranslateTransform.XProperty, geo, PathAnimationSource.X, ms, begin); Follow(tt, TranslateTransform.YProperty, geo, PathAnimationSource.Y, ms, begin);
+            var h = new Hashtable(StringComparer.OrdinalIgnoreCase); h["El"] = dot; h["Tt"] = tt; h["Fwd"] = forward; h["Begin"] = begin; made.Add(h);
+        }
+        return made;
+    }
+    static void Follow(TranslateTransform tt, DependencyProperty p, PathGeometry geo, PathAnimationSource axis, int ms, int begin) {
+        var a = new DoubleAnimationUsingPath { PathGeometry = geo, Source = axis, Duration = TimeSpan.FromMilliseconds(ms), BeginTime = TimeSpan.FromMilliseconds(begin), RepeatBehavior = RepeatBehavior.Forever };
+        Timeline.SetDesiredFrameRate(a, 30);
+        tt.BeginAnimation(p, a);
+    }
+    // a clock that runs for ever stays alive in WPF after its dot has left the canvas: stop it first
+    public static void StopDot(TranslateTransform tt) { tt.BeginAnimation(TranslateTransform.XProperty, null); tt.BeginAnimation(TranslateTransform.YProperty, null); }
+}

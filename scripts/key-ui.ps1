@@ -1,4 +1,4 @@
-﻿# key exchange dialog: shows this PC's public key to send (copy, or a .pub file for a file-transfer app),
+﻿# swapping keys: the third page of the connect window (connect-ui.ps1). Shows this PC's public key to send (copy, or a .pub file),
 # and takes the other PC's public key (paste or file). Dot-sourced by app.ps1 after the main window exists.
 
 # one public key line out of pasted text or a file; a private key is refused, never loaded
@@ -53,16 +53,9 @@ function Resolve-SshLanKeyTarget([string]$Target, [string]$Comment, [string]$Hos
     return [pscustomobject]@{ User = $user; HostName = $hostName; Alias = $alias }
 }
 
-function Set-KeyDialogStatus([string]$Text, [string]$Color = '#F5C451') {
-    $s = $script:KeyDlg.FindName('KeyStatus')
-    $s.Text = $Text
-    $s.Foreground = New-Brush $Color
-}
-
-function Update-KeyDialogInfo {
-    $d = $script:KeyDlg
-    $info = $d.FindName('KeyInfo')
-    $txt = $d.FindName('PasteBox').Text
+function Update-KeyInfo {
+    $info = Find-Connect 'KeyInfo'
+    $txt = (Find-Connect 'PasteBox').Text
     if (-not $txt.Trim()) { $info.Text = ''; return }
     $r = Find-SshLanKeyInText $txt
     if ($r.Error) { $info.Foreground = New-Brush '#F87171'; $info.Text = $r.Error; return }
@@ -74,10 +67,10 @@ function Update-KeyDialogInfo {
         $msg += "`nเมื่อกดเพิ่ม: เครื่อง $(if ($m.HostName) { $m.HostName } else { $m.Ip }) ($($m.Ip)) จะเข้าเครื่องนี้ได้ และไฟร์วอลล์เปิดให้เฉพาะ IP นี้"
         if ($m.Ts) { $msg += " และเปิดให้ที่อยู่ Tailscale $($m.Ts) ด้วย (ทางสำรองที่ไม่ผ่านเราเตอร์) ตรวจว่าตรงกับของเครื่องนั้นจริง" }
         # the sender's user@ip is what this PC will ssh to afterwards: fill it unless the person typed their own
-        $box = $d.FindName('TargetBox')
-        if ($m.User -and (-not $box.Text.Trim() -or $box.Text -eq $script:KeyDlgAutoTarget)) {
-            $script:KeyDlgAutoTarget = "$($m.User)@$($m.Ip)"
-            $box.Text = $script:KeyDlgAutoTarget
+        $box = Find-Connect 'TargetBox'
+        if ($m.User -and (-not $box.Text.Trim() -or $box.Text -eq $script:KeyAutoTarget)) {
+            $script:KeyAutoTarget = "$($m.User)@$($m.Ip)"
+            $box.Text = $script:KeyAutoTarget
         }
     }
     $info.Text = $msg
@@ -86,119 +79,100 @@ function Update-KeyDialogInfo {
 # a key already on the clipboard (copied from the other machine) is ready in the box. Runs once this PC's own key is known,
 # so its own key is never taken for someone else's
 function Use-KeyFromClipboard {
-    $d = $script:KeyDlg
-    if ($d.FindName('PasteBox').Text.Trim()) { return }
+    if ((Find-Connect 'PasteBox').Text.Trim()) { return }
     try {
         $clip = [Windows.Clipboard]::GetText()
-        if ($clip) {
-            $c = Find-SshLanKeyInText $clip
-            $ownBlob = ($script:KeyDlgOwn -split '\s+')[1]
-            if ($c.Line -and (-not $ownBlob -or ($c.Line -split '\s+')[1] -ne $ownBlob)) {
-                $d.FindName('PasteBox').Text = $clip.Trim()
-                Set-KeyDialogStatus 'พบกุญแจใน Clipboard ใส่ให้แล้ว ตรวจชื่อเจ้าของแล้วกด "เพิ่มกุญแจนี้"' '#4ADE80'
-            }
+        if (-not $clip) { return }
+        $c = Find-SshLanKeyInText $clip
+        $ownBlob = ($script:KeyOwn -split '\s+')[1]
+        if ($c.Line -and (-not $ownBlob -or ($c.Line -split '\s+')[1] -ne $ownBlob)) {
+            (Find-Connect 'PasteBox').Text = $clip.Trim()
+            Set-ConnectStatus 'พบกุญแจในคลิปบอร์ด ใส่ให้แล้ว ตรวจชื่อเจ้าของแล้วกด "เพิ่มกุญแจนี้"' '#4ADE80'
         }
     } catch { }
 }
 
-# returns @{ Line; Comment; Target; Ip; HostName } when the user pressed "เพิ่มกุญแจนี้", otherwise $null
-function Show-KeyExchangeDialog {
-    $script:KeyDlgResult = $null; $script:KeyDlgAutoTarget = ''
-    $res = [regex]::Match($markup, '(?s)<Window\.Resources>.*?</Window\.Resources>').Value
-    $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ssh-lan-key.xaml'), [Text.Encoding]::UTF8).Replace('<!--RESOURCES-->', $res)
-    $reader = [Xml.XmlReader]::Create([IO.StringReader]::new($text))
-    try { $script:KeyDlg = [Windows.Markup.XamlReader]::Load($reader) } finally { $reader.Dispose() }
-    $d = $script:KeyDlg
-    if ($window.IsLoaded) { $d.Owner = $window }
-    if ($window.Icon) { $d.Icon = $window.Icon }
-
-    # this PC's own public key (the pair is made on the first use) and its addresses: read in a worker, the dialog opens at once
-    $script:KeyDlgOwn = ''; $script:KeyDlgBundle = ''
-    $d.FindName('OwnKeyBox').Text = 'กำลังอ่านกุญแจของเครื่องนี้...'
-    foreach ($b in 'BtnCopyOwn', 'BtnSaveOwn') { $d.FindName($b).IsEnabled = $false }
+# this PC's own public key (the pair is made on the first use) and its addresses: read in a worker the first time the page is opened
+function Show-OwnKey {
+    if ($script:KeyAsked) { return }
+    $script:KeyAsked = $true
+    (Find-Connect 'OwnKeyBox').Text = 'กำลังอ่านกุญแจของเครื่องนี้...'
+    foreach ($b in 'BtnCopyOwn', 'BtnSaveOwn') { (Find-Connect $b).IsEnabled = $false }
     [void](Start-UiWork {
         $own = Get-SshLanOwnKey
         $line = (Get-Content -LiteralPath "$own.pub" -TotalCount 1).Trim()
         @{ Path = "$own.pub"; Line = $line; Bundle = (New-SshLanKeyBundle $line); Code = (Get-SshLanConfirmCode $line) }
     } @{} {
         param($j)
-        $k = $script:KeyDlg
-        if (-not $k) { return }
+        if (-not $script:ConnectWin) { return }
         $r = $j.Result[-1]
-        if (-not $r) { $k.FindName('OwnKeyBox').Text = "สร้างกุญแจของเครื่องนี้ไม่ได้: $($j.Error)"; return }
-        $script:KeyDlgOwn = $r.Line; $script:KeyDlgBundle = $r.Bundle
-        $k.FindName('OwnKeyBox').Text = $r.Bundle
-        $k.FindName('OwnCode').Text = 'รหัสตรวจ ' + $r.Code
-        $k.FindName('OwnPath').Text = "กุญแจเฉพาะของเครื่องนี้ที่โปรแกรมสร้างเอง ($($r.Path)) ไม่ใช่กุญแจ Git/Cloud และไม่เอากุญแจเครื่องอื่นมาใช้ร่วมกัน"
-        foreach ($b in 'BtnCopyOwn', 'BtnSaveOwn') { $k.FindName($b).IsEnabled = $true }
+        # not remembered as read: opening the page again tries again
+        if (-not $r) { $script:KeyAsked = $false; (Find-Connect 'OwnKeyBox').Text = "อ่านกุญแจของเครื่องนี้ไม่ได้: $($j.Error)"; return }
+        $script:KeyOwn = $r.Line; $script:KeyBundle = $r.Bundle
+        (Find-Connect 'OwnKeyBox').Text = $r.Bundle
+        (Find-Connect 'OwnKeyBox').ToolTip = "กุญแจเฉพาะของเครื่องนี้ที่โปรแกรมสร้างเอง ($($r.Path)) ไม่ใช่กุญแจ Git/Cloud และไม่เอากุญแจเครื่องอื่นมาใช้ร่วมกัน"
+        (Find-Connect 'OwnCode').Text = 'รหัสตรวจ ' + $r.Code
+        foreach ($b in 'BtnCopyOwn', 'BtnSaveOwn') { (Find-Connect $b).IsEnabled = $true }
         Use-KeyFromClipboard
     })
-
-    $d.FindName('BtnCopyOwn').Add_Click({
-        try { [Windows.Clipboard]::SetText($script:KeyDlgBundle); Set-KeyDialogStatus 'คัดลอกกุญแจของเครื่องนี้แล้ว วางส่งใน Blip หรือแชทได้เลย' '#4ADE80' }
-        catch { Set-KeyDialogStatus 'คัดลอกไม่สำเร็จ ลองอีกครั้ง' }
-    })
-    $d.FindName('BtnSaveOwn').Add_Click({
-        $dlg = New-Object Microsoft.Win32.SaveFileDialog
-        $dlg.Title = 'บันทึกกุญแจของเครื่องนี้ (ส่งไฟล์นี้ผ่าน Blip)'
-        $dlg.Filter = 'Public key (*.pub)|*.pub'
-        $dlg.FileName = "$($env:COMPUTERNAME).pub"
-        if (-not $dlg.ShowDialog()) { return }
-        try {
-            [IO.File]::WriteAllText($dlg.FileName, $script:KeyDlgBundle + "`n", (New-Object Text.ASCIIEncoding))
-            Start-Process explorer.exe -ArgumentList "/select,`"$($dlg.FileName)`""
-            Set-KeyDialogStatus 'บันทึกแล้ว ส่งไฟล์นี้ผ่าน Blip ได้เลย (เป็นกุญแจสาธารณะ ปลอดภัยที่จะส่ง)' '#4ADE80'
-        } catch { Set-KeyDialogStatus ('บันทึกไม่สำเร็จ: ' + $_.Exception.Message) '#F87171' }
-    })
-    $d.FindName('BtnPasteClip').Add_Click({
-        try {
-            $clip = [Windows.Clipboard]::GetText()
-            if (-not $clip) { Set-KeyDialogStatus 'Clipboard ว่าง คัดลอกกุญแจที่ได้รับมาก่อน' ; return }
-            $script:KeyDlg.FindName('PasteBox').Text = $clip.Trim()
-        } catch { Set-KeyDialogStatus 'อ่าน Clipboard ไม่สำเร็จ' }
-    })
-    $d.FindName('BtnBrowse').Add_Click({
-        $dlg = New-Object Microsoft.Win32.OpenFileDialog
-        $dlg.Title = 'เลือกไฟล์กุญแจ .pub ที่ได้รับ'
-        $dlg.Filter = 'Public key (*.pub)|*.pub|ทุกไฟล์|*.*'
-        $dl = Join-Path $env:USERPROFILE 'Downloads'
-        if (Test-Path -LiteralPath $dl) { $dlg.InitialDirectory = $dl }
-        if (-not $dlg.ShowDialog()) { return }
-        try {
-            if ((Get-Item -LiteralPath $dlg.FileName).Length -gt 16384) { Set-KeyDialogStatus 'ไฟล์ใหญ่เกินไปสำหรับกุญแจ ตรวจว่าเลือกไฟล์ถูกต้อง' '#F87171'; return }
-            $raw = [IO.File]::ReadAllText($dlg.FileName)
-            # a private key never goes into the box
-            if ($raw -match 'PRIVATE KEY') { Set-KeyDialogStatus 'ไฟล์นี้เป็นกุญแจส่วนตัว (private) ห้ามใช้ ให้เลือกไฟล์ที่ลงท้าย .pub' '#F87171'; return }
-            $script:KeyDlg.FindName('PasteBox').Text = $raw.Trim()
-        } catch { Set-KeyDialogStatus ('อ่านไฟล์ไม่สำเร็จ: ' + $_.Exception.Message) '#F87171' }
-    })
-    $d.FindName('PasteBox').Add_TextChanged({ Update-KeyDialogInfo })
-    $d.FindName('BtnClose').Add_Click({ $script:KeyDlg.Close() })
-    $d.FindName('BtnAdd').Add_Click({
-        $dd = $script:KeyDlg
-        $r = Find-SshLanKeyInText $dd.FindName('PasteBox').Text
-        if ($r.Error) { Set-KeyDialogStatus $r.Error '#F87171'; return }
-        $ownBlob = ($script:KeyDlgOwn -split '\s+')[1]
-        if ($ownBlob -and ($r.Line -split '\s+')[1] -eq $ownBlob) { Set-KeyDialogStatus 'นี่คือกุญแจของเครื่องนี้เอง ต้องวางกุญแจของเครื่องอื่นที่ได้รับมา' '#F87171'; return }
-        if (-not (Test-SshLanUiAdmin)) { Set-KeyDialogStatus 'ต้องเปิดโปรแกรมแบบผู้ดูแลก่อน (ปุ่ม "เปิดใหม่แบบผู้ดูแล") จึงจะเพิ่มกุญแจได้' '#F87171'; return }
-        $t = $dd.FindName('TargetBox').Text.Trim()
-        try { [void](Resolve-SshLanKeyTarget $t $r.Comment) } catch { Set-KeyDialogStatus $_.Exception.Message '#F87171'; return }
-        $script:KeyDlgResult = [pscustomobject]@{ Line = $r.Line; Comment = $r.Comment; Target = $t; Ip = $r.Meta.Ip; Ts = $r.Meta.Ts; HostName = $r.Meta.HostName }
-        $dd.Close()
-    })
-
-    [void]$d.ShowDialog()
-    $out = $script:KeyDlgResult
-    $script:KeyDlg = $null
-    return $out
 }
 
-# the whole exchange, used by the main window and the map: dialog, key + firewall for that IP, ssh name, and a real test of the way out
+function Save-OwnKeyFile {
+    $dlg = New-Object Microsoft.Win32.SaveFileDialog
+    $dlg.Title = 'บันทึกกุญแจสาธารณะของเครื่องนี้ (ส่งไฟล์นี้ให้เครื่องนั้น)'
+    $dlg.Filter = 'Public key (*.pub)|*.pub'
+    $dlg.FileName = "$($env:COMPUTERNAME).pub"
+    if ($dlg.ShowDialog($script:ConnectWin) -ne $true) { return }
+    try {
+        [IO.File]::WriteAllText($dlg.FileName, $script:KeyBundle + "`n", (New-Object Text.ASCIIEncoding))
+        Set-ConnectStatus 'บันทึกแล้ว ส่งไฟล์นี้ให้เครื่องนั้นได้เลย (เป็นกุญแจสาธารณะ ปลอดภัยที่จะส่ง)' '#4ADE80'
+        Start-Process explorer.exe -ArgumentList "/select,`"$($dlg.FileName)`""
+    } catch { Set-ConnectStatus ('บันทึกไม่สำเร็จ: ' + $_.Exception.Message) '#F87171' }
+}
+
+function Open-PeerKeyFile {
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog
+    $dlg.Title = 'เลือกไฟล์กุญแจ .pub ที่ได้รับ'
+    $dlg.Filter = 'Public key (*.pub)|*.pub|ทุกไฟล์|*.*'
+    $dl = Join-Path $env:USERPROFILE 'Downloads'
+    if (Test-Path -LiteralPath $dl) { $dlg.InitialDirectory = $dl }
+    if ($dlg.ShowDialog($script:ConnectWin) -ne $true) { return }
+    try {
+        if ((Get-Item -LiteralPath $dlg.FileName).Length -gt 16384) { Set-ConnectStatus 'ไฟล์ใหญ่เกินไปสำหรับกุญแจ ตรวจว่าเลือกไฟล์ถูกต้อง' '#F87171'; return }
+        $raw = [IO.File]::ReadAllText($dlg.FileName)
+        # a private key never goes into the box
+        if ($raw -match 'PRIVATE KEY') { Set-ConnectStatus 'ไฟล์นี้เป็นกุญแจส่วนตัว (private) ห้ามใช้ ให้เลือกไฟล์ที่ลงท้าย .pub' '#F87171'; return }
+        (Find-Connect 'PasteBox').Text = $raw.Trim()
+    } catch { Set-ConnectStatus ('อ่านไฟล์ไม่สำเร็จ: ' + $_.Exception.Message) '#F87171' }
+}
+
+function Initialize-KeyPage {
+    (Find-Connect 'BtnCopyOwn').Add_Click({ Copy-Text $script:KeyBundle 'คัดลอกกุญแจของเครื่องนี้แล้ว วางส่งในแชทได้เลย' })
+    (Find-Connect 'BtnSaveOwn').Add_Click({ Save-OwnKeyFile })
+    (Find-Connect 'BtnPasteClip').Add_Click({
+        try {
+            $clip = [Windows.Clipboard]::GetText()
+            if (-not $clip) { Set-ConnectStatus 'คลิปบอร์ดว่าง คัดลอกกุญแจที่ได้รับมาก่อน' '#F5C451'; return }
+            if ($clip -match 'PRIVATE KEY') { Set-ConnectStatus 'นี่คือกุญแจส่วนตัว (private) ห้ามส่งหรือเพิ่ม' '#F87171'; return }
+            (Find-Connect 'PasteBox').Text = $clip.Trim()
+        } catch { Set-ConnectStatus 'อ่านคลิปบอร์ดไม่สำเร็จ ลองอีกครั้ง' '#F87171' }
+    })
+    (Find-Connect 'BtnBrowse').Add_Click({ Open-PeerKeyFile })
+    (Find-Connect 'PasteBox').Add_TextChanged({ Update-KeyInfo })
+    (Find-Connect 'BtnAdd').Add_Click({ Start-KeyExchange })
+}
+
+# the whole exchange: the key + the firewall for that IP, the ssh name, and a real test of the way out
 function Start-KeyExchange {
-    $pick = Show-KeyExchangeDialog
-    if (-not $pick) { return }
+    $r = Find-SshLanKeyInText (Find-Connect 'PasteBox').Text
+    if ($r.Error) { Set-ConnectStatus $r.Error '#F87171'; [void](Find-Connect 'PasteBox').Focus(); return }
+    $ownBlob = ($script:KeyOwn -split '\s+')[1]
+    if ($ownBlob -and ($r.Line -split '\s+')[1] -eq $ownBlob) { Set-ConnectStatus 'นี่คือกุญแจของเครื่องนี้เอง ต้องวางกุญแจของเครื่องอื่นที่ได้รับมา' '#F87171'; return }
     # checked here, used in the worker (Resolve-SshLanKeyTarget lives in this file)
-    $t = Resolve-SshLanKeyTarget $pick.Target $pick.Comment $pick.HostName
+    try { $t = Resolve-SshLanKeyTarget (Find-Connect 'TargetBox').Text $r.Comment $r.Meta.HostName } catch { Set-ConnectStatus $_.Exception.Message '#F87171'; [void](Find-Connect 'TargetBox').Focus(); return }
+    if (-not (Test-UiServer)) { Set-ConnectStatus 'เครื่องนี้ยังไม่มี OpenSSH Server จึงยังให้เครื่องอื่นเข้ามาไม่ได้ ติดตั้งที่ การตั้งค่า > ระบบ > ฟีเจอร์เสริม > OpenSSH Server แล้วกดอีกครั้ง' '#F5C451'; return }
+    if (-not (Test-AdminOrOffer 'เพิ่มกุญแจของเครื่องอื่น')) { return }
+    $pick = [pscustomobject]@{ Line = $r.Line; Comment = $r.Comment; Ip = $r.Meta.Ip; Ts = $r.Meta.Ts; HostName = $r.Meta.HostName }
     Invoke-Logged {
         Add-Log "กำลังเพิ่มกุญแจของ $(if ($pick.Comment) { $pick.Comment } else { 'เครื่องอื่น' }) ..."
         # in: the other PC -> this PC (its key, and its IP let through the firewall when it sent one)
@@ -230,9 +204,14 @@ function Start-KeyExchange {
                     else { Add-Log '  Tailscale บนเครื่องนี้ยังไม่เชื่อมต่อ จึงยังไม่ได้ทดสอบทางสำรอง (เปิด Tailscale แล้วใช้ ssh ชื่อ-ts ได้)' }
                 }
             }
-            Add-Log '  ถ้าขาออกยังไม่ผ่าน: ที่เครื่องนั้นกด "เพิ่มกุญแจเครื่องอื่น" แล้ววางกุญแจของเครื่องนี้ (ส่งผ่าน Blip) พอเพิ่มเสร็จ กดแลกกุญแจ/ตรวจใหม่ได้เลย'
+            if (-not $global:SshLanReachOk) { Add-Log '  ให้เข้าเครื่องนั้นได้ด้วย: ที่เครื่องนั้นกด "เชื่อมเครื่องอื่น" > "ไม่ใช้รหัสผ่าน" แล้ววางกุญแจของเครื่องนี้ พอเพิ่มเสร็จแล้วกดตรวจการเชื่อมต่อได้เลย' }
         } else {
-            Add-Log 'ขาออก (เครื่องนี้ → เครื่องนั้น): ยังไม่ได้ตั้ง ใส่ ผู้ใช้@IP ของเครื่องนั้นในหน้าต่างแลกกุญแจ หรือให้เครื่องนั้นส่งกุญแจที่มี IP แนบมาด้วย'
+            Add-Log 'ขาออก (เครื่องนี้ → เครื่องนั้น): ยังไม่ได้ตั้ง ใส่ ผู้ใช้@IP ของเครื่องนั้นในหน้าแลกกุญแจ หรือให้เครื่องนั้นส่งกุญแจที่มี IP แนบมาด้วย'
         }
-    } @{ pick = $pick; t = $t }
+    } @{ pick = $pick; t = $t } {
+        param($j)
+        if ($j.Error) { return }
+        if ($script:ConnectWin) { (Find-Connect 'PasteBox').Text = ''; (Find-Connect 'TargetBox').Text = ''; Set-ConnectStatus 'เพิ่มกุญแจแล้ว รายละเอียดอยู่ในหน้าผลลัพธ์ของหน้าต่างหลัก' '#4ADE80' }
+        Start-MapRefresh @()
+    }
 }

@@ -11,13 +11,13 @@ foreach ($f in Get-ChildItem -LiteralPath $Dir -Filter *.json) {
 $limits = [ordered]@{
     launch_window_ms = 3000; controls_ready_ms = 3000
     click_first_frame_ms = 100
-    startup_block_ms = 200; first_scan_block_ms = 200; test_button_block_ms = 200; find_ssh_hosts_block_ms = 200
+    startup_block_ms = 200; first_scan_block_ms = 200; test_button_block_ms = 200
     map_draw_block_ms = 200; map_view_group_block_ms = 200; map_view_link_block_ms = 200; map_select_block_ms = 200; map_resize_block_ms = 200
-    open_scan_window_block_ms = 200; scan_window_idle_block_ms = 200; scan_window_rows_block_ms = 200
+    open_window_block_ms = 200; window_idle_block_ms = 200; table_rows_block_ms = 200; dead_select_block_ms = 200
     open_ssh_dead_block_ms = 200; diagnose_dead_block_ms = 200; run_command_dead_block_ms = 200; invite_start_block_ms = 200; invite_stop_block_ms = 200
-    startup_p95_ms = 50; first_scan_p95_ms = 50; test_button_p95_ms = 50; find_ssh_hosts_p95_ms = 50; map_draw_p95_ms = 50; map_select_p95_ms = 50
+    startup_p95_ms = 50; first_scan_p95_ms = 50; test_button_p95_ms = 50; map_draw_p95_ms = 50; map_select_p95_ms = 50
     map_resize_p95_ms = 50; open_ssh_dead_p95_ms = 50; diagnose_dead_p95_ms = 50; run_command_dead_p95_ms = 50
-    open_scan_window_total_ms = 1000
+    open_window_total_ms = 1000
     map_draw_total_ms = 500; map_view_group_total_ms = 500; map_view_link_total_ms = 500
     frame_p95_ms = 16.7
     scan_total_ms = 10000; own_net_scan_ms = 10000; scan_first_rows_ms = 1000; map_scan_done_ms = 10000
