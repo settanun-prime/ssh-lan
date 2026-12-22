@@ -21,7 +21,8 @@ param(
     [switch]$UninstallServer
 )
 $ErrorActionPreference = 'Stop'
-try { chcp 65001 > $null } catch {}
+# the app has no console to switch, and starting chcp costs time in every background thread
+if (-not $env:SSH_LAN_UI) { try { chcp 65001 > $null } catch {} }
 try {
     [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
     $OutputEncoding = [Console]::OutputEncoding
@@ -754,8 +755,8 @@ function Repair-ThisClient {
     $key = Join-Path $env:USERPROFILE ".ssh\$($script:SshLanCfg.identityFile)"
     $pub = "$key.pub"
     if ((Test-Path -LiteralPath $key) -and (Test-Path -LiteralPath $pub)) {
-        ssh-keygen -lf $key | Out-Host
-        ssh-keygen -lf $pub | Out-Host
+        # Write-Host, not Out-Host: the app's log only gets what goes through the output streams
+        ssh-keygen -lf $pub | ForEach-Object { Write-Host "  $_" }
     } else {
         Write-Host '  ยังไม่มีคู่กุญแจ' -ForegroundColor Yellow
         if ($env:SSH_LAN_UI) { $y = 'Y' } else { $y = Read-Host '  สร้างคู่ใหม่ให้เลยไหม [Y/n]' }
@@ -764,14 +765,21 @@ function Repair-ThisClient {
             Show-SshLanMotion -Label 'สร้างกุญแจ' -Ms 500
             if (-not (New-SshLanKey $key "$env:USERNAME@$env:COMPUTERNAME")) { throw 'สร้างกุญแจไม่สำเร็จ' }
             Write-Host '  นำบรรทัดนี้ไปเพิ่มบนเครื่องรับ SSH (ปุ่ม เพิ่มกุญแจเครื่องอื่น)' -ForegroundColor Yellow
-            Get-Content -LiteralPath $pub | Out-Host
+            Get-Content -LiteralPath $pub | ForEach-Object { Write-Host $_ }
         }
     }
     Show-SshLanSteps -Title 'จัดการเครื่องนี้' -Now 4 -Labels $steps
     Show-SshLanFill -Label 'เชื่อมต่อ'
     $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
-    if (Test-Path $ssh) { & $ssh -o BatchMode=yes -o ConnectTimeout=8 $script:SshLanCfg.hostAlias hostname }
+    $ok = $false
+    if (Test-Path $ssh) {
+        # stderr is the reason when it fails; under Stop, PowerShell 5.1 would turn it into an error of its own
+        $said = @(Invoke-SshLanNative $ssh @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', $script:SshLanCfg.hostAlias, 'hostname') 15000 -WithError)
+        $ok = $global:SshLanNativeExit -eq 0
+        foreach ($l in $said) { Write-Host "  $l" }
+    }
     Write-Host ''
+    if (-not $ok) { Write-Host " [!] ตั้งค่าเครื่องนี้แล้ว แต่ยังเข้า $($script:SshLanCfg.hostAlias) ไม่ได้: ที่เครื่องรับ SSH กด 'เพิ่มกุญแจเครื่องอื่น' แล้ววางกุญแจของเครื่องนี้" -ForegroundColor Yellow; Write-Host ''; return }
     Write-Host "  เสร็จ ปิด VS Code แล้วเปิดใหม่ แล้วเชื่อม $($script:SshLanCfg.hostAlias)" -ForegroundColor Green
     Write-Host ''
 }
@@ -796,6 +804,20 @@ function Get-SshLanOwnKey {
 }
 
 # a public key line is data, but it ends up inside a command on another machine: only known-safe characters pass
+# what this PC sends: its public key, and who/where it is so the other side can let it in and ssh back
+function New-SshLanKeyBundle([string]$KeyLine) {
+    $ip = Get-SshLanPrimaryLanIp
+    $bits = @()
+    if ($env:USERNAME -match '^[A-Za-z0-9._-]{1,64}$') { $bits += "user=$env:USERNAME" }
+    if ($env:COMPUTERNAME -match '^[A-Za-z0-9-]{1,63}$') { $bits += "host=$env:COMPUTERNAME" }
+    if ($ip) { $bits += "ip=$ip" }
+    # the Tailscale address too, when Tailscale is connected: the way round a network that keeps the machines apart
+    $ts = Get-SshLanOwnTailscaleIp
+    if ($ts) { $bits += "ts=$ts" }
+    if (-not $bits) { return $KeyLine }
+    return "$KeyLine`n# sshlan $($bits -join ' ')"
+}
+
 function Test-SshLanPublicKeyLine([string]$Line) {
     return [bool]($Line -match '^(ssh-(ed25519|rsa)|ecdsa-sha2-nistp\d{3}) [A-Za-z0-9+/=]+( [A-Za-z0-9@._-]+)?$')
 }

@@ -22,6 +22,9 @@ jobs:
       - name: Measure
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File new\tests\perf\run.ps1 -Old "$PWD\old" -New "$PWD\new" -OutDir "$PWD\out" -Kinds ${{ matrix.kind }}
+      - name: Compare with the limits
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File new\tests\perf\check.ps1 -Dir "$PWD\out"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'perf-${{ matrix.kind }}', path: out }

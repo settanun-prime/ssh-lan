@@ -62,7 +62,7 @@ $script:Idle = { -not $script:Busy -and -not $script:MapPs -and -not $script:Sca
 # Name, what starts it, when it is over. Each one is timed from the start until it is over and the window has been calm for 250 ms
 $steps = New-Object System.Collections.Generic.Queue[object]
 $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name; Do = $Do; Until = $Until; Max = $Max }) }
-& $add 'startup' { } { (([Diagnostics.Stopwatch]::GetTimestamp() - $script:LoadedAt) / [Diagnostics.Stopwatch]::Frequency) -gt 6 -and $null -ne $script:MapPs }
+& $add 'startup' { } { (([Diagnostics.Stopwatch]::GetTimestamp() - $script:LoadedAt) / [Diagnostics.Stopwatch]::Frequency) -gt 6 -and ($script:MapPs -or $script:MapData) }
 & $add 'first_scan' { & $script:Shot $window 'main-scanning' } { -not $script:MapPs -and -not $script:MapDrawQ } 90000
 & $add 'test_button' { $script:FF = [Heart]::FirstFrame($window.Dispatcher); & $script:Press (Find 'BtnTest') } { & $script:Idle }
 & $add 'find_ssh_hosts' { & $script:Shot $window 'main-log'; (Find 'PairBox').Text = ''; & $script:Press (Find 'BtnPair') } { & $script:Idle }
@@ -72,21 +72,29 @@ $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name;
     $script:MapDevices = $script:FakeRows
     $script:MapData = @{ Audit = $null; Peers = @(); Local = $null; Ssh = $null }
     $script:MapView = 'link'; Update-MapModel
-} { -not $script:MapDrawQ }
+} { -not $script:MapDrawQ -and -not $script:MapPs }
 & $add 'map_settle' { } { [Heart]::Now - $script:T0 -gt 3500 }
 & $add 'map_view_group' { & $script:Shot $window 'main-map'; & $script:Press (Find-Map 'BtnMapGroup') } { -not $script:MapDrawQ }
 & $add 'map_view_link' { & $script:Press (Find-Map 'BtnMapLink') } { -not $script:MapDrawQ }
-& $add 'map_select' { Select-MapNode '02-00-00-00-00-03' } { -not $script:MapDrawQ -and ([Heart]::Now - $script:T0) -gt 600 }
+& $add 'map_select' { Select-MapNode '02-00-00-00-00-03' } { -not $script:MapDrawQ -and -not ($script:MapSideQ -and $script:MapSideQ.Count) -and ([Heart]::Now - $script:T0) -gt 600 }
 & $add 'map_resize' {
     & $script:Shot $window 'main-side'
     $script:RN = 0
     $script:RT = New-Object Windows.Threading.DispatcherTimer; $script:RT.Interval = [TimeSpan]::FromMilliseconds(16)
     $script:RT.Add_Tick({ $script:RN++; $window.Width = 1280 - 8 * [Math]::Min($script:RN, 40 - $script:RN); if ($script:RN -ge 40) { $script:RT.Stop() } }); $script:RT.Start()
 } { $script:RN -ge 40 -and -not $script:MapDrawQ -and ([Heart]::Now - $script:T0) -gt 1500 }
-& $add 'frames' { $script:Cpu0 = (Get-Process -Id $PID).TotalProcessorTime.TotalMilliseconds; $script:C0 = [Heart]::Now; [Heart]::FramesOn() } { ([Heart]::Now - $script:T0) -gt 5000 }
-& $add 'open_scan_window' {
-    $fr = [Heart]::FramesOff(); $R['frame_p95_ms'] = [Math]::Round($fr[1], 1); $R['frame_count'] = $fr[2]
+# the best this machine can do: the same count on a window with nothing in it
+& $add 'frames_empty' {
+    $script:EW = New-Object Windows.Window; $script:EW.Width = 300; $script:EW.Height = 200; $script:EW.ShowInTaskbar = $false; $script:EW.Show()
+    $window.Hide(); [Heart]::FramesOn()
+} { ([Heart]::Now - $script:T0) -gt 3000 }
+& $add 'frames_back' { $fr = [Heart]::FramesOff(); $R['frame_empty_p95_ms'] = [Math]::Round($fr[1], 1); $R['frame_empty_p50_ms'] = [Math]::Round($fr[0], 1); $script:EW.Close(); $window.Show() } { ([Heart]::Now - $script:T0) -gt 1500 }
+& $add 'idle' { $script:Cpu0 = (Get-Process -Id $PID).TotalProcessorTime.TotalMilliseconds; $script:C0 = [Heart]::Now } { ([Heart]::Now - $script:T0) -gt 5000 }
+& $add 'frames' {
     $R['idle_cpu_pct_of_core'] = [Math]::Round(100 * ((Get-Process -Id $PID).TotalProcessorTime.TotalMilliseconds - $script:Cpu0) / ([Heart]::Now - $script:C0), 1)
+ [Heart]::FramesOn() } { ([Heart]::Now - $script:T0) -gt 5000 }
+& $add 'open_scan_window' {
+    $fr = [Heart]::FramesOff(); $R['frame_p95_ms'] = [Math]::Round($fr[1], 1); $R['frame_p50_ms'] = [Math]::Round($fr[0], 1); $R['frame_count'] = $fr[2]
     & $script:Press (Find 'BtnLanScan')
 } { $script:ScanWin -and $script:ScanWin.IsLoaded -and $script:ScanWin.Content.ActualWidth -gt 0 }
 & $add 'scan_window_idle' { } { & $script:Idle } 90000
@@ -95,7 +103,10 @@ $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name;
 & $add 'diagnose_dead' { & $script:Press (Find-Scan 'BtnDiagnose') } { & $script:Idle }
 & $add 'run_command_dead' { (Find-Scan 'CmdBox').Text = 'hostname'; & $script:Press (Find-Scan 'BtnRun') } { & $script:Idle }
 & $add 'invite_start' { & $script:Press (Find-Scan 'BtnInvite') } { $script:Invite -and (& $script:Idle) } 30000
-& $add 'invite_stop' { & $script:Shot $script:ScanWin 'scan-invite'; & $script:Press (Find-Scan 'BtnStopInvite') } { -not $script:Invite -and (& $script:Idle) }
+& $add 'invite_stop' { & $script:Shot $script:ScanWin 'scan-invite'; & $script:Press (Find-Scan 'BtnStopInvite') } { -not $script:Invite -and -not $script:InviteClosing -and (& $script:Idle) }
+# not a speed: does what is typed in the range box reach the scan?
+& $add 'range_box' { (Find-Scan 'RangeBox').Text = '127.0.0.1'; & $script:Press (Find-Scan 'BtnScan') } { & $script:Idle } 90000
+& $add 'range_box_check' { $got = @((Find-Scan 'HostGrid').ItemsSource); $R['range_box_works'] = $got.Count -gt 0 -and @($got | Where-Object { $_.Ip -ne '127.0.0.1' }).Count -eq 0; $R['range_box_rows'] = $got.Count } { $true }
 
 $script:Cur = $null; $script:T0 = 0; $script:DoneAt = 0; $script:FF = $null
 $script:Finish = {
@@ -115,6 +126,8 @@ $script:Drive.Add_Tick({
             $vis = @((Find 'LeftPanel').Children | Where-Object { $_.Visibility -eq 'Visible' })
             if ($vis -and $vis[-1].Opacity -ge 0.95 -and (Find 'MainCard').Opacity -ge 0.95 -and ([Heart]::Now - $script:LoadedH) -gt 60) { $R['controls_ready_ms'] = [int]([Heart]::Now - $script:LoadedH) }
         }
+        if (-not $R.Contains('map_first_devices_ms') -and $script:MapEls -and $script:MapEls.Count) { $R['map_first_devices_ms'] = [int]([Heart]::Now - $script:LoadedH) }
+        if (-not $R.Contains('map_scan_done_ms') -and $script:MapData) { $R['map_scan_done_ms'] = [int]([Heart]::Now - $script:LoadedH) }
         if (-not $script:Cur) {
             if (-not $steps.Count) { & $script:Finish; return }
             $script:Cur = $steps.Dequeue(); $script:DoneAt = 0; $script:T0 = [Heart]::Now

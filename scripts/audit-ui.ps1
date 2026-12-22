@@ -507,8 +507,9 @@ function Show-AuditWindow([object[]]$Devices) {
     $script:AuditWin.Add_Closed({
         try { if ($script:AuditTimer) { $script:AuditTimer.Stop() } } catch {}
         try { if ($script:AuditActTimer) { $script:AuditActTimer.Stop() } } catch {}
-        try { if ($script:AuditPs) { $script:AuditPs.Stop(); $script:AuditPs.Dispose() } } catch {}
-        try { if ($script:AuditActPs) { $script:AuditActPs.Stop(); $script:AuditActPs.Dispose() } } catch {}
+        # told to stop, not waited for: Stop() held the window until the read it sat in came back
+        try { if ($script:AuditPs) { [void]$script:AuditPs.BeginStop($null, $null) } } catch {}
+        try { if ($script:AuditActPs) { [void]$script:AuditActPs.BeginStop($null, $null) } } catch {}
         $script:AuditPs = $null
         $script:AuditActPs = $null
         $script:AuditActHandle = $null

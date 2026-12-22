@@ -18,7 +18,7 @@
     <DockPanel Grid.Row="0" Margin="0,0,0,10" LastChildFill="True">
       <TextBlock Text="ช่วง IP" Style="{StaticResource StatLabel}" VerticalAlignment="Center" Margin="0,0,8,0"/>
       <TextBox x:Name="RangeBox" Width="230" Height="38" Margin="0,0,8,0"
-               ToolTip="เว้นว่าง = ทุกวงที่เครื่องนี้ต่ออยู่ (สายแลนและ Wi-Fi) หรือพิมพ์ 192.168.1.0/24, 192.168.1.1-254"/>
+               ToolTip="เว้นว่าง = วงของเราเตอร์ที่เครื่องนี้ต่ออยู่ (สายแลนและ Wi-Fi) วงอื่นพิมพ์เอง เช่น 192.168.1.0/24 หรือ 192.168.1.1-254 แล้วกด Enter"/>
       <Button x:Name="BtnScan" Style="{StaticResource PrimaryButton}" Content="สแกน" Width="120" Margin="0,0,8,0"/>
       <Button x:Name="BtnExport" Content="บันทึก CSV" Width="120" Margin="0,0,8,0"/>
       <Button x:Name="BtnAudit" Content="ตรวจความปลอดภัย" Margin="0,0,12,0"

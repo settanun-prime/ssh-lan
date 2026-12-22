@@ -175,21 +175,30 @@ function Start-SshLanInviteServer {
     $ps = [powershell]::Create()
     [void]$ps.AddScript($script:SshLanInviteLoop).AddArgument($state).AddArgument((Join-Path $PSScriptRoot 'invite.ps1'))
     $handle = $ps.BeginInvoke()
-    $global:SshLanInviteActive = $true   # global: the stop block below is a closure, where $script: is not this file's scope
-    $stop = {
-        $state.Stop = $true
-        $deadline = (Get-Date).AddSeconds(3)
-        while (-not $state.Done -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
-        try { $state.Listener.Stop() } catch { }
-        try { $ps.Dispose() } catch { }
-        if (-not $NoFirewall) { Get-NetFirewallRule -Name sshlan-invite -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
-        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
-        $global:SshLanInviteActive = $false
-    }.GetNewClosure()
-    return [pscustomobject]@{
+    # for the whole process, not one thread: the window starts and stops invites from different background threads
+    [Environment]::SetEnvironmentVariable('SSH_LAN_INVITE_ACTIVE', $token)
+    $server = [pscustomobject]@{
         Url = $url; Token = $token; Expires = $state.Expires; ConfirmCode = $pkg.ConfirmCode; Dir = $dir
-        Hellos = $state.Hellos; State = $state; Stop = $stop
+        Hellos = $state.Hellos; State = $state; Ps = $ps; Firewall = -not $NoFirewall; Stop = $null
     }
+    $server.Stop = { Stop-SshLanInviteServer $server }.GetNewClosure()
+    return $server
+}
+
+# close the link, the port and its firewall rule. Safe to call twice
+function Stop-SshLanInviteServer($Server) {
+    $state = $Server.State
+    $state.Stop = $true
+    $deadline = (Get-Date).AddSeconds(3)
+    while (-not $state.Done -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 25 }
+    try { $state.Listener.Stop() } catch { }
+    try { $Server.Ps.Dispose() } catch { }
+    # a newer invite may already be using the rule: only the one that is still current takes it away
+    if ("$env:SSH_LAN_INVITE_ACTIVE" -eq $Server.Token) {
+        if ($Server.Firewall) { Get-NetFirewallRule -Name sshlan-invite -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
+        [Environment]::SetEnvironmentVariable('SSH_LAN_INVITE_ACTIVE', $null)
+    }
+    Remove-Item -LiteralPath $Server.Dir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # remote harden: password login off, nothing else. Windows: no AllowUsers/AuthenticationMethods (a domain user would be locked
@@ -238,7 +247,8 @@ function Complete-SshLanJoin {
         $Approve = {
             param($H, $Code)
             $text = "เครื่อง $($H.hostname) ($($H.remote)) ขอเข้าวง`nรหัสกุญแจของเครื่องนั้น: $Code (ต้องตรงกับหน้าจอเครื่องนั้น)`n`nให้เครื่องนี้กับเครื่องนั้นเข้าหากันด้วย SSH หรือไม่"
-            if ($env:SSH_LAN_UI -and ('System.Windows.MessageBox' -as [type])) { return ([Windows.MessageBox]::Show($text, 'SSH LAN', 'YesNo', 'Question') -eq 'Yes') }
+            # in the app: a box on top of the window (without an owner it could open behind it and never be answered)
+            if (Get-Command Show-SshLanQuestion -ErrorAction SilentlyContinue) { return (Show-SshLanQuestion $text) }
             Write-Host $text
             return ((Read-Host '  [y/N]') -match '^[yY]')
         }
@@ -331,6 +341,6 @@ function Get-SshLanRemoteHello([string]$Target, [string]$Ip, [string]$Os, [scrip
 
 # an invite rule left behind by a crash would keep port 8765 open; nothing in this process is inviting, so drop it
 function Remove-SshLanStaleInviteRule {
-    if ($global:SshLanInviteActive) { return }
+    if ($env:SSH_LAN_INVITE_ACTIVE) { return }
     Get-NetFirewallRule -Name sshlan-invite -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 }

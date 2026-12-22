@@ -37,20 +37,6 @@ function Find-SshLanKeyInText([string]$Text) {
     return [pscustomobject]@{ Line = $line; Comment = $comment; Meta = $meta; Error = $null }
 }
 
-# what this PC sends: its public key, and who/where it is so the other side can let it in and ssh back
-function New-SshLanKeyBundle([string]$KeyLine) {
-    $ip = Get-SshLanPrimaryLanIp
-    $bits = @()
-    if ($env:USERNAME -match '^[A-Za-z0-9._-]{1,64}$') { $bits += "user=$env:USERNAME" }
-    if ($env:COMPUTERNAME -match '^[A-Za-z0-9-]{1,63}$') { $bits += "host=$env:COMPUTERNAME" }
-    if ($ip) { $bits += "ip=$ip" }
-    # the Tailscale address too, when Tailscale is connected: the way round a network that keeps the machines apart
-    $ts = Get-SshLanOwnTailscaleIp
-    if ($ts) { $bits += "ts=$ts" }
-    if (-not $bits) { return $KeyLine }
-    return "$KeyLine`n# sshlan $($bits -join ' ')"
-}
-
 # "user@host" or "host" -> user (falls back to the comment's user) and host; $null when it is not safe to use
 function Resolve-SshLanKeyTarget([string]$Target, [string]$Comment, [string]$HostHint = '') {
     $Target = "$Target".Trim()
@@ -97,6 +83,24 @@ function Update-KeyDialogInfo {
     $info.Text = $msg
 }
 
+# a key already on the clipboard (copied from the other machine) is ready in the box. Runs once this PC's own key is known,
+# so its own key is never taken for someone else's
+function Use-KeyFromClipboard {
+    $d = $script:KeyDlg
+    if ($d.FindName('PasteBox').Text.Trim()) { return }
+    try {
+        $clip = [Windows.Clipboard]::GetText()
+        if ($clip) {
+            $c = Find-SshLanKeyInText $clip
+            $ownBlob = ($script:KeyDlgOwn -split '\s+')[1]
+            if ($c.Line -and (-not $ownBlob -or ($c.Line -split '\s+')[1] -ne $ownBlob)) {
+                $d.FindName('PasteBox').Text = $clip.Trim()
+                Set-KeyDialogStatus 'พบกุญแจใน Clipboard ใส่ให้แล้ว ตรวจชื่อเจ้าของแล้วกด "เพิ่มกุญแจนี้"' '#4ADE80'
+            }
+        }
+    } catch { }
+}
+
 # returns @{ Line; Comment; Target; Ip; HostName } when the user pressed "เพิ่มกุญแจนี้", otherwise $null
 function Show-KeyExchangeDialog {
     $script:KeyDlgResult = $null; $script:KeyDlgAutoTarget = ''
@@ -108,20 +112,27 @@ function Show-KeyExchangeDialog {
     if ($window.IsLoaded) { $d.Owner = $window }
     if ($window.Icon) { $d.Icon = $window.Icon }
 
-    # this PC's own public key (the pair is made on the first use)
+    # this PC's own public key (the pair is made on the first use) and its addresses: read in a worker, the dialog opens at once
     $script:KeyDlgOwn = ''; $script:KeyDlgBundle = ''
-    try {
+    $d.FindName('OwnKeyBox').Text = 'กำลังอ่านกุญแจของเครื่องนี้...'
+    foreach ($b in 'BtnCopyOwn', 'BtnSaveOwn') { $d.FindName($b).IsEnabled = $false }
+    [void](Start-UiWork {
         $own = Get-SshLanOwnKey
-        $script:KeyDlgOwn = (Get-Content -LiteralPath "$own.pub" -TotalCount 1).Trim()
-        $script:KeyDlgBundle = New-SshLanKeyBundle $script:KeyDlgOwn
-        $d.FindName('OwnKeyBox').Text = $script:KeyDlgBundle
-        $d.FindName('OwnCode').Text = 'รหัสตรวจ ' + (Get-SshLanConfirmCode $script:KeyDlgOwn)
-        $d.FindName('OwnPath').Text = "กุญแจเฉพาะของเครื่องนี้ที่โปรแกรมสร้างเอง ($own.pub) ไม่ใช่กุญแจ Git/Cloud และไม่เอากุญแจเครื่องอื่นมาใช้ร่วมกัน"
-    } catch {
-        $d.FindName('OwnKeyBox').Text = 'สร้างกุญแจของเครื่องนี้ไม่ได้: ' + $_.Exception.Message
-        $d.FindName('BtnCopyOwn').IsEnabled = $false
-        $d.FindName('BtnSaveOwn').IsEnabled = $false
-    }
+        $line = (Get-Content -LiteralPath "$own.pub" -TotalCount 1).Trim()
+        @{ Path = "$own.pub"; Line = $line; Bundle = (New-SshLanKeyBundle $line); Code = (Get-SshLanConfirmCode $line) }
+    } @{} {
+        param($j)
+        $k = $script:KeyDlg
+        if (-not $k) { return }
+        $r = $j.Result[-1]
+        if (-not $r) { $k.FindName('OwnKeyBox').Text = "สร้างกุญแจของเครื่องนี้ไม่ได้: $($j.Error)"; return }
+        $script:KeyDlgOwn = $r.Line; $script:KeyDlgBundle = $r.Bundle
+        $k.FindName('OwnKeyBox').Text = $r.Bundle
+        $k.FindName('OwnCode').Text = 'รหัสตรวจ ' + $r.Code
+        $k.FindName('OwnPath').Text = "กุญแจเฉพาะของเครื่องนี้ที่โปรแกรมสร้างเอง ($($r.Path)) ไม่ใช่กุญแจ Git/Cloud และไม่เอากุญแจเครื่องอื่นมาใช้ร่วมกัน"
+        foreach ($b in 'BtnCopyOwn', 'BtnSaveOwn') { $k.FindName($b).IsEnabled = $true }
+        Use-KeyFromClipboard
+    })
 
     $d.FindName('BtnCopyOwn').Add_Click({
         try { [Windows.Clipboard]::SetText($script:KeyDlgBundle); Set-KeyDialogStatus 'คัดลอกกุญแจของเครื่องนี้แล้ว วางส่งใน Blip หรือแชทได้เลย' '#4ADE80' }
@@ -176,18 +187,6 @@ function Show-KeyExchangeDialog {
         $dd.Close()
     })
 
-    # a key already on the clipboard (copied from the other machine) is ready in the box
-    try {
-        $clip = [Windows.Clipboard]::GetText()
-        if ($clip) {
-            $c = Find-SshLanKeyInText $clip
-            $ownBlob = ($script:KeyDlgOwn -split '\s+')[1]
-            if ($c.Line -and (-not $ownBlob -or ($c.Line -split '\s+')[1] -ne $ownBlob)) {
-                $d.FindName('PasteBox').Text = $clip.Trim()
-                Set-KeyDialogStatus 'พบกุญแจใน Clipboard ใส่ให้แล้ว ตรวจชื่อเจ้าของแล้วกด "เพิ่มกุญแจนี้"' '#4ADE80'
-            }
-        }
-    } catch { }
     [void]$d.ShowDialog()
     $out = $script:KeyDlgResult
     $script:KeyDlg = $null
@@ -198,6 +197,8 @@ function Show-KeyExchangeDialog {
 function Start-KeyExchange {
     $pick = Show-KeyExchangeDialog
     if (-not $pick) { return }
+    # checked here, used in the worker (Resolve-SshLanKeyTarget lives in this file)
+    $t = Resolve-SshLanKeyTarget $pick.Target $pick.Comment $pick.HostName
     Invoke-Logged {
         Add-Log "กำลังเพิ่มกุญแจของ $(if ($pick.Comment) { $pick.Comment } else { 'เครื่องอื่น' }) ..."
         # in: the other PC -> this PC (its key, and its IP let through the firewall when it sent one)
@@ -210,7 +211,6 @@ function Start-KeyExchange {
             if (-not $pick.Ip) { Add-Log "  (กุญแจนี้ไม่มี IP แนบมา ถ้าเครื่องนั้นไม่อยู่ในรายการ ให้เลือกวงบ้านแล้วกด 'เปิดรับ SSH' อีกครั้ง)" }
         }
         # out: this PC -> the other PC, with this PC's own key, then prove it
-        $t = Resolve-SshLanKeyTarget $pick.Target $pick.Comment $pick.HostName
         if ($t) {
             # the same identity note a pairing writes: the name belongs to that machine, so a later DHCP move
             # can be proven instead of guessed (the key is read now; empty when the machine is not answering yet)
@@ -234,5 +234,5 @@ function Start-KeyExchange {
         } else {
             Add-Log 'ขาออก (เครื่องนี้ → เครื่องนั้น): ยังไม่ได้ตั้ง ใส่ ผู้ใช้@IP ของเครื่องนั้นในหน้าต่างแลกกุญแจ หรือให้เครื่องนั้นส่งกุญแจที่มี IP แนบมาด้วย'
         }
-    }
+    } @{ pick = $pick; t = $t }
 }
