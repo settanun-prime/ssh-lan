@@ -1416,14 +1416,13 @@ $script:MapWork = {
 }
 
 # what the picture needs besides the machines: Tailscale, the last audit, SSH logins, this PC's own kind. Read while the scan runs,
-# not after it. What this PC is does not change while the app is open, so that part is read once
+# not after it. What this PC is does not change while the app is open, so that part is read once; it takes a second or more, so the
+# picture does not wait for it
 $script:MapFacts = {
     try {
-        $box.Facts = @{
-            Peers = @(Get-SshLanTailscalePeers); Audit = (Get-SshLanLatestAudit)
-            Local = $(if ($local) { $local } else { Get-SshLanLocalKindFacts }); Ssh = (Get-SshLanSshTraffic)
-        }
+        $box.Facts = @{ Peers = @(Get-SshLanTailscalePeers); Audit = (Get-SshLanLatestAudit); Local = $local; Ssh = (Get-SshLanSshTraffic) }
     } finally { [void]$box.Ready.Set() }
+    if (-not $local) { $Out.Local = Get-SshLanLocalKindFacts }
 }
 
 # $Devices given = those machines, no scan. -Keep = the data already read, only the picture is worked out again
@@ -1455,10 +1454,18 @@ function Start-MapRefresh([object[]]$Devices, [switch]$Keep) {
         $script:MapTimes = $j.Out
         if ($out) { $script:MapData = $out; $script:MapDevices = @($out.Devices); Set-MapModel $out }
         elseif ($j.Error) { (Find-Map 'MapStatus').Text = "[!] $($j.Error)" }
+        if ($script:MapLocalLate -and $out) { $script:MapLocalLate = $false; $script:MapData.Local = $script:MapLocal; $script:MapAgain = $true }
         if ($script:MapAgain) { Start-MapRefresh $script:MapDevices -Keep }
     } { param($Kind, $Data) if ($Kind -eq 'map' -and $script:MapWin) { Add-UiLater { param($d) if ($script:MapPs) { Set-MapModel $d -Early } } $Data } }
     if ($Keep) { return }
-    [void](Start-UiWork $script:MapFacts @{ box = $box; local = $(if ($script:MapData) { $script:MapData.Local } else { $null }) })
+    [void](Start-UiWork $script:MapFacts @{ box = $box; local = $script:MapLocal } {
+        param($j)
+        if (-not $j.Out.Local) { return }
+        $script:MapLocal = $j.Out.Local
+        # the map is up already: put this PC's own kind on it. Still being worked out: the next picture has it
+        if ($script:MapWin -and $script:MapData -and -not $script:MapPs) { $script:MapData.Local = $script:MapLocal; Update-MapModel }
+        else { $script:MapLocalLate = $true }
+    })
     if (-not $script:MapTimer) {
         $script:MapTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
         $script:MapTimer.Interval = [TimeSpan]::FromMilliseconds(500)

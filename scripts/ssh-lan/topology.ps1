@@ -188,10 +188,13 @@ function ConvertFrom-SshLanSshdLog([object[]]$Events) {
 function Get-SshLanSshTraffic([int]$Days = 30) {
     $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'OpenSSH/Operational'; StartTime = (Get-Date).AddDays(-$Days) } -ErrorAction SilentlyContinue)
     $ports = @(@(22) + @((Get-SshLanPairedHosts).Values | ForEach-Object { [int]$_.Port }) | Select-Object -Unique)
-    $tcp = @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue)
+    # asked of Windows directly: Get-NetTCPConnection goes through WMI and takes seconds while a scan has thousands of connections open
+    $tcp = @(foreach ($c in [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpConnections()) {
+        if ("$($c.State)" -eq 'Established') { [pscustomobject]@{ LocalPort = $c.LocalEndPoint.Port; RemotePort = $c.RemoteEndPoint.Port; RemoteAddress = $c.RemoteEndPoint.Address.ToString() } }
+    })
     # never count this PC talking to itself (sshd on .100 + client to .100 showed up as "live" and hid real peers)
     $self = @{}
-    foreach ($a in @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.IPAddress })) {
+    foreach ($a in @(foreach ($nic in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) { foreach ($u in $nic.GetIPProperties().UnicastAddresses) { if ("$($u.Address.AddressFamily)" -eq 'InterNetwork') { $u.Address.ToString() } } })) {
         if ($a -and $a -notmatch '^127\.') { $self[$a] = $true }
     }
     $peer = { param($ip) $ip -and -not $self.ContainsKey([string]$ip) -and [string]$ip -ne '::1' -and [string]$ip -notmatch '^127\.' }
