@@ -735,7 +735,8 @@ function Get-MapTsPickRows($Peers, [string[]]$Linked, [string]$NodeIp) {
 # the picker window; returns the chosen peer name or $null (double-click or Enter picks, Esc cancels)
 function Show-MapTsPicker([string]$Label, $Rows) {
     $w = [Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ssh-lan-tspick.xaml'), [Text.Encoding]::UTF8))
-    if ($script:MapWin -and $script:MapWin.IsLoaded) { $w.Owner = $script:MapWin }
+    # without an owner it can open behind the app
+    if ($script:MapShell -and $script:MapShell.IsLoaded) { $w.Owner = $script:MapShell }
     $w.FindName('PickTitle').Text = "จับคู่ $Label กับ Tailscale"
     $list = $w.FindName('PickList'); $ok = $w.FindName('PickOk')
     $list.ItemsSource = @($Rows)
@@ -1083,7 +1084,7 @@ $script:MapWork = {
             if ($first -and @($r).Count -and $script:sent -lt 2) { $script:sent++; Send-Ui 'map' (& $draw @($r | Select-Object -First 60) $(if ($box.Facts) { $box.Facts } else { $none })) }
         } } else { $null }))
     }
-    $Out.Scan = $clock.ElapsedMilliseconds
+    $Out.Scan = $clock.ElapsedMilliseconds; $Out.Marks = @($script:SshLanScanMarks.GetEnumerator() | ForEach-Object { "$($_.Key) $($_.Value)" }) -join ', '
     [void]$box.Ready.WaitOne(30000)
     $Out.Facts = $clock.ElapsedMilliseconds
     & $draw $devices $(if ($box.Facts) { $box.Facts } else { $none })

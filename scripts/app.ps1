@@ -10,7 +10,7 @@ $settings = Get-SshLanSettings
 $script:Busy = $false
 
 # compiled once at launch: what is drawn many times over, and the few calls to Windows that PowerShell has no command for
-Add-Type -ReferencedAssemblies @('PresentationFramework', 'PresentationCore', 'WindowsBase', 'System.Xaml', [powershell].Assembly.Location) -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ui-draw.cs'), [Text.Encoding]::UTF8))
+Add-Type -ReferencedAssemblies @('PresentationFramework', 'PresentationCore', 'WindowsBase', 'System.Xaml', [powershell].Assembly.Location) -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ui-draw.cs'), [Text.Encoding]::UTF8) + [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ssh-lan\dial.cs')))
 # same id as the Start Menu shortcut below — without a matching shortcut Win11 shows a blank taskbar icon
 $script:SshLanAppUserModelId = 'SshLan.PrimeStudio'
 $null = [SshLanWindowIdentity]::SetCurrentProcessExplicitAppUserModelID($script:SshLanAppUserModelId)
@@ -290,7 +290,7 @@ function Invoke-Logged([scriptblock]$Work, [hashtable]$With = @{}, [scriptblock]
     if ($script:Busy) { Show-Problem 'กำลังทำงานก่อนหน้าอยู่ รอให้เสร็จแล้วกดอีกครั้ง'; return }
     $script:Busy = $true
     $script:BusyThen = $Then
-    $script:BusyStay = [bool]$Stay
+    $script:BusyStay = [bool]$Stay; $script:BusyCanStop = [bool]$CanStop
     if (-not $Stay) { Show-MainTab 'log' }
     Start-SshLanBusyMotion
     $window.Cursor = 'AppStarting'
@@ -529,6 +529,13 @@ Show-MapWindow @() (Find 'MapHost')
 
 # F5 = scan again, wherever the focus is
 $window.Add_PreviewKeyDown({ param($s, $e) if ("$($e.Key)" -eq 'F5') { $e.Handled = $true; Show-MainTab 'map'; Start-MapScan } })
+
+# closing in the middle of a change (address, SSH server, firewall) would leave this PC half set up: ask first
+$window.Add_Closing({
+    param($s, $e)
+    if (-not (($script:Busy -and -not $script:BusyCanStop) -or $script:MapActPs -or $script:AuditActPs)) { return }
+    if ((Show-AppMessage "กำลังเปลี่ยนการตั้งค่าอยู่ ปิดตอนนี้อาจค้างครึ่งทาง`n`nปิดเลยไหม (แนะนำให้รอจนเสร็จ)" 'YesNo' 'Warning') -ne 'Yes') { $e.Cancel = $true }
+})
 
 $window.Add_Closed({
     # the window is gone from the screen by now; closing the link and its firewall rule no longer keeps anyone waiting

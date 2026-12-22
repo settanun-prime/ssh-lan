@@ -270,7 +270,7 @@ public static class SshLanDraw {
     }
     static void Follow(TranslateTransform tt, DependencyProperty p, PathGeometry geo, PathAnimationSource axis, int ms, int begin) {
         var a = new DoubleAnimationUsingPath { PathGeometry = geo, Source = axis, Duration = TimeSpan.FromMilliseconds(ms), BeginTime = TimeSpan.FromMilliseconds(begin), RepeatBehavior = RepeatBehavior.Forever };
-        Timeline.SetDesiredFrameRate(a, 30);
+        // at the screen's own rate: with a lower one the window's thread sits waiting for the next frame, and a click waits with it (20 ms measured)
         tt.BeginAnimation(p, a);
     }
     // a clock that runs for ever stays alive in WPF after its dot has left the canvas: stop it first

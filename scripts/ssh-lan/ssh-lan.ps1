@@ -1672,7 +1672,15 @@ function Get-SshLanScanPlan([string[]]$Ips, [object[]]$Ranges) {
 # ping + common ports + ARP table at once, like a classic IP scanner; devices seen before stay listed as offline
 # -Progress is called with rows as they become known (first the machines remembered from earlier scans, then every machine
 # that answers), so a window has something to show at once instead of an empty table until the whole sweep is over
+# how long each part of the last scan took, for the measurements in tests\perf
+$script:SshLanScanMarks = [ordered]@{}
+# the app has compiled this together with its drawing code by now; on the command line it is compiled here, once
+function Initialize-SshLanDial { if (-not ('SshLanDial' -as [type])) { Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dial.cs'))) } }
+
 function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
+    Initialize-SshLanDial
+    $total = [Diagnostics.Stopwatch]::StartNew()
+    $marks = $script:SshLanScanMarks; $marks.Clear()
     # name lookups block one pool thread each; the pool only grows by one or two threads a second, so with the default
     # size most names on a busy network were never asked for before the wait ran out
     try { $tw = 0; $ti = 0; [Threading.ThreadPool]::GetMinThreads([ref]$tw, [ref]$ti); if ($tw -lt 320) { [void][Threading.ThreadPool]::SetMinThreads(320, [math]::Max(320, $ti)) } } catch { }
@@ -1712,8 +1720,9 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
         $told.Next = $told.Clock.ElapsedMilliseconds + 5 * ($told.Clock.ElapsedMilliseconds - $began)
     }
     & $report
+    $marks['plan'] = $total.ElapsedMilliseconds
 
-    $conns = New-Object System.Collections.Generic.List[object]
+    $conns = New-Object 'System.Collections.Generic.List[SshLanCall]'
     $talk = @{ Wait = New-Object System.Collections.Generic.List[object]; Open = New-Object System.Collections.Generic.List[object]; Said = @{} }
     $dns = @{}
     # one machine answered: ask its ports and its name straight away, while the rest of the sweep is still running
@@ -1723,11 +1732,9 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
         $dns[$ip] = [System.Net.Dns]::GetHostEntryAsync($ip)
         # a safe range (machines on a production line) gets ARP and ping, never a TCP packet
         if (-not $plan[$ip].probePorts) { return }
-        foreach ($p in $ports) {
-            $c = [System.Net.Sockets.TcpClient]::new()
-            $j = @{ Ip = $ip; Port = $p; Client = $c; Task = $c.ConnectAsync($ip, $p) }
+        foreach ($j in [SshLanDial]::Start($ip, $ports)) {
             $conns.Add($j)
-            if ($p -in 22, 80, 8080) { $talk.Wait.Add($j) }
+            if ($j.Port -in 22, 80, 8080) { $talk.Wait.Add($j) }
         }
     }
     $pinged = @{}
@@ -1754,6 +1761,7 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
         $pinger = [System.Net.NetworkInformation.Ping]::new()
         $waiting.Add([pscustomobject]@{ Ip = $ip; Pinger = $pinger; Task = $pinger.SendPingAsync($ip, 1200) })
     }
+    $marks['sent'] = $total.ElapsedMilliseconds
     $clock = [Diagnostics.Stopwatch]::StartNew()
     & $collect
     # what this PC knows about itself is read while the pings are out
@@ -1772,6 +1780,7 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
     while ($waiting.Count -and $clock.ElapsedMilliseconds -lt 1500) { & $collect; if ($waiting.Count) { Start-Sleep -Milliseconds 40 } }
     & $collect
     foreach ($w in $waiting) { $w.Pinger.Dispose() }
+    $marks['pinged'] = $total.ElapsedMilliseconds
 
     # the sweep made Windows ARP every address: a fresh entry means the device is there even if it blocks ping and ports.
     # Only addresses that answered get the port probe: probing all 254 x 24 ports took 40 s of socket set-up alone.
@@ -1790,25 +1799,23 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
     & $report
     # NetBIOS goes out with the ports and is read after them; safe ranges get nothing but ARP and ping
     $nb = Start-SshLanNetBiosQuery @($live.Keys | Where-Object { $plan[$_].probePorts })
+    $marks['dialled'] = $total.ElapsedMilliseconds
     $clock.Restart()
-    $dials = [Threading.Tasks.Task[]]@(foreach ($j in $conns) { $j.Task })
-    while ($dials.Count -and $clock.ElapsedMilliseconds -lt 1500) {
-        $all = $false
-        try { $all = [Threading.Tasks.Task]::WaitAll($dials, 25) } catch { $all = $true }
+    while ($clock.ElapsedMilliseconds -lt 1500) {
+        $all = [SshLanDial]::Wait($conns, 0, 25)
         Step-SshLanGreetings $talk
         if ($all) { break }
     }
 
     $open = @{}
-    foreach ($j in $conns) {
-        if ($j.Task.IsCompleted -and -not $j.Task.IsFaulted -and $j.Client.Connected) {
-            if (-not $open.ContainsKey($j.Ip)) { $open[$j.Ip] = New-Object System.Collections.Generic.List[int] }
-            $open[$j.Ip].Add($j.Port)
-            $live[$j.Ip] = $true
-        }
+    foreach ($j in [SshLanDial]::Answered($conns)) {
+        if (-not $open.ContainsKey($j.Ip)) { $open[$j.Ip] = New-Object System.Collections.Generic.List[int] }
+        $open[$j.Ip].Add($j.Port)
+        $live[$j.Ip] = $true
     }
     while ($talk.Open.Count) { Step-SshLanGreetings $talk; if ($talk.Open.Count) { Start-Sleep -Milliseconds 20 } }
-    foreach ($j in $conns) { $j.Client.Close() }
+    [SshLanDial]::Close($conns)
+    $marks['ports'] = $total.ElapsedMilliseconds
     $said = $talk.Said
     foreach ($x in $extra) { $live.Remove($x) }
     # the host keys that decide which name belongs to which machine: every machine in one question per port
@@ -1829,6 +1836,7 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
     $netbios = Read-SshLanNetBiosNames $nb ([int][math]::Max(0, 1200 - $clock.ElapsedMilliseconds))
     $names = [Threading.Tasks.Task[]]@($dns.Values)
     if ($names.Count) { try { [void][Threading.Tasks.Task]::WaitAll($names, [int][math]::Max(0, 2500 - $clock.ElapsedMilliseconds)) } catch { } }
+    $marks['names'] = $total.ElapsedMilliseconds
 
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($ip in @($live.Keys)) {
@@ -1913,6 +1921,7 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
     }
     # push-inventory overlay: agent MAC/hostname beat ARP/DNS when the report is fresh
     [void](Apply-SshLanInventoryToDevices $rows)
+    $marks['rows'] = $total.ElapsedMilliseconds
     $seenMacs = @($rows | ForEach-Object { $_.Mac } | Where-Object { $_ })
     foreach ($k in $known) {
         if (-not $k.Ip -or $live.Contains([string]$k.Ip) -or -not $inRange.Contains([string]$k.Ip)) { continue }
@@ -1955,6 +1964,7 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
         }
         return @($store.Values)
     }
+    $marks['saved'] = $total.ElapsedMilliseconds
 
     return @($rows | Sort-Object { ConvertTo-SshLanUInt32 $_.Ip })
 }

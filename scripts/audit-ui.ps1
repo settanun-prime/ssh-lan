@@ -506,7 +506,14 @@ function Show-AuditWindow([object[]]$Devices) {
         if ($row.SwitchAction -eq 'reopen') { Show-DeviceUndo ([string]$row.Device.Mac) ([string]$row.Ip) } else { Start-AuditSwitchOnRows @($row) }
     }
     (Find-Audit 'FindingGrid').AddHandler([System.Windows.Controls.Button]::ClickEvent, [System.Windows.RoutedEventHandler]$gridClick)
+    # a change on its way to a machine is not cut off halfway: the window stays until it is done
+    $script:AuditWin.Add_Closing({
+        param($s, $e)
+        if ($script:AuditActPs) { $e.Cancel = $true; (Find-Audit 'AuditStatus').Text = 'กำลังเปลี่ยนการตั้งค่าอยู่ รอให้เสร็จก่อนแล้วปิดได้เลย' }
+    })
     $script:AuditWin.Add_Closed({
+        # the round is given up with the window: its moving bar in the main window goes too
+        if ($script:AuditPs) { Stop-MapLoadMotion }
         try { if ($script:AuditTimer) { $script:AuditTimer.Stop() } } catch {}
         try { if ($script:AuditActTimer) { $script:AuditActTimer.Stop() } } catch {}
         # told to stop, not waited for: Stop() held the window until the read it sat in came back
