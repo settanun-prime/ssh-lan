@@ -1,4 +1,18 @@
-﻿# the Start Menu shortcut that gives the taskbar button its icon. Loaded by a background job of app.ps1
+﻿# the Start Menu shortcut that gives the taskbar button its icon, and the launcher it starts. Loaded by a background job of app.ps1
+
+# the .exe is built on this PC and is not in the repo, so a new version of the code arrives beside the old .exe: build it again, once
+function Update-SshLanLauncher([string]$Root) {
+    $exe = Join-Path $Root 'SSH LAN.exe'
+    if (-not (Test-Path -LiteralPath $exe)) { return }
+    try {
+        $want = (Get-Content -LiteralPath (Join-Path $Root 'VERSION') -TotalCount 1).Trim() + '.0'
+        if ((Get-Item -LiteralPath $exe).VersionInfo.FileVersion -eq $want) { return }
+        [IO.File]::Open($exe, 'Open', 'ReadWrite', 'ReadWrite').Dispose()   # a folder this person may not write to keeps the .exe it has
+        $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        Start-Process -FilePath $ps -WindowStyle Hidden -Wait -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('"' + (Join-Path $Root 'scripts\build-launcher.ps1') + '"')
+    } catch { }
+}
+
 function Install-SshLanTaskbarShortcut([string]$Root, [string]$AppUserModelId) {
     # Win11 resolves the taskbar icon for our AppUserModelID from a Start Menu .lnk with the same id
     $programs = Join-Path ([Environment]::GetFolderPath('StartMenu')) 'Programs'

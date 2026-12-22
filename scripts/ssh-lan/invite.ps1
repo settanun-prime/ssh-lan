@@ -349,5 +349,6 @@ function Get-SshLanRemoteHello([string]$Target, [string]$Ip, [string]$Os, [scrip
 # an invite rule left behind by a crash would keep port 8765 open; nothing in this process is inviting, so drop it
 function Remove-SshLanStaleInviteRule {
     if ($env:SSH_LAN_INVITE_ACTIVE) { return }
-    Get-NetFirewallRule -Name sshlan-invite -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    # asked without the firewall commands first: there is nearly never one, and loading them is slow (Get-SshLanNet)
+    if (Get-SshLanNet NetFirewallRule "InstanceID = 'sshlan-invite'") { Get-NetFirewallRule -Name sshlan-invite -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
 }

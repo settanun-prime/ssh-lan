@@ -257,12 +257,9 @@ function Get-SshLanStatus {
     Write-Host "`n--- Status ---" -ForegroundColor Cyan
     Write-Host "Computer: $env:COMPUTERNAME  User: $LoginUser"
     if ($svc) { Write-Host "sshd: $($svc.Status) ($($svc.StartType))" } else { Write-Host 'sshd: not installed' }
-    $rule = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
-    if ($rule) {
-        $addr = ($rule | Get-NetFirewallAddressFilter).RemoteAddress
-        Write-Host "Firewall: TCP 22 from $addr"
-    } else { Write-Host 'Firewall: no sshd-lan rule' }
-    $listen = Get-NetTCPConnection -LocalPort 22 -State Listen -ErrorAction SilentlyContinue
+    $addr = Get-SshLanRuleFrom sshd-lan
+    Write-Host $(if ($null -ne $addr) { "Firewall: TCP 22 from $addr" } else { 'Firewall: no sshd-lan rule' })
+    $listen = @([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object { $_.Port -eq 22 }).Count
     Write-Host "Port 22 listen: $(if ($listen) { 'yes' } else { 'no' })"
     $info = Get-SshLanAdminKeyFile -User $LoginUser
     Write-Host "Key file: $($info.Path)"
@@ -271,7 +268,7 @@ function Get-SshLanStatus {
         Write-Host "Keys: $($lines.Count)"
         foreach ($l in $lines) { Show-SshLanFingerprint -Pub $l.Trim() }
     }
-    $ip = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { Test-SshLanPrivateIp $_.IPAddress }).IPAddress -join ', '
+    $ip = @(Get-SshLanNet NetIPAddress | Where-Object { Test-SshLanPrivateIp $_.IPAddress } | ForEach-Object { $_.IPAddress }) -join ', '
     Write-Host "LAN IP: $ip"
 }
 
@@ -519,9 +516,9 @@ function Get-SshLanIpChoices {
         $seen[$norm] = $true
         $choices.Add([pscustomobject]@{ Cidr = $norm; Note = $Note })
     }
-    $local = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { Test-SshLanPrivateIp $_.IPAddress })
+    $local = @(Get-SshLanNet NetIPAddress | Where-Object { Test-SshLanPrivateIp $_.IPAddress })
     $self = @($local | ForEach-Object { [string]$_.IPAddress })
-    $gateways = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
+    $gateways = @(Get-SshLanNet NetRoute "DestinationPrefix = '0.0.0.0/0'" |
         ForEach-Object { [string]$_.NextHop } | Where-Object { $_ -and $_ -ne '0.0.0.0' } | Select-Object -Unique)
     # the real LAN card first (the one the dropdown picks); VirtualBox/VMware/WSL ranges are not the home network
     $primary = Get-SshLanPrimaryLanIp
@@ -530,12 +527,8 @@ function Get-SshLanIpChoices {
         $note = if ([string]$a.IPAddress -eq $primary) { 'ทั้งวง LAN · แนะนำ' } else { "วงของการ์ด $($a.InterfaceAlias) · ไม่ใช่วงบ้าน" }
         Add-Choice (ConvertTo-SshLanCidr $a.IPAddress $a.PrefixLength) $note
     }
-    $rule = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
-    if ($rule) {
-        $cur = @(($rule | Get-NetFirewallAddressFilter).RemoteAddress)
-        foreach ($c in $cur) { Add-Choice ([string]$c) 'ที่เปิดไว้อยู่ตอนนี้' }
-    }
-    Get-NetNeighbor -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    foreach ($c in @(Get-SshLanRuleFrom sshd-lan)) { Add-Choice ([string]$c) 'ที่เปิดไว้อยู่ตอนนี้' }
+    Get-SshLanNeighbors |
         Where-Object { $_.State -in 'Reachable', 'Stale', 'Permanent' -and (Test-SshLanAllowListHost ([string]$_.IPAddress) $self $gateways) } |
         ForEach-Object { Add-Choice "$($_.IPAddress)/32" 'เครื่องในเครือข่าย' }
     # scan store fills gaps ARP forgot; without this the allow dropdown looks empty after a cold start
@@ -690,9 +683,10 @@ function Get-SshLanPortState([string]$Ip, [int]$Port, [int]$Ms = 3000) {
 
 # 'static' when the address was set by hand, 'dhcp' when the router handed it out, $null when this PC does not have it
 function Get-SshLanIpMode([string]$Ip) {
-    $a = Get-NetIPAddress -AddressFamily IPv4 -IPAddress $Ip -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($Ip -notmatch '^[\d.]+$') { return $null }
+    $a = @(Get-SshLanNet NetIPAddress "AddressFamily = 2 AND IPAddress = '$Ip'")[0]
     if (-not $a) { return $null }
-    if ("$($a.PrefixOrigin)" -eq 'Manual') { return 'static' }
+    if ([int]$a.PrefixOrigin -eq 1) { return 'static' }
     return 'dhcp'
 }
 
@@ -707,7 +701,7 @@ function Select-SshLanMayKnock([string[]]$Ips) { return @(Get-SshLanScanPlan $Ip
 # every address in the local /24 that answers on port 22 (shortcut: /24 only, even on a wider network)
 function Find-SshLanSshHosts {
     $jobs = New-Object System.Collections.Generic.List[object]
-    $own = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { Test-SshLanPrivateIp $_.IPAddress }).IPAddress
+    $own = @(Get-SshLanNet NetIPAddress | Where-Object { Test-SshLanPrivateIp $_.IPAddress } | ForEach-Object { $_.IPAddress })
     # only the home network: VirtualBox/VMware ranges would add ~750 connects and fake hits
     $lanIp = Get-SshLanPrimaryLanIp
     foreach ($mine in @($lanIp | Where-Object { $_ })) {
@@ -1432,7 +1426,7 @@ function Set-SshLanHostAddress([string]$Alias, [string]$Ip, [string]$Mac = '', [
 function Get-SshLanNeighborByMac([string]$Mac) {
     if ("$Mac" -notmatch '^([0-9A-Fa-f]{2}[-:]){5}[0-9A-Fa-f]{2}$') { return '' }
     $want = $Mac.ToUpper().Replace(':', '-')
-    $n = @(Get-NetNeighbor -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    $n = @(Get-SshLanNeighbors |
         Where-Object { "$($_.LinkLayerAddress)".ToUpper().Replace(':', '-') -eq $want -and "$($_.State)" -ne 'Unreachable' })[0]
     if ($n) { return [string]$n.IPAddress }
     return ''
@@ -1888,7 +1882,7 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
         foreach ($a in $np.UnicastAddresses) { if ("$($a.Address.AddressFamily)" -eq 'InterNetwork') { $own[$a.Address.ToString()] = $nicMac } }
     }
     # a temporary extra address (SkipAsSource) is this PC too, but not the address it goes by: no row of its own
-    $extra = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.SkipAsSource -and "$($_.InterfaceAlias)" -notlike 'Loopback*' } | ForEach-Object { [string]$_.IPAddress })
+    $extra = @(Get-SshLanNet NetIPAddress 'AddressFamily = 2 AND SkipAsSource = TRUE' | Where-Object { "$($_.InterfaceAlias)" -notlike 'Loopback*' } | ForEach-Object { [string]$_.IPAddress })
     while ($waiting.Count -and $clock.ElapsedMilliseconds -lt 1500) { & $collect; if ($waiting.Count) { Start-Sleep -Milliseconds 40 } }
     & $collect
     foreach ($w in $waiting) { $w.Pinger.Dispose() }
@@ -1898,7 +1892,7 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
     # Only addresses that answered get the port probe: probing all 254 x 24 ports took 40 s of socket set-up alone.
     $macs = @{}
     $arped = @{}
-    foreach ($n in @(Get-NetNeighbor -AddressFamily IPv4 -ErrorAction SilentlyContinue)) {
+    foreach ($n in @(Get-SshLanNeighbors)) {
         $nip = [string]$n.IPAddress; $state = "$($n.State)"; $ll = [string]$n.LinkLayerAddress
         if (-not $inRange.Contains($nip) -or $state -notin 'Reachable', 'Delay', 'Probe', 'Permanent', 'Stale') { continue }
         if ($ll -notmatch '^[0-9A-F]{2}(-[0-9A-F]{2}){5}$' -or $ll -match '^(00-00-00-00-00-00|FF-FF-FF-FF-FF-FF|01-00-5E)') { continue }

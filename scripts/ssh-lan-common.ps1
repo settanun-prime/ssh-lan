@@ -210,8 +210,25 @@ function Select-SshLanPrimaryIp([object[]]$Candidates) {
 
 # temporary extra addresses on this PC (added with SkipAsSource by set-lan-ip.ps1 -Extra)
 function Get-SshLanExtraIps {
-    return @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-        Where-Object { $_.SkipAsSource -and (Test-SshLanPrivateIp $_.IPAddress) } | ForEach-Object { $_.IPAddress })
+    return @(Get-SshLanNet NetIPAddress 'AddressFamily = 2 AND SkipAsSource = TRUE' | Where-Object { Test-SshLanPrivateIp $_.IPAddress } | ForEach-Object { [string]$_.IPAddress })
+}
+
+# What Get-NetIPAddress, Get-NetNeighbor, Get-NetRoute and Get-NetFirewallRule answer, asked of the same part of Windows directly. Those commands
+# come in modules that use 70 to 150 MB of memory once while they load, in every worker again, and each time that is tidied up the whole
+# program stands still: 0.1 to 0.27 s, ten times in the first seconds after the start (measured)
+function Get-SshLanNet([string]$Class, [string]$Where = 'AddressFamily = 2') {
+    return @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName "MSFT_$Class" -Filter $Where -ErrorAction SilentlyContinue)
+}
+# Windows' neighbour table, with the names its command gives the states
+function Get-SshLanNeighbors {
+    $states = 'Unreachable', 'Incomplete', 'Probe', 'Delay', 'Stale', 'Reachable', 'Permanent'
+    return @(foreach ($n in Get-SshLanNet NetNeighbor) { [pscustomobject]@{ IPAddress = [string]$n.IPAddress; LinkLayerAddress = [string]$n.LinkLayerAddress; State = [string]$states[[int]$n.State] } })
+}
+# who a firewall rule lets in; $null when there is no such rule
+function Get-SshLanRuleFrom([string]$Name) {
+    $rule = @(Get-SshLanNet NetFirewallRule "InstanceID = '$Name'")[0]
+    if (-not $rule) { return $null }
+    return , @(Get-CimAssociatedInstance -InputObject $rule -ResultClassName MSFT_NetAddressFilter -ErrorAction SilentlyContinue | ForEach-Object { $_.RemoteAddress } | ForEach-Object { "$_" })
 }
 
 # the address other machines on the home LAN see this PC at. Here and not in ssh-lan.ps1, because set-lan-ip.ps1 runs on its own

@@ -42,7 +42,7 @@ Build the launcher once, then double-click `SSH LAN.exe`:
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-launcher.ps1
 ```
 
-It compiles `scripts\launcher.cs` with the `csc.exe` that ships with .NET Framework, so nothing needs installing.
+It compiles `scripts\launcher.cs` with the `csc.exe` that ships with .NET Framework, so nothing needs installing. After an update the app builds it again by itself.
 Or skip the exe and run the app directly:
 
 ```powershell
@@ -108,7 +108,7 @@ The map is the first thing the main window shows (tab **เครื่องใ
 - **Lines.** Solid = cable, dashed = Wi-Fi, faint dots = not known (only audited machines report it). Green with a running dot = paired over SSH. A purple **TS** mark on a box means that machine is on the tailnet (not that every peer can reach every service — check ports in the side panel). Off-LAN Tailscale peers sit in the top-right group. The corner dot is the device's audit colour. **ความหมายของเส้นและสี** above the map opens this key.
 - **Hover** a device for a card; **click** it for the full record (names and where each came from, kind and its evidence, addresses, ports with their audit colour, SSH pairing) and, on the tab **สั่งงาน**, everything that can be done with it.
 - **F5** scans again.
-- **Motion** has one meaning each: a cable drawing out and a device floating up = found, tiles sliding = regrouped, running dot = bytes really moved (the dots rest while the map is out of sight), slow pulse = online, slow red blink = a risky port. Known devices do not replay it when the map refreshes (every 30 seconds while the window is in front). With Windows' "show animations" off, the map stays still.
+- **Motion** has one meaning each: a cable drawing out and a device floating up = found, tiles sliding = regrouped, running dot = bytes really moved (the dots rest while the progress bar moves and while the map is out of sight), three slow blinks as a machine arrives = a risky port. Nothing on the map moves for ever. Known devices do not replay it when the map refreshes (every 30 seconds while the window is in front). With Windows' "show animations" off, the map stays still.
 - **Export as SVG.** **บันทึก SVG** in the map toolbar writes the picture on screen to one standalone file: a light poster with the same layout, cable width from the link speed a machine reports (100M–10G, the default width when nobody reports one), SSH and internet lines as their own kind, the audit colour on each card border, then a legend and the audit time. Real IPv4 addresses and MACs are replaced before anything is written (192.0.2.x for the LAN, 100.64.0.x for the tailnet, 02:00:00:… for MACs), so the file can be sent on; `ConvertTo-SshLanMapSvg -Unredacted` keeps the real values.
 
 ## Security audit
@@ -213,6 +213,7 @@ Current version: **0.6.57** (the window no longer freezes while it works, and sc
 - An ssh name is only re-pointed at a new address after the machine's MAC or its pinned host key says it is the same machine; a pinned key that matches nowhere stops the move instead of guessing.
 - Every machine makes its own key pair; pairing sends only public keys, and a private key is never copied from another machine.
 - The launcher starts PowerShell with an execution-policy bypass for this one script only.
+- It also has .NET collect memory beside the window instead of stopping it (`COMPlus_gcConcurrent`), for this one process only.
 
 ## Layout
 

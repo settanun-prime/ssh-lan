@@ -17,6 +17,8 @@ try {
     foreach ($side in @(@{ N = 'old'; R = $Old }, @{ N = 'new'; R = $New })) {
         if (-not $side.R) { continue }
         $shots = Join-Path $OutDir "$($side.N)-shots"; New-Item -ItemType Directory -Force -Path $shots | Out-Null
+        # powershell.exe with the settings that side's own launcher (scripts\launcher.cs) starts it with
+        $env:COMPlus_gcConcurrent = $(if ([IO.File]::ReadAllText((Join-Path $side.R 'scripts\launcher.cs')) -match '\["COMPlus_gcConcurrent"\] = "1"') { '1' })
         foreach ($job in @('launch-bench.ps1', @()), @('scan-bench.ps1', @()), @('ui-bench.ps1', @('-Shots', $shots))) {
             if (($job[0] -replace '-bench.ps1', '') -notin $Kinds) { continue }
             Write-Host "== $($side.N) $($job[0])"

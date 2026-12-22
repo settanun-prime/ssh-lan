@@ -37,15 +37,22 @@ current one after it on the same machine, three machines each time. A limit that
 Times are in milliseconds. Measured on December 22, 2026 at commit `fa8b3df`, on three separate `windows-latest` machines from GitHub (no graphics
 card, no monitor). Each line gives the lowest and the highest of the three, because those machines differ by up to half in speed.
 
-### Not there yet
+### What the numbers do not say
 
-- **Time between frames.** About 1 frame in 15 comes late on these machines, and the limit allows 1 in 20. The version before drew 31 frames a second, this
-  one 62. A window with nothing but a moving dot was inside the limit in 5 of 6 readings on the same machines. Not measured on a PC with a graphics card.
-- **First seconds after the start.** The longest freeze is around the limit: PowerShell compiles each function the first time it runs. Start-up is split into
-  small steps for that reason (`Add-UiLater` in `scripts/job-ui.ps1`).
-- **First drawing of a 30-device map** and **a finished map of a network with 180 machines that all answer** pass on a faster machine and go slightly over on a slower one.
+- **The very first start** after Windows was started, or on a machine that has never run the app, still freezes for 0.3 to 2.8 seconds: Windows reads .NET and
+  PowerShell from disk. The version before is measured first here, so it pays for that and the current one does not.
+- **Time between frames** is as low as these machines go: a window with nothing but one moving dot gives the same number. While the progress bar slides, the dots
+  on the map's lines rest and the bar is what is measured. The dots alone are reported as `frame_dots_p95_ms`, without a limit. Not measured on a PC with a
+  graphics card and a monitor.
+- **First seconds after the start**: about 1 warm start in 20 still has one freeze above the limit on these machines.
 
-At commit `e40e07c` one of the three machines was inside every limit.
+### What the start was waiting for
+
+`powershell.exe` is set to stop every thread while .NET collects memory. During the start that was a freeze of 60 to 600 ms about twice a second. Two things ended it:
+
+- `scripts/launcher.cs` starts the app with `COMPlus_gcConcurrent=1`, which is what .NET gives every other desktop app: memory is collected beside the window.
+- Windows' own network commands (`Get-NetIPAddress`, `Get-NetFirewallRule` and the like) take 66 to 149 MB each time a worker loads them. The start asks Windows
+  for the same facts directly (`Get-SshLanNet` in `scripts/ssh-lan-common.ps1`).
 
 Processor use while the app sits open with a 30-device map: 120 to 177 % of one core before, 10 to 13 % now. No published limit
 exists for this, so it is only reported.
@@ -61,6 +68,7 @@ exists for this, so it is only reported.
 
 ## How each number is taken
 
+- Each version is started with the settings its own launcher (`scripts/launcher.cs`) gives it.
 - **Longest freeze**: a second thread asks the window's thread for an answer every few milliseconds, at the priority of a mouse click. The
   longest wait it saw is the number. 95 % of the waits must also stay under 50 ms.
 - **Time between frames**: the time between two of WPF's frame callbacks while the app's own progress bar moves over a 30-device map. The

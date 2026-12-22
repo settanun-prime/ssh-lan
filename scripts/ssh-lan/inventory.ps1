@@ -28,7 +28,7 @@ function Test-SshLanInventoryBindIp([string]$Ip) {
 }
 
 function Get-SshLanInventoryBindAddresses {
-    return @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    return @(Get-SshLanNet NetIPAddress |
         Where-Object { Test-SshLanInventoryBindIp $_.IPAddress } |
         ForEach-Object { [string]$_.IPAddress } | Select-Object -Unique)
 }
@@ -260,9 +260,11 @@ function Start-SshLanInventoryHub {
         throw
     }
     try {
-        Get-NetFirewallRule -Name sshlan-inventory -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-        New-NetFirewallRule -Name sshlan-inventory -DisplayName 'SSH LAN inventory' -Protocol TCP -LocalPort $port `
-            -Action Allow -RemoteAddress LocalSubnet, '100.64.0.0/10' -Profile Any -ErrorAction Stop | Out-Null
+        # by a program of its own: loading the firewall commands here would hold the window up while it is starting (Get-SshLanNet)
+        if (Test-SshLanAdmin) {
+            $rule = "Get-NetFirewallRule -Name sshlan-inventory -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -Name sshlan-inventory -DisplayName 'SSH LAN inventory' -Protocol TCP -LocalPort $port -Action Allow -RemoteAddress LocalSubnet, '100.64.0.0/10' -Profile Any | Out-Null"
+            [void](Invoke-SshLanNative (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', (ConvertTo-SshLanEncodedCommand $rule)) 60000)
+        }
     } catch {
         # non-admin: bind still limits who can connect if the OS allows the listen
     }

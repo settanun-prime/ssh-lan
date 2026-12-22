@@ -47,12 +47,12 @@ function Get-SshLanTailscalePeers {
 # this PC's own kind evidence, read on the spot (no admin, about a second)
 function Get-SshLanLocalKindFacts {
     $ip = Get-SshLanPrimaryLanIp
-    $a = if ($ip) { Get-NetIPAddress -AddressFamily IPv4 -IPAddress $ip -ErrorAction SilentlyContinue | Select-Object -First 1 } else { $null }
-    $nic = if ($a) { Get-NetAdapter -InterfaceIndex $a.InterfaceIndex -ErrorAction SilentlyContinue } else { $null }
+    $a = if ($ip) { @(Get-SshLanNet NetIPAddress "AddressFamily = 2 AND IPAddress = '$ip'")[0] } else { $null }
+    $nic = if ($a) { @(Get-SshLanNet NetAdapter "InterfaceIndex = $($a.InterfaceIndex)")[0] } else { $null }
     $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
     return @{
         Os = 'Windows'; Chassis = [string]@((Get-CimInstance Win32_SystemEnclosure -ErrorAction SilentlyContinue).ChassisTypes)[0]
-        Media = $(switch -Regex ("$($nic.PhysicalMediaType)") { '802\.3' { 'wired' } '802\.11' { 'wifi' } default { $null } })
+        Media = $(if ($nic) { switch ([int]$nic.NdisPhysicalMedium) { 14 { 'wired' } 9 { 'wifi' } default { $null } } })   # 802.3 and 802.11 in the numbers of NDIS
         Server = $(if ($os) { [int]$os.ProductType -ne 1 } else { $null })
     }
 }

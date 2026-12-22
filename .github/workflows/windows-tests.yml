@@ -52,6 +52,7 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\real\second-pc.ps1
       - name: Press every button
         shell: powershell
+        env: { COMPlus_gcConcurrent: '1' }   # as scripts\launcher.cs starts it
         run: |
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\shots" | Out-Null
           powershell -NoProfile -STA -ExecutionPolicy Bypass -File tests\real\buttons.ps1 -AppRoot "$PWD" -Shots "$env:RUNNER_TEMP\shots"

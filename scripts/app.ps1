@@ -2,6 +2,7 @@
 if ($DataDir) { $env:SSH_LAN_DATA_DIR = $DataDir }
 $ErrorActionPreference = 'Stop'
 $env:SSH_LAN_UI = '1'
+$env:COMPlus_gcConcurrent = $null   # the launcher's setting for this process only, not for the programs it starts
 Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase,System.Windows.Forms
 . (Join-Path $PSScriptRoot 'ssh-lan-common.ps1')
 . (Get-SshLanMainScript)
@@ -261,6 +262,7 @@ function Start-VisibleChrome {
             # the inventory listener (admin or not, it only answers this LAN)
             try { Start-SshLanInventoryHub } catch { }
             . (Join-Path $Root 'scripts\shortcut.ps1')
+            Update-SshLanLauncher $Root
             try { Install-SshLanTaskbarShortcut $Root $Id } catch { }
         } @{ Id = $script:SshLanAppUserModelId } {
             param($j)
@@ -345,7 +347,8 @@ function Open-SshLanApp([switch]$Admin) {
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $say = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden', '-File', ('"' + (Join-Path $PSScriptRoot 'app.ps1') + '"'))
     if ($data) { $say += @('-DataDir') + $data }
-    Start-Process -FilePath $ps -ArgumentList $say @verb
+    $env:COMPlus_gcConcurrent = '1'   # as launcher.cs does, and says why
+    try { Start-Process -FilePath $ps -ArgumentList $say @verb } finally { $env:COMPlus_gcConcurrent = $null }
 }
 
 function Restart-SshLanApp {

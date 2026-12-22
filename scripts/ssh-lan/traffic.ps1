@@ -123,8 +123,11 @@ function Read-SshLanTrafficSample([string]$LanIp, [string]$TailscaleExe = (Get-S
     $nic = Get-SshLanNicCounters $LanIp
     $ports = @(22)
     try { $ports += @((Get-SshLanPairedHosts).Values | ForEach-Object { [int]$_.Port }) } catch { }
-    $selfIps = @(); try { $selfIps = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.IPAddress }) } catch { }
-    $conns = @(); try { $conns = @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue) } catch { }
+    # asked of .NET, not of Get-NetIPAddress and Get-NetTCPConnection: this runs every few seconds for as long as the map is open
+    $selfIps = @(); try { $selfIps = @(foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) { foreach ($u in $n.GetIPProperties().UnicastAddresses) { $u.Address.ToString() } }) } catch { }
+    $conns = @(); try { $conns = @(foreach ($c in [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpConnections()) {
+        if ("$($c.State)" -eq 'Established') { [pscustomobject]@{ LocalPort = $c.LocalEndPoint.Port; RemotePort = $c.RemoteEndPoint.Port; RemoteAddress = $c.RemoteEndPoint.Address.ToString() } }
+    }) } catch { }
     $ts = @{}
     if ($TailscaleExe) { try { $ts = ConvertFrom-SshLanTailscaleCounters ((@(Invoke-SshLanNative $TailscaleExe @('status', '--json') 15000)) -join "`n") } catch { } }
     return @{

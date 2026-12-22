@@ -9,6 +9,15 @@ Assert-True ($mode -in 'static', 'dhcp') "mode for this PC: $mode"
 $expect = if ("$((Get-NetIPAddress -AddressFamily IPv4 -IPAddress $ip).PrefixOrigin)" -eq 'Manual') { 'static' } else { 'dhcp' }
 Assert-Equal $mode $expect 'mode follows the adapter'
 Assert-Equal (Get-SshLanIpMode '203.0.113.9') $null 'an address this PC does not have = unknown'
+# read without Windows' own network commands, which are slow to load: the answers are the same
+$same = { param($a, $b, $what) Assert-Equal ((@($a) | Sort-Object) -join ' ') ((@($b) | Sort-Object) -join ' ') $what }
+& $same (Get-SshLanNet NetIPAddress | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)/$($_.SkipAsSource)" }) (Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)/$($_.SkipAsSource)" }) 'addresses'
+& $same (Get-SshLanNet NetRoute "DestinationPrefix = '0.0.0.0/0'" | ForEach-Object { $_.NextHop }) (Get-NetRoute -DestinationPrefix '0.0.0.0/0' | ForEach-Object { $_.NextHop }) 'gateways'
+& $same (Get-SshLanNeighbors | Where-Object { $_.State -eq 'Permanent' } | ForEach-Object { "$($_.IPAddress)=$($_.LinkLayerAddress)" }) (Get-NetNeighbor -AddressFamily IPv4 -State Permanent | ForEach-Object { "$($_.IPAddress)=$($_.LinkLayerAddress)" }) 'neighbours'
+Assert-True (@(Get-SshLanNeighbors | Where-Object { -not $_.State }).Count -eq 0) 'every state has a name'
+$some = @(Get-NetFirewallRule -Direction Inbound | Select-Object -First 1)[0]
+& $same (Get-SshLanRuleFrom $some.Name) (@(($some | Get-NetFirewallAddressFilter).RemoteAddress) | ForEach-Object { "$_" }) 'who a rule lets in'
+Assert-Equal (Get-SshLanRuleFrom 'no-such-rule') $null 'no rule, no answer'
 
 # refused and timed out mean different things to a person fixing it
 $listen = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
