@@ -143,15 +143,20 @@ function Get-SshLanDeviceKind($Device, $Facts, $Peer, [string]$UserKind) {
     }
     # loops, not pipelines: this runs for every machine on every redraw
     $p = @(foreach ($x in $Device.Ports) { if ($x) { [int]$x } })
-    $has = { param([int[]]$Want) if ($p.Count) { foreach ($x in $Want) { if ($p -contains $x) { $x } } } }
-    if (& $has 631, 9100, 515) { return @{ kind = 'printer'; evidence = "พอร์ต $((& $has 631, 9100, 515) -join ', ')" } }
-    if (& $has 554) { return @{ kind = 'camera'; evidence = 'พอร์ต 554 (RTSP)' } }
-    if (& $has 8008, 8009, 7000) { return @{ kind = 'tv'; evidence = "พอร์ต $((& $has 8008, 8009, 7000) -join ', ')" } }
-    if ((& $has 5000, 5001) -and $p -contains 445) { return @{ kind = 'nas'; evidence = "พอร์ต $((& $has 5000, 5001) -join ', ') + 445" } }
-    if (& $has 502, 102, 44818) { return @{ kind = 'plc'; evidence = "พอร์ต $((& $has 502, 102, 44818) -join ', ')" } }
+    if ($p.Count) {
+        $hit = @(foreach ($x in 631, 9100, 515) { if ($p -contains $x) { $x } })
+        if ($hit) { return @{ kind = 'printer'; evidence = "พอร์ต $($hit -join ', ')" } }
+        if ($p -contains 554) { return @{ kind = 'camera'; evidence = 'พอร์ต 554 (RTSP)' } }
+        $hit = @(foreach ($x in 8008, 8009, 7000) { if ($p -contains $x) { $x } })
+        if ($hit) { return @{ kind = 'tv'; evidence = "พอร์ต $($hit -join ', ')" } }
+        $hit = @(foreach ($x in 5000, 5001) { if ($p -contains $x) { $x } })
+        if ($hit -and $p -contains 445) { return @{ kind = 'nas'; evidence = "พอร์ต $($hit -join ', ') + 445" } }
+        $hit = @(foreach ($x in 502, 102, 44818) { if ($p -contains $x) { $x } })
+        if ($hit) { return @{ kind = 'plc'; evidence = "พอร์ต $($hit -join ', ')" } }
+    }
     if ("$($Device.Name)" -match '^HMI') { return @{ kind = 'hmi'; evidence = 'ชื่อขึ้นต้น HMI' } }
     if ($Peer -and $Peer.os -in 'android', 'ios') { return @{ kind = 'phone'; evidence = "Tailscale: OS = $($Peer.os)" } }
-    $names = @($Device.Name, $Device.Alias, $(if ($Peer) { $Peer.name })) | Where-Object { $_ }
+    $names = @(foreach ($x in $Device.Name, $Device.Alias, $(if ($Peer) { $Peer.name })) { if ($x) { $x } })
     foreach ($h in $script:SshLanNameKind) {
         $hit = $null
         foreach ($x in $names) { if ("$x" -match $h.rx) { $hit = $x; break } }

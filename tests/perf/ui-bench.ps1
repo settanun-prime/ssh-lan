@@ -173,7 +173,7 @@ $script:Drive.Add_Tick({
             if ($vis -and $vis[-1].Opacity -ge 0.95 -and (Find 'MainCard').Opacity -ge 0.95 -and ([Heart]::Now - $script:LoadedH) -gt 60) { $R['controls_ready_ms'] = [int]([Heart]::Now - $script:LoadedH) }
         }
         if (-not $R.Contains('map_first_devices_ms') -and $script:MapEls -and $script:MapEls.Count) { $R['map_first_devices_ms'] = [int]([Heart]::Now - $script:LoadedH) }
-        if (-not $R.Contains('map_scan_done_ms') -and $script:MapData) { $R['map_scan_done_ms'] = [int]([Heart]::Now - $script:LoadedH) }
+        if (-not $R.Contains('map_scan_done_ms') -and $script:MapData) { $R['map_scan_done_ms'] = [int]([Heart]::Now - $script:LoadedH); if ($script:MapTimes) { Write-Host "  map worker: scan $($script:MapTimes.Scan) facts $($script:MapTimes.Facts) picture $($script:MapTimes.Done), $(@($script:MapDevices).Count) devices" } }
         if (-not $script:Cur) {
             if (-not $steps.Count) { & $script:Finish; return }
             $script:Cur = $steps.Dequeue(); $script:DoneAt = 0; $script:T0 = [Heart]::Now

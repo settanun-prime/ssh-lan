@@ -66,7 +66,7 @@ function New-MapText([string]$Text, [double]$Size = 12, [string]$Color = '#F4F7F
 
 function Add-MapChild($El, [double]$X, [double]$Y, [int]$Z = 0) {
     [Windows.Controls.Canvas]::SetLeft($El, $X); [Windows.Controls.Canvas]::SetTop($El, $Y); [Windows.Controls.Panel]::SetZIndex($El, $Z)
-    [void]$(if ($script:MapInto) { $script:MapInto } else { Find-Map 'MapCanvas' }).Children.Add($El)
+    if ($script:MapInto) { [void]$script:MapInto.Children.Add($El) } else { [void](Find-Map 'MapCanvas').Children.Add($El) }
 }
 
 # a cable from the bus down to a device (style = wired / wifi / unknown / internet; ssh = paired and online: green, with a moving dot);
@@ -94,7 +94,7 @@ function Add-MapEdge($E, [int]$Begin, [bool]$Intro) {
         $l.X1 = $E.X1; $l.Y1 = $E.Y1; $l.X2 = $E.X2; $l.Y2 = $E.Y2; $l.Opacity = $opacity
         # found: the cable draws out toward the device (500 ms, expo-out)
         if ($Intro -and $motion) {
-            Start-MapAnim $l ([Windows.Shapes.Line]::X2Property) $E.X1 $E.X2 500 $Begin
+            if ($E.X1 -ne $E.X2) { Start-MapAnim $l ([Windows.Shapes.Line]::X2Property) $E.X1 $E.X2 500 $Begin }
             Start-MapAnim $l ([Windows.Shapes.Line]::Y2Property) $E.Y1 $E.Y2 500 $Begin
         }
     }
@@ -221,6 +221,49 @@ $script:MapNodeEnter = [Windows.Input.MouseEventHandler]{ param($s) Start-MapHov
 $script:MapNodeLeave = [Windows.Input.MouseEventHandler]{ Stop-MapHover }
 $script:MapNodeClick = [Windows.Input.MouseButtonEventHandler]{ param($s) Select-MapNode ([string]$s.Tag) }
 
+# a port opened for a while: how long is left, under the device
+function Add-MapTempBadge($Node, $Place, $grid, $soon) {
+    $badge = [Windows.Controls.StackPanel]::new()
+    $badge.Orientation = 'Horizontal'
+    $badge.HorizontalAlignment = [Windows.HorizontalAlignment]::Left
+    $badge.VerticalAlignment = [Windows.VerticalAlignment]::Bottom
+    $badge.Margin = [Windows.Thickness]::new(6, 0, 28, 4)
+    $pulse = [Windows.Shapes.Ellipse]::new()
+    $pulse.Width = 6; $pulse.Height = 6; $pulse.Fill = New-MapBrush '#F5C451'; $pulse.Margin = [Windows.Thickness]::new(0, 0, 4, 0); $pulse.VerticalAlignment = [Windows.VerticalAlignment]::Center
+    $tb = New-MapText ("เปิด $($soon.Port) · " + (Format-MapTempLeft $soon.Expires)) 9 '#F5C451'
+    $tb.VerticalAlignment = [Windows.VerticalAlignment]::Center
+    $tb.MaxWidth = [Math]::Max(40, $Place.W - 40)
+    $tipLines = New-Object System.Collections.Generic.List[string]
+    foreach ($t in $Node.TempOpen) { if ($t -and $t.Expires) { [void]$tipLines.Add("พอร์ต $($t.Port) เหลือ $(Format-MapTempLeft $t.Expires)") } }
+    $badge.ToolTip = ($tipLines -join "`n")
+    [void]$badge.Children.Add($pulse)
+    [void]$badge.Children.Add($tb)
+    [void]$grid.Children.Add($badge)
+    if (-not $script:MapTempBadges) { $script:MapTempBadges = New-Object System.Collections.Generic.List[object] }
+    [void]$script:MapTempBadges.Add(@{ Block = $tb; Badge = $badge; NodeKey = $Node.Key })
+    if (Test-MapMotion) { Start-MapAnim $pulse ([Windows.UIElement]::OpacityProperty) 1 0.25 1200 0 -Forever -Reverse -Linear }
+}
+
+# how a device arrives, moves to a new place, and pulses while it is online
+function Start-MapNodeMotion($Node, $Place, $b, $tr, $live, $dot, $startX, $startY, [int]$Begin, [bool]$Intro) {
+    if ($Intro) {
+        # found: floats up at the end of its line
+        $b.Opacity = 0
+        Start-MapAnim $b ([Windows.UIElement]::OpacityProperty) 0 $(if ($Node.Online) { 1 } else { 0.5 }) 550 $Begin
+        Start-MapAnim $tr ([Windows.Media.TranslateTransform]::YProperty) 14 0 550 $Begin
+    } elseif ($startX -ne $Place.X -or $startY -ne $Place.Y) {
+        # regrouped: slides to its new place
+        Start-MapAnim $b ([Windows.Controls.Canvas]::LeftProperty) $startX $Place.X 600
+        Start-MapAnim $b ([Windows.Controls.Canvas]::TopProperty) $startY $Place.Y 600
+    }
+    if ($Node.Online -and -not [bool]$Place.Small) {
+        # one brush for all of them: they pulse together, and the map is drawn once per step instead of once per device
+        if (-not $script:MapPulse) { $script:MapPulse = New-MapBrush '#4ADE80' -Own; Start-MapAnim $script:MapPulse ([Windows.Media.Brush]::OpacityProperty) 1 0.25 1200 0 -Forever -Reverse -Linear }
+        $live.Fill = $script:MapPulse
+    }
+    if ($Node.Color -eq 'red') { Start-MapAnim $dot ([Windows.UIElement]::OpacityProperty) 1 0.3 1000 0 -Forever -Reverse -Linear }
+}
+
 # what is written on a device: icon, name, address
 function New-MapNodeFace($Node, $Place) {
     $small = [bool]$Place.Small
@@ -300,27 +343,7 @@ function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
             if (-not $soon -or ([datetime]$t.Expires) -lt ([datetime]$soon.Expires)) { $soon = $t }
         }
     }
-    if ($soon) {
-        $badge = [Windows.Controls.StackPanel]::new()
-        $badge.Orientation = 'Horizontal'
-        $badge.HorizontalAlignment = [Windows.HorizontalAlignment]::Left
-        $badge.VerticalAlignment = [Windows.VerticalAlignment]::Bottom
-        $badge.Margin = [Windows.Thickness]::new(6, 0, 28, 4)
-        $pulse = [Windows.Shapes.Ellipse]::new()
-        $pulse.Width = 6; $pulse.Height = 6; $pulse.Fill = New-MapBrush '#F5C451'; $pulse.Margin = [Windows.Thickness]::new(0, 0, 4, 0); $pulse.VerticalAlignment = [Windows.VerticalAlignment]::Center
-        $tb = New-MapText ("เปิด $($soon.Port) · " + (Format-MapTempLeft $soon.Expires)) 9 '#F5C451'
-        $tb.VerticalAlignment = [Windows.VerticalAlignment]::Center
-        $tb.MaxWidth = [Math]::Max(40, $Place.W - 40)
-        $tipLines = New-Object System.Collections.Generic.List[string]
-        foreach ($t in $Node.TempOpen) { if ($t -and $t.Expires) { [void]$tipLines.Add("พอร์ต $($t.Port) เหลือ $(Format-MapTempLeft $t.Expires)") } }
-        $badge.ToolTip = ($tipLines -join "`n")
-        [void]$badge.Children.Add($pulse)
-        [void]$badge.Children.Add($tb)
-        [void]$grid.Children.Add($badge)
-        if (-not $script:MapTempBadges) { $script:MapTempBadges = New-Object System.Collections.Generic.List[object] }
-        [void]$script:MapTempBadges.Add(@{ Block = $tb; Badge = $badge; NodeKey = $Node.Key })
-        if (Test-MapMotion) { Start-MapAnim $pulse ([Windows.UIElement]::OpacityProperty) 1 0.25 1200 0 -Forever -Reverse -Linear }
-    }
+    if ($soon) { Add-MapTempBadge $Node $Place $grid $soon }
     $b.Child = $grid
     if (-not $Node.Online) { $b.Opacity = 0.5 }
     $tr = [Windows.Media.TranslateTransform]::new()
@@ -330,25 +353,7 @@ function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
     if ($old -and -not $Intro -and (Test-MapMotion)) { $startX = $old.X; $startY = $old.Y }
     Add-MapChild $b $startX $startY 5
     $script:MapPos[$Node.Key] = @{ X = $Place.X; Y = $Place.Y }
-    $motion = Test-MapMotion
-    if ($motion) {
-        if ($Intro) {
-            # found: floats up at the end of its line
-            $b.Opacity = 0
-            Start-MapAnim $b ([Windows.UIElement]::OpacityProperty) 0 $(if ($Node.Online) { 1 } else { 0.5 }) 550 $Begin
-            Start-MapAnim $tr ([Windows.Media.TranslateTransform]::YProperty) 14 0 550 $Begin
-        } elseif ($startX -ne $Place.X -or $startY -ne $Place.Y) {
-            # regrouped: slides to its new place
-            Start-MapAnim $b ([Windows.Controls.Canvas]::LeftProperty) $startX $Place.X 600
-            Start-MapAnim $b ([Windows.Controls.Canvas]::TopProperty) $startY $Place.Y 600
-        }
-        if ($Node.Online -and -not $small) {
-            # one brush for all of them: they pulse together, and the map is drawn once per step instead of once per device
-            if (-not $script:MapPulse) { $script:MapPulse = New-MapBrush '#4ADE80' -Own; Start-MapAnim $script:MapPulse ([Windows.Media.Brush]::OpacityProperty) 1 0.25 1200 0 -Forever -Reverse -Linear }
-            $live.Fill = $script:MapPulse
-        }
-        if ($Node.Color -eq 'red') { Start-MapAnim $dot ([Windows.UIElement]::OpacityProperty) 1 0.3 1000 0 -Forever -Reverse -Linear }
-    }
+    if (Test-MapMotion) { Start-MapNodeMotion $Node $Place $b $tr $live $dot $startX $startY $Begin $Intro }
     $b.Add_MouseEnter($script:MapNodeEnter)
     $b.Add_MouseLeave($script:MapNodeLeave)
     $b.Add_MouseLeftButtonUp($script:MapNodeClick)
@@ -1047,15 +1052,16 @@ function Get-MapNodeFlowText($Node) {
 }
 
 # a new sample in: every line whose measurement now looks different gets its dots started, changed or stopped (no redraw)
-function Add-MapFlowSample($Sample) {
+function Add-MapFlowSample($Sample, [switch]$Spread) {
     $script:MapFlowPrev = $script:MapFlowNow
     $script:MapFlowNow = $Sample
-    Update-MapFlowStates
+    Update-MapFlowStates -Spread:$Spread
 }
 
 # every state re-read against the newest sample and the clock. Also runs when no sample arrives, so a stopped sampler stops the dots.
 # This PC's card and the internet card are always kept (the group view draws no lines, the cards still read them)
-function Update-MapFlowStates([datetime]$Now = (Get-Date)) {
+# -Spread: each line that changes is redrawn in a turn of its own, so a sample never costs more than one frame at a time
+function Update-MapFlowStates([datetime]$Now = (Get-Date), [switch]$Spread) {
     foreach ($c in @{ FlowKey = 'nic'; Online = $true; PeerIp = '' }, @{ FlowKey = 'internet'; Online = $true; PeerIp = '' }) {
         $script:MapFlowState[$c.FlowKey] = Get-SshLanFlowState $c $script:MapFlowPrev $script:MapFlowNow $Now
     }
@@ -1083,7 +1089,7 @@ function Update-MapFlowStates([datetime]$Now = (Get-Date)) {
         $script:MapFlowState[$k] = $m.St
         if ($f) {
             if ($cls -eq 'lan:') { $f.Still = $true }
-            if ($f.Sig -ne $m.Sig) { Set-MapEdgeFlow $k $m.St }
+            if ($f.Sig -ne $m.Sig) { if ($Spread) { Add-UiLater { param($x) Set-MapEdgeFlow $x.K $x.St } @{ K = $k; St = $m.St } } else { Set-MapEdgeFlow $k $m.St } }
         }
     }
 }
@@ -1136,7 +1142,7 @@ function Update-MapFlow {
     }
     if ($script:MapFlowPs) {
         if ($script:MapFlowHandle.IsCompleted) {
-            try { $s = @($script:MapFlowPs.EndInvoke($script:MapFlowHandle))[0]; if ($s) { $script:MapFlowReady = $true; Add-MapFlowSample $s } } catch { }
+            try { $s = @($script:MapFlowPs.EndInvoke($script:MapFlowHandle))[0]; if ($s) { $script:MapFlowReady = $true; Add-UiLater { param($s) Add-MapFlowSample $s -Spread } $s } } catch { }
             $script:MapFlowPs.Dispose(); $script:MapFlowPs = $null
         } elseif (($now - $script:MapFlowStarted).TotalSeconds -gt $(if ($script:MapFlowReady) { 2 } else { 8 })) {
             Stop-MapFlowRead   # a read that hangs costs this round only; the next one starts clean
@@ -1348,7 +1354,8 @@ $script:MapWarm = {
     $spot = @{ X = 0; Y = 0; W = 120; H = 90 }
     try {
         switch ($What) {
-            'text' { $t = New-MapText 'ก' 12 '#8F9BB3' -Bold; $t.Margin = '14,7,0,0'; $t = New-MapText ([string][char]0xE774) 20 '#8FB8FF' -Glyph; $t.HorizontalAlignment = 'Center' }
+            'text' { $t = New-MapText 'ก a' 12 '#8F9BB3' -Bold; Add-MapChild $t 0 0; $t = New-MapText 'ก a' 11; Add-MapChild $t 0 0 }
+            'glyph' { $t = New-MapText ([string][char]0xE774) 20 '#8FB8FF' -Glyph; $t.HorizontalAlignment = 'Center'; Add-MapChild $t 0 0 }
             'motion' { Start-MapAnim ([Windows.Shapes.Ellipse]::new()) ([Windows.UIElement]::OpacityProperty) 0 1 1 }
             'shape' {
                 $d = [Windows.Shapes.Ellipse]::new(); $d.Width = 10; $d.Fill = New-MapBrush '#4ADE80'; $d.HorizontalAlignment = 'Right'; $d.VerticalAlignment = 'Top'; $d.Margin = '0,6,6,0'
@@ -1362,8 +1369,11 @@ $script:MapWarm = {
             'anchors' { Add-MapAnchors @{ internet = @{ X = 0; Y = 0; W = 9; H = 9 }; router = @{ X = 0; Y = 0; W = 9; H = 9 } } }
             'edge' { Add-MapEdge @{ Style = 'unknown'; X1 = 0; Y1 = 0; X2 = 9; Y2 = 9; Points = @(@(0, 0), @(9, 9)) } 0 $true }
             'face' { [void](New-MapNodeFace $warm $spot) }
+            'move' { Start-MapNodeMotion $warm $spot ([Windows.Controls.Border]::new()) ([Windows.Media.TranslateTransform]::new()) ([Windows.Shapes.Ellipse]::new()) ([Windows.Shapes.Ellipse]::new()) 0 0 0 $true }
             'node' { Add-MapNode $warm $spot 0 $true }
         }
+        # measured as well: the first time a font is used it is read from disk
+        $script:MapInto.Measure([Windows.Size]::new(400, 400))
     } catch { } finally { $script:MapInto = $null; $script:MapEls.Remove('warm'); $script:MapPos.Remove('warm') }
 }
 
@@ -1373,7 +1383,7 @@ function Start-MapFirstScan {
     (Find-Map 'MapEmpty').Visibility = 'Visible'
     Add-UiLater { if ($script:MapWin) { Start-MapLoadMotion } }
     Add-UiLater { if ($script:MapWin -and -not $script:MapPs) { Start-MapRefresh $script:MapDevices } }
-    foreach ($w in 'text', 'motion', 'shape', 'box', 'line', 'anchors', 'edge', 'face', 'node') { Add-UiLater $script:MapWarm $w }
+    foreach ($w in 'text', 'glyph', 'motion', 'shape', 'box', 'line', 'anchors', 'edge', 'face', 'move', 'node') { Add-UiLater $script:MapWarm $w }
 }
 
 # the worker's part: rows -> model, signature and layout, so the window's thread only draws
@@ -1385,6 +1395,7 @@ $script:MapWork = {
         try { if (@($model.Nodes).Count -or @($model.Tailscale).Count) { $layout = Get-SshLanTopologyLayout $model $view $groupBy $width } } catch { $layout = $null }
         @{ Devices = @($Rows); Peers = @($Data.Peers); Audit = $Data.Audit; Local = $Data.Local; Ssh = $Data.Ssh; Model = $model; Sig = (Get-SshLanMapSignature $model); Layout = $layout; LayoutKey = "$view|$groupBy|$width" }
     }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     if ($data) { return (& $draw $devices $data) }
     $none = @{ Peers = @(); Audit = $null; Local = $null; Ssh = $null }
     if (-not @($devices).Count) {
@@ -1396,8 +1407,11 @@ $script:MapWork = {
             if (@($r).Count -and $script:sent -lt 2) { $script:sent++; Send-Ui 'map' (& $draw @($r | Select-Object -First 60) $(if ($box.Facts) { $box.Facts } else { $none })) }
         } } else { $null }))
     }
+    $Out.Scan = $clock.ElapsedMilliseconds
     [void]$box.Ready.WaitOne(30000)
+    $Out.Facts = $clock.ElapsedMilliseconds
     & $draw $devices $(if ($box.Facts) { $box.Facts } else { $none })
+    $Out.Done = $clock.ElapsedMilliseconds
 }
 
 # what the picture needs besides the machines: Tailscale, the last audit, SSH logins, this PC's own kind. Read while the scan runs,
@@ -1437,6 +1451,7 @@ function Start-MapRefresh([object[]]$Devices, [switch]$Keep) {
             (Find-Map 'BtnMapScan').IsEnabled = $true
         }
         $out = @($j.Result | Where-Object { $_ -is [hashtable] -and $_.Model })[-1]
+        $script:MapTimes = $j.Out
         if ($out) { $script:MapData = $out; $script:MapDevices = @($out.Devices); Set-MapModel $out }
         elseif ($j.Error) { (Find-Map 'MapStatus').Text = "[!] $($j.Error)" }
         if ($script:MapAgain) { Start-MapRefresh $script:MapDevices -Keep }
@@ -1602,6 +1617,9 @@ function Show-MapLayout {
         $intro = -not $script:MapSeen.ContainsKey($n.Key)
         $q.Enqueue(@{ Node = $n; Place = $p; Begin = ($order[$n.Key] * $stagger + $(if ($link) { 120 } else { 0 })); Intro = $intro })
     }
+    # up to some 70 devices are shown when they are all there: painting a half-built map after every slice took longer than building it.
+    # Hidden, not Collapsed: the place someone scrolled to is kept
+    $canvas.Visibility = $(if ($q.Count -le 150) { 'Hidden' } else { 'Visible' })
     $script:MapDrawQ = $q
     $script:MapDrawClock = [Diagnostics.Stopwatch]::StartNew()
     Start-MapStep
@@ -1614,7 +1632,7 @@ $script:MapStepAction = [Action]{
     try {
         if ($script:MapDrawQ) { Step-MapDraw }
         elseif ($script:MapWin -and $script:MapSideQ -and $script:MapSideQ.Count) { & "Show-MapSide$($script:MapSideQ.Dequeue())" $script:MapSideNode }
-    } catch { $script:MapDrawQ = $null; Add-Log ('[!] ' + $_.Exception.Message) }
+    } catch { $script:MapDrawQ = $null; if ($script:MapWin) { (Find-Map 'MapCanvas').Visibility = 'Visible' }; Add-Log ('[!] ' + $_.Exception.Message) }
     if ($script:MapDrawQ -or ($script:MapWin -and $script:MapSideQ -and $script:MapSideQ.Count)) { Start-MapStep }
 }
 function Start-MapStep {
@@ -1640,7 +1658,7 @@ function Step-MapDraw {
         else { Add-MapNode $w.Node $w.Place $begin $w.Intro; $script:MapSeen[$w.Node.Key] = $true }
         if ($sw.ElapsedMilliseconds -ge 25) { break }
     }
-    if (-not $q.Count) { $script:MapDrawQ = $null }
+    if (-not $q.Count) { $script:MapDrawQ = $null; (Find-Map 'MapCanvas').Visibility = 'Visible' }
 }
 
 # $Into = a ContentControl in the main window: the map lives there (the first thing the app shows);
