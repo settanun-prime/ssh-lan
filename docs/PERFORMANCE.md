@@ -43,20 +43,22 @@ monitor), three for each kind of measurement. Each line gives the lowest and the
 
 - **The window shows up 0.3 s later than before** (1.3 to 1.6 s against 1.0 to 1.3 s): the drawing code is compiled at every start, and memory is collected on a
   thread of its own. It can be used at once then, where the version before froze for 2 to 6 s after it showed.
-- **The very first start** after Windows was started, or on a machine that has never run the app, still freezes for 0.3 to 2.8 seconds: Windows reads .NET and
-  PowerShell from disk. The version before is measured first here, so it pays for that and the current one does not. Tried on 15 machines that had
-  not run the version before to the end: 11 inside every limit of the window, 4 with one or two freezes of 0.24 to 0.5 s.
+- **The very first start** after Windows was started, or on a machine that has never run the app, can still freeze: Windows reads .NET and PowerShell from
+  disk. The version before is measured first here, so it pays for most of that. A first start of the current version right after a short run of the one
+  before was tried on 20 fresh machines: 19 stayed inside the limit of 200 ms, one froze for 0.7 s. Without the reading ahead described below, 10 of 10 went over it.
 - **Time between frames** is as low as these machines go: a window with nothing but one moving dot gives the same number. While the progress bar slides, the dots
   on the map's lines rest and the bar is what is measured. The dots alone are reported as `frame_dots_p95_ms`, without a limit. Not measured on a PC with a
   graphics card and a monitor.
-- **First seconds after the start**: about 1 start in 15 still has one freeze above the limit on these machines, when a single collection of memory takes 0.3 s
-  or more. `ui-bench.ps1` says so when it happens ("everything stood still").
+- **First seconds after the start**: when a machine is slow enough that a single collection of memory takes 0.3 s or more, `ui-bench.ps1` says so
+  ("everything stood still").
 
 ### What the start was waiting for
 
 `powershell.exe` is set to stop every thread while .NET collects memory. During the start that was a freeze of 60 to 600 ms about twice a second. These ended it:
 
 - `scripts/launcher.cs` starts the app with `COMPlus_gcConcurrent=1`, which is what .NET gives every other desktop app: memory is collected beside the window.
+- .NET cannot stop a thread that waits for the disk, so one missing piece of .NET held up the whole app for up to 1.5 s at each collection. `ReadAhead` in
+  `scripts/ui-draw.cs` asks Windows for those files and the fonts whole, on a thread of its own, about 110 MB the first time and next to nothing afterwards.
 - Windows' own network commands (`Get-NetIPAddress`, `Get-NetFirewallRule` and the like) take 66 to 149 MB each time a worker loads them. The start asks Windows
   for the same facts directly (`Get-SshLanNet` in `scripts/ssh-lan-common.ps1`).
 - What the window draws with is loaded ahead of time on a thread of its own, one small picture after another (`ReadFonts` in `scripts/ui-draw.cs`). In one
