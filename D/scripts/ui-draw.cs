@@ -139,7 +139,9 @@ public static class SshLanDraw {
                 for (int i = 0; i < 40; i++) { var row = new PSObject(); foreach (var name in new[] { "Dot", "Name", "Ip", "Mac", "Os", "Services", "Alias", "Note", "Evidence" }) row.Properties.Add(new PSNoteProperty(name, name == "Dot" ? "#4ADE80" : "x")); rows.Add(row); }
                 Mark("parsed"); grid.ItemsSource = rows; grid.Measure(new Size(700, 300)); Mark("measured"); grid.Arrange(new Rect(0, 0, 700, 300)); grid.UpdateLayout(); Mark("laid out");
                 new System.Windows.Media.Imaging.RenderTargetBitmap(90, 90, 96, 96, PixelFormats.Pbgra32).Render(grid);
+                Nudge(new TranslateTransform());
             } catch { }
+            settled = true;
             Mark("drawn"); System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown();
         });
         Loader = t; t.SetApartmentState(System.Threading.ApartmentState.STA); t.IsBackground = true; t.Priority = System.Threading.ThreadPriority.BelowNormal; t.Start();
@@ -403,12 +405,14 @@ public static class SshLanDraw {
     static readonly long due = System.Diagnostics.Stopwatch.Frequency * 156 / 10000;
     static void Seen(object s, EventArgs e) { System.Threading.Interlocked.Exchange(ref seen, watch.ElapsedTicks); }
     // not in the first seconds of the app: Windows is still setting up what it draws with, for 0.1 to 0.4 s, and asking for a picture then
-    // makes the window wait for all of that
-    const long SettledMs = 5000;
-    static bool Late() { return watch.ElapsedMilliseconds > SettledMs && watch.ElapsedTicks - System.Threading.Interlocked.Read(ref seen) >= due; }
+    // makes the window wait for all of that. Not before the table is loaded either (ReadFonts): the first time this ran beside that, the window
+    // waited until the table was done, 0.7 to 4 s on a slow disk
+    const long SettledMs = 5000; static volatile bool settled;
+    static void Nudge(TranslateTransform light) { light.Y = light.Y == 0 ? 0.01 : 0; }   // too small to see, enough to have a picture made
+    static bool Late() { return settled && watch.ElapsedMilliseconds > SettledMs && watch.ElapsedTicks - System.Threading.Interlocked.Read(ref seen) >= due; }
     static void Ask() {
         System.Threading.Interlocked.Exchange(ref asked, 0);
-        if (Late()) foreach (var light in sliding) light.Y = light.Y == 0 ? 0.01 : 0;   // too small to see, enough to have a picture made
+        if (Late()) foreach (var light in sliding) Nudge(light);
     }
     static void KeepPace(System.Windows.Threading.Dispatcher ui) {
         LetGo(); var me = watcher = new Watcher(); Seen(null, null); CompositionTarget.Rendering += Seen; System.Threading.Interlocked.Exchange(ref asked, 0);
