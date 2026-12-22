@@ -67,11 +67,31 @@ public static class Answer {
 // says where the window's own thread is when it has not answered for a minute and a half, and ends the test after four: a window that
 // never comes back is the worst thing a button can do, and it must not look like a slow machine
 public static class Guard {
+    // the test's own timer calls this at every tick. A window that answers while its timers stand still is just as stuck: nothing in it goes on
+    static long tick = DateTime.UtcNow.Ticks; public static void Tick() { Interlocked.Exchange(ref tick, DateTime.UtcNow.Ticks); }
+    [DllImport("user32.dll")] static extern uint MsgWaitForMultipleObjectsEx(uint n, IntPtr handles, uint ms, uint mask, uint flags);
+    [DllImport("user32.dll")] static extern uint GetQueueStatus(uint flags);
+    [StructLayout(LayoutKind.Sequential)] struct Msg { public IntPtr Window; public uint Message; public IntPtr W, L; public uint Time; public int X, Y; }
+    [DllImport("user32.dll")] static extern bool PeekMessage(out Msg m, IntPtr window, uint first, uint last, uint remove);
+    static string Why(System.Windows.Threading.Dispatcher d) {
+        var s = new StringBuilder(); var all = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        uint one = 0; foreach (uint mask in new uint[] { 0x0407, 0x2000, 0x0008, 0x2C0F }) s.AppendFormat("waiting[{0:x}]={1} ", mask, MsgWaitForMultipleObjectsEx(0, IntPtr.Zero, 0, mask, 4)); one = GetQueueStatus(0x1CFF);
+        s.AppendFormat("queue={0:x} ", one); Msg m; if (PeekMessage(out m, IntPtr.Zero, 0, 0, 0)) s.AppendFormat("next message={0:x} to {1:x} w={2:x} ", m.Message, m.Window.ToInt64(), m.W.ToInt64());
+        foreach (var name in new[] { "_postedProcessingType", "_isWin32TimerSet", "_dueTimeFound", "_dueTimeInTicks", "_disableProcessingCount", "_isInputPending" }) { var f = d.GetType().GetField(name, all); if (f != null) s.Append(name + "=" + f.GetValue(d) + " "); }
+        s.Append("now=" + Environment.TickCount + " "); var q = d.GetType().GetField("_queue", all).GetValue(d); s.Append("first in line=" + q.GetType().GetProperty("MaxPriority").GetValue(q, null) + " ");
+        var timers = (System.Collections.IList)d.GetType().GetField("_timers", all).GetValue(d); foreach (System.Windows.Threading.DispatcherTimer t in timers) { var due = t.GetType().GetField("_dueTimeInTicks", all); s.Append("[" + t.Interval.TotalMilliseconds + " on=" + t.IsEnabled + " due=" + (due == null ? "?" : due.GetValue(t)) + "]"); }
+        return s.ToString();
+    }
     public static void Start(System.Windows.Threading.Dispatcher ui, System.Management.Automation.Runspaces.Runspace rs) {
         long beat = DateTime.UtcNow.Ticks;
         var t = new Thread(() => { bool told = false; while (!ui.HasShutdownStarted) {
             ui.BeginInvoke(System.Windows.Threading.DispatcherPriority.Send, (Action)(() => Interlocked.Exchange(ref beat, DateTime.UtcNow.Ticks)));
             Thread.Sleep(5000);
+            double still = TimeSpan.FromTicks(DateTime.UtcNow.Ticks - Interlocked.Read(ref tick)).TotalSeconds;
+            if (still > 60 && TimeSpan.FromTicks(DateTime.UtcNow.Ticks - Interlocked.Read(ref beat)).TotalSeconds < 15) {
+                ui.BeginInvoke(System.Windows.Threading.DispatcherPriority.Send, (Action)(() => { string why; try { why = Why(ui); } catch (Exception e) { why = e.ToString(); } Console.WriteLine("FAILED | the timers of the window stand still: " + why); }));
+                Thread.Sleep(3000); if (still > 75) { Console.Out.Flush(); Environment.Exit(3); }
+            }
             double silent = TimeSpan.FromTicks(DateTime.UtcNow.Ticks - Interlocked.Read(ref beat)).TotalSeconds;
             if (silent < 90) { told = false; continue; }
             if (!told) { told = true; string at; try { at = string.Join(" < ", rs.Debugger.GetCallStack().Select(f => f.FunctionName + " " + System.IO.Path.GetFileName(f.ScriptName ?? "") + ":" + f.ScriptLineNumber).ToArray()); } catch (Exception e) { at = e.Message; } Console.WriteLine("FAILED | the window has not answered for " + (int)silent + " s, it is at: " + at); }

@@ -72,4 +72,12 @@ try {
     Initialize-UiWorkers 5; Wait-Ui { -not $script:UiJobs.Count -and -not $script:UiDone.Count }
     Assert-True ($script:UiIdle.Count -le 4) 'four workers are kept, not more'
     Assert-Equal @($script:UiKnows.Keys | Where-Object { $_ -notin @($script:UiIdle.ToArray() | ForEach-Object { $_.InstanceId }) }).Count 0 'nothing is remembered about a worker that is gone'
+
+    # an error in a timer's tick: Windows leaves that timer dead, the app brings it back
+    $script:Ticks = 0; $script:Broke = 0
+    $window.Dispatcher.Add_UnhandledException({ param($s, $e) $e.Handled = $true; $script:Broke++; Restart-UiTimers })
+    $script:TestTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input); $script:TestTimer.Interval = [TimeSpan]::FromMilliseconds(15)
+    $script:TestTimer.Add_Tick({ $script:Ticks++; if ($script:Ticks -eq 1) { throw 'broken tick' } })
+    $script:TestTimer.Start(); Wait-Ui { $script:Ticks -ge 3 } 10000; $script:TestTimer.Stop()
+    Assert-Equal $script:Broke 1 'the error was seen once'
 } finally { Remove-Item -LiteralPath $env:SSH_LAN_DATA_DIR -Recurse -Force -ErrorAction SilentlyContinue }

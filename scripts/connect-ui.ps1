@@ -139,7 +139,7 @@ function Start-Invite {
             $script:InviteTimer.Add_Tick({ Step-Invite })
         }
         # on a turn of its own: the window has the link and the code to draw first
-        Add-UiLater { Step-Invite; if ($script:Invite) { $script:InviteTimer.Start() } }
+        Add-UiLater { $script:InviteTimer.Start(); Step-Invite }
     }
 }
 

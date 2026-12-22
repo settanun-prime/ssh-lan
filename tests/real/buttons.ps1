@@ -93,7 +93,7 @@ function Step([string]$Screen, [string]$Button, [string]$Did, [scriptblock]$Do, 
 }
 
 # --- the main window ---
-Step 'หน้าหลัก' '-' 'เปิดแอป สแกนรอบแรกเสร็จเอง' { } { Want (@($script:MapDevices).Count -gt 0) 'nothing found'; Want ((Find 'IpLine').Text -match '^\d+\.') 'no address in the header'; "$(@($script:MapDevices).Count) เครื่อง" } { $script:MapData -and (Quiet) } 120
+Step 'หน้าหลัก' '-' 'เปิดแอป สแกนรอบแรกเสร็จเอง' { } { Want (@($script:MapDevices).Count -gt 0) 'nothing found'; Want ((Find 'IpLine').Text -match '^\d+\.') 'no address in the header'; Want ([Windows.Controls.ToolTipService]::GetShowDuration((Find 'BtnTest')) -le 60000) 'a tooltip without an end stops every timer of the window (.NET 4.8.1)'; "$(@($script:MapDevices).Count) เครื่อง" } { $script:MapData -and (Quiet) } 120
 Step 'หน้าหลัก' 'TabLog' 'ดูหน้าผลลัพธ์' { Btn (Find 'TabLog') } { Want ((Find 'LogScroll').IsVisible) 'the log is not showing' }
 Step 'หน้าหลัก' 'TabMap' 'กลับมาที่แผนผัง' { Btn (Find 'TabMap') } { Want ((Find 'MapHost').IsVisible) 'the map is not showing' }
 Step 'หน้าหลัก' 'BtnPrimary,SubnetBox' 'เปิดรับ SSH เฉพาะวงที่เลือก' { (Find 'SubnetBox').SelectedIndex = 0; $script:Cidr = ("$((Find 'SubnetBox').SelectedItem)" -split ' ')[0]; Btn (Find 'BtnPrimary') } {
@@ -269,6 +269,7 @@ Step 'หน้าหลัก' 'BtnUpdate,CloseWindow' 'มีเวอร์�
 $script:Cur = $null; $script:Phase = ''
 $script:Drive = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input); $script:Drive.Interval = [TimeSpan]::FromMilliseconds(120)
 $script:Drive.Add_Tick({
+    [Guard]::Tick()
     if (-not $window -or -not $window.IsLoaded) { return }
     $c = $script:Cur
     if (-not $c) {
@@ -283,7 +284,7 @@ $script:Drive.Add_Tick({
     $late = ((Get-Date) - $script:StepAt).TotalSeconds -gt $c.Max
     $over = $false; if (-not $script:Error1) { try { $over = -not [Answer]::Open() -and [bool](& $c.Until) } catch { $script:Error1 = "waiting: $($_.Exception.Message)" } }
     if (-not $over -and -not $late -and -not $script:Error1) { $script:DoneSince = $null; return }
-    if ($over) { if (-not $script:DoneSince) { $script:DoneSince = Get-Date }; if (((Get-Date) - $script:DoneSince).TotalMilliseconds -lt 500) { return } }
+    if ($over) { if (-not $script:DoneSince) { $script:DoneSince = Get-Date; $script:DoneTicks = 0 }; $script:DoneTicks++; if ($script:DoneTicks -lt 5 -or ((Get-Date) - $script:DoneSince).TotalMilliseconds -lt 500) { return } }   # looked at five times: a dialog that is slow to open is not "nothing happened"
     $why = $script:Error1; $detail = ''
     if (-not $why -and $late) { $why = "not over after $($c.Max) s: $((LogText) -split "`n" | Select-Object -Last 3)" }
     if (-not $why) { try { $detail = "$(@(& $c.Check) -join ' ')".Trim() } catch { $why = $_.Exception.Message } }
@@ -291,6 +292,13 @@ $script:Drive.Add_Tick({
     if ($why) { & $script:Shot $window ('failed-' + $script:Rows.Count) }
     Note $c.Screen $c.Button $c.Did $(if ($why) { 'FAILED' } else { 'ok' }) ($(if ($why) { "$why | log: $((LogText) -replace "`n", ' / ')" } else { $detail }) + $(if ($why -and $asked) { " | asked: $($asked -join ' || ')" }))
     $script:Cur = $null
+})
+# an error that got past everything in the app is a failure of its own, whatever step it came up in. It also stops the timer it came up in
+[Windows.Threading.Dispatcher]::CurrentDispatcher.Add_UnhandledException({
+    param($s, $e)
+    $e.Handled = $true; $x = $e.Exception; while ($x.InnerException) { $x = $x.InnerException }
+    Note $(if ($script:Cur) { $script:Cur.Screen } else { '-' }) $(if ($script:Cur) { $script:Cur.Button } else { '-' }) 'an error nobody expected' 'FAILED' "$($x.GetType().Name): $($x.Message) $(if ($x.ErrorRecord) { $x.ErrorRecord.ScriptStackTrace -replace "`r?`n", ' < ' })"
+    if ($script:Drive.IsEnabled) { $script:Drive.Stop(); $script:Drive.Start() }
 })
 [Answer]::Start()
 [Guard]::Start([Windows.Threading.Dispatcher]::CurrentDispatcher, [runspace]::DefaultRunspace)
