@@ -391,7 +391,7 @@ $window.Add_StateChanged({
 (Find 'BtnPrimary').Add_Click({
     if (-not (Test-AdminOrOffer 'เปิดรับ SSH')) { return }
     $raw = [string](Find 'SubnetBox').SelectedItem
-    $sn = if ($raw -match '^(\d+\.\d+\.\d+\.\d+(?:/\d+)?)') { $Matches[1] } else { $null }
+    $sn = ($raw.Trim() -split '\s')[0]; if (-not (Test-SshLanRangeText $sn)) { $sn = $null }
     if (-not $sn) { Show-Problem 'เลือกวง IP ที่อนุญาตก่อน'; return }
     # a PC without the SSH server gets it from Windows first: one button, not a trip through Windows' settings
     if (-not (Test-UiServer) -and (Show-AppMessage "เครื่องนี้ยังไม่มีตัวรับ SSH (OpenSSH Server ของ Windows)`n`nให้โปรแกรมติดตั้งจาก Windows แล้วเปิดรับให้เลยไหม ต้องต่ออินเทอร์เน็ต ใช้เวลาไม่กี่นาที" 'YesNo' 'Question') -ne 'Yes') { return }

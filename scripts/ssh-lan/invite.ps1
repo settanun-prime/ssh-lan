@@ -252,6 +252,8 @@ function Complete-SshLanJoin {
     $cfgPath = Join-Path $env:USERPROFILE '.ssh\config'
     if (Test-Path -LiteralPath $cfgPath) {
         $m = Find-SshLanHostBlock ([IO.File]::ReadAllText($cfgPath)) $alias
+        # the person's own entry of that name is left alone: the new machine gets the next free one
+        if ($m -and -not (Test-SshLanOwnHostBlock $m.Value)) { $alias = Get-SshLanFreeAlias $alias $ip ''; $m = Find-SshLanHostBlock ([IO.File]::ReadAllText($cfgPath)) $alias }
         $was = if ($m) { [regex]::Match($m.Value, '(?im)^\s*HostName\s+(\S+)').Groups[1].Value }
         # the same machine at a new address (its pinned host key says so) may join again under its own name
         $pin = if ($m) { (ConvertFrom-SshLanHostMeta $m.Value).HostKey }

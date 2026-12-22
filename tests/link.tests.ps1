@@ -107,6 +107,24 @@ try {
     Assert-True (Get-SshLanPairedHosts)['127.0.0.1'].Ours 'made by this app: its own key'
     [IO.File]::WriteAllText($cfg, "Host git`n  HostName 192.0.2.50`n  User git`n  IdentityFile ~/.ssh/id_rsa`n")
     Assert-True (-not (Get-SshLanPairedHosts)['192.0.2.50'].Ours) 'a name the person made'
+    [IO.File]::WriteAllText($cfg, "Host nas`n  HostName 192.0.2.9`n  User root`n  Port 2222`n")
+    Assert-Equal (Get-SshLanFreeAlias 'nas' '192.0.2.9' '') 'nas-9' 'a name written without a key is the person''s as well, even at the same address'
+    [IO.File]::WriteAllText($cfg, "Host me`r`n  HostName 127.0.0.1`r`n  IdentityFile ~/.ssh/id_ed25519_lan`r`n`r`n")
+    Assert-True (Get-SshLanPairedHosts)['127.0.0.1'].Ours 'and with Windows line ends'
+    Assert-Equal (ConvertFrom-SshLanBackAnswer @('SSHLAN name= ip=192.0.2.5 rc=-4 from=', 'disk full')).Fault 'files' 'it could not write its settings'
+
+    # --- an identity that changed: asked, unless it is the one from the pairing ---
+    $script:Live = 'SHA256:' + ('B' * 43); $script:Asked = 0; $ask = { param($Text) $script:Asked++; $false }
+    function Get-SshLanRemoteHostKey { $script:Live }
+    Assert-True (Confirm-SshLanHostKey '192.0.2.61' 'x@192.0.2.61' -Ask $ask) 'nothing known about it: go on'
+    Assert-True (Confirm-SshLanHostKey '192.0.2.61' 'x@192.0.2.61' -Pin $script:Live -Ask $ask) 'the one from the pairing: go on'
+    Assert-Equal $script:Asked 0 'and nobody is asked'
+    Assert-True (-not (Confirm-SshLanHostKey '192.0.2.61' 'x@192.0.2.61' -Pin ('SHA256:' + ('A' * 43)) -Ask $ask)) 'another machine at that address: no means no'
+    Assert-Equal $script:Asked 1 'and it was asked'
+
+    # --- what the firewall takes ---
+    foreach ($ok in '192.0.2.0/24', '192.0.2.7', '100.64.0.0/255.192.0.0', 'LocalSubnet') { Assert-True (Test-SshLanRangeText $ok) "a range: $ok" }
+    foreach ($no in '100.64.0.0/255', '192.0.2.0/33', '300.1.1.1', 'x', '') { Assert-True (-not (Test-SshLanRangeText $no)) "not a range: $no" }
 
     # --- what keeps others out of this PC ---
     $f = @{ Ip = '192.0.2.20'; Service = 'Running'; Listening = $true; FirewallOn = $true; RuleOn = $true; Covers = $true; OpenRule = $false; BlockAll = $false; PolicyOnly = $false; BlockRules = @(); Others = @() }

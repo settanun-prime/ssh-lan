@@ -6,19 +6,23 @@ H() { printf '%s\n' "$B" | awk 'tolower($1)=="hostname"{print $2; exit}'; }
 O() {
 [ -n "$B" ] || return 1
 printf '%s\n' "$B" | grep -qF "$i" || return 0
-[ -n "$f" ] && printf '%s\n' "$B" | grep -q 'hostkey=' && ! printf '%s\n' "$B" | grep -qF "$f" && [ "$(H)" != "$A" ]
+printf '%s\n' "$B" | grep -q 'hostkey=' && ! { [ -n "$f" ] && printf '%s\n' "$B" | grep -qF "$f"; } && [ "$(H)" != "$A" ]
 }
-o=$n; for n in "$o" "$o-lan" "$o-${A##*.}"; do B=$(b "$n"); O || break; done
+o=$n; for n in "$o" "$o-lan" "$o-${A##*.}" "$o-2" "$o-3"; do B=$(b "$n"); O || break; done
 w=$(ip -4 route get "$A" 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n1)
 if [ $set = 1 ]; then
 umask 077; mkdir -p "$HOME/.ssh"; [ -f "$k.pub" ] || ssh-keygen -q -t ed25519 -N '' -f "$k"; chmod 600 "$k"
-[ -f "$c" ] || : > "$c"; cp "$c" "$c.ssh-lan.bak"
+[ -f "$c" ] || : > "$c"
+no() { rm -f "$c.new"; echo "SSHLAN name= ip=$A rc=-4 from=$w"; echo "$c cannot be written (disk full, or not yours)"; exit 0; }
+cp "$c" "$c.ssh-lan.bak" && [ -w "$c" ] || no
 if [ -n "$B" ]; then
-awk -v n="$n" 'tolower($1)=="host"||tolower($1)=="match"{p=(tolower($1)=="host"&&$2==n)} p&&tolower($1)=="hostname"{print "  HostName " ENVIRON["A"];next} p&&tolower($1)=="user"{print "  User " ENVIRON["U"];next} p&&$1=="#"&&$2=="ssh-lan"&&ENVIRON["M"]!=""{print "  " ENVIRON["M"];next} {print}' "$c.ssh-lan.bak" > "$c"
+awk -v n="$n" 'tolower($1)=="host"||tolower($1)=="match"{p=(tolower($1)=="host"&&$2==n)} p&&tolower($1)=="hostname"{print "  HostName " ENVIRON["A"];next} p&&tolower($1)=="user"{print "  User " ENVIRON["U"];next} p&&$1=="#"&&$2=="ssh-lan"{print "  " ENVIRON["M"];next} {print}' "$c" > "$c.new" || no
 else
 N=$(printf '%s\n' "Host $n" "  HostName $A" "  User $U" "  IdentityFile ~/.ssh/$i" '  IdentitiesOnly yes' '  StrictHostKeyChecking accept-new'; [ -z "$M" ] || printf '  %s\n' "$M"); export N
-awk '!d&&(tolower($1)=="match"||(tolower($1)=="host"&&$0~/[*?]/)){print ENVIRON["N"] "\n";d=1} {print;y=1} END{if(!d){if(y)print "";print ENVIRON["N"]}}' "$c.ssh-lan.bak" > "$c"
+awk '!d&&(tolower($1)=="match"||(tolower($1)=="host"&&$0~/[*?]/)){print ENVIRON["N"] "\n";d=1} {print;y=1} END{if(!d){if(y)print "";print ENVIRON["N"]}}' "$c" > "$c.new" || no
 fi
+[ -s "$c.new" ] && cat "$c.new" > "$c" || no
+rm -f "$c.new"
 chmod 600 "$c"
 if [ -n "$h" ]; then f="$HOME/.ssh/known_hosts"; [ -f "$f" ] && ssh-keygen -R "$A" >/dev/null 2>&1; printf '\n%s\n' "$A $h" >> "$f"; fi
 elif [ -z "$B" ]; then echo "SSHLAN name= ip=$A rc=-2 from=$w"; exit 0

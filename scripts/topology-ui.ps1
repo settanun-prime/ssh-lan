@@ -994,7 +994,9 @@ function Select-MapNode([string]$Key) {
     if ($n.Online) { Add-SideChip 'ออนไลน์' '#4ADE80' '#14301F' } else { Add-SideChip 'ออฟไลน์' '#A8B3C7' '#1C2539' }
     if ($n.IsSelf) { Add-SideChip 'เครื่องนี้' '#F5C451' '#2E2614' }
     if ($n.Paired -and -not $n.IsSelf) {
-        switch ("$($n.SshState)") {
+        # switched off: what worked last time is not true now
+        switch ($(if (-not $n.Online -and "$($n.SshState)" -in 'both', 'out', 'half') { 'was' } else { "$($n.SshState)" })) {
+            'was' { Add-SideChip 'SSH เคยต่อได้' '#A8B3C7' '#1C2539' }
             { $_ -in 'both', 'out' } { Add-SideChip $(if ($_ -eq 'both') { 'SSH ต่อได้สองทาง' } else { 'SSH ต่อได้' }) '#4ADE80' '#14301F' }
             'half' { Add-SideChip 'SSH ต่อได้ทางเดียว' '#F5C451' '#33280F' }
             'fail' { Add-SideChip 'SSH ต่อไม่ได้' '#F87171' '#3A1A1E' }

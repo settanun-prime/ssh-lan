@@ -194,12 +194,14 @@ function Start-KeyExchange {
             $hostKey = if ($pick.Ip) { Get-SshLanRemoteHostKey $pick.Ip 22 } else { '' }
             # a name that is taken, by another machine or by something of the person's own, is left alone
             $t.Alias = Get-SshLanFreeAlias $t.Alias $t.HostName $hostKey
+            # another machine at an address that is known: asked before the old identity is written over
+            $was = @((Get-SshLanPairedHosts).Values | Where-Object { $_.HostName -eq $t.HostName -and $_.HostKey })[0]
+            if (-not (Confirm-SshLanHostKey $t.HostName "$($t.User)@$($t.HostName)" -Pin "$($was.HostKey)")) { throw "เพิ่มกุญแจขาเข้าแล้ว แต่ยังไม่ได้ตั้งขาออก เพราะ $($t.HostName) ไม่ใช่เครื่องเดิมที่จำไว้ ตรวจที่เครื่องนั้นก่อน" }
             Add-SshLanHostEntry $t.Alias $t.HostName $t.User (Get-SshLanOwnKey) '' $hostKey $pick.HostName
             Add-Log "  ตั้งชื่อเรียกของเครื่องนั้นแล้ว: $($t.Alias)"
             if ($hostKey) { Add-Log "     จำเครื่องนี้ด้วยกุญแจ $hostKey (ย้าย IP แล้วตามให้เอง)" }
             Add-Log "ตรวจขาออก (เครื่องนี้ → $($t.Alias)):"
             Test-SshLanReach $t.HostName $t.User $t.Alias
-            [void](Confirm-SshLanHostKey $t.HostName "$($t.User)@$($t.HostName)" -Pin $hostKey)
             $go = Test-SshLanLogin $t.Alias
             Save-SshLanLink $t.Alias @{ Ip = $t.HostName; Out = $(if ($go.Ok) { 'ok' } else { $go.Fault }); In = ''; Said = $go.Said }
             if ($go.Ok) {
@@ -209,7 +211,9 @@ function Start-KeyExchange {
             } else { $Out.State = 'waiting' }
             # a second way in, over Tailscale, when the other PC sent its Tailscale address
             if ($pick.Ts) {
-                Add-SshLanHostEntry "$($t.Alias)-ts" $pick.Ts $t.User (Get-SshLanOwnKey)
+                $conf = Join-Path $env:USERPROFILE '.ssh\config'; $own = Find-SshLanHostBlock ([IO.File]::ReadAllText($conf)) "$($t.Alias)-ts"
+                if ($own -and -not (Test-SshLanOwnHostBlock $own.Value)) { Add-Log "  มีชื่อ $($t.Alias)-ts ที่คุณตั้งไว้เองใน ssh config จึงไม่เขียนทับ" }
+                else { Add-SshLanHostEntry "$($t.Alias)-ts" $pick.Ts $t.User (Get-SshLanOwnKey) }
                 Add-Log " [✓] ทางสำรองผ่าน Tailscale (ไม่ผ่านเราเตอร์): ssh $($t.Alias)-ts"
                 if (-not $global:SshLanReachOk) {
                     # the route can only be tried when Tailscale here is connected

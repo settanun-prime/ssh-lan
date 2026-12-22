@@ -853,6 +853,16 @@ PS
 # the address an ssh name points at now, '' when there is no such name
 alias_host() { awk -v a="$1" '/^Match[ \t]/ { inb = 0 } /^Host[ \t]/ { inb = ($2 == a) } inb && tolower($1) == "hostname" { print $2; exit }' "${HOME}/.ssh/config" 2>/dev/null; }
 
+# no block of this name yet, or one this app wrote
+alias_free() {
+  awk -v a="$1" -v key="$(basename "$(own_key)")" '
+    tolower($1) == "match" { inb = 0 }
+    tolower($1) == "host" { inb = 0; for (i = 2; i <= NF; i++) if ($i == a) { inb = 1; there = 1 } }
+    inb && tolower($1) == "identityfile" && index($2, key) { ours = 1 }
+    inb && $1 == "#" && $2 == "ssh-lan" { ours = 1 }
+    END { exit (there && !ours) }' "${HOME}/.ssh/config" 2>/dev/null || [[ ! -f "${HOME}/.ssh/config" ]]
+}
+
 # one Host block per paired machine in ~/.ssh/config. When it is there already only the lines this script writes are changed:
 # what the person added to it (ProxyJump, ForwardAgent...) and every other block stay as they are
 add_host_entry() {
@@ -943,8 +953,12 @@ cmd_pair() {
   local alias="$PAIR_ALIAS"
   [[ -n "$alias" ]] || alias=$(printf '%s' "$name" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n-' '-' | sed 's/^-*//;s/-*$//')
   [[ -n "$alias" ]] || alias="$target"
+  # a name the person wrote in ssh config themselves (neither this app's key nor its note in it) is never changed
+  if ! alias_free "$alias"; then
+    [[ -z "$PAIR_ALIAS" ]] || { _red "  ชื่อ $alias มีอยู่แล้วใน ~/.ssh/config และไม่ใช่ของโปรแกรมนี้ จึงไม่เขียนทับ ใช้ชื่ออื่น"; return 1; }
+    local n; for n in "${target##*.}" 2 3 4 5; do if alias_free "$alias-$n"; then alias="$alias-$n"; break; fi; done
   # two machines can carry the same name: the name of one that is paired already is never pointed at another
-  if [[ -z "$PAIR_ALIAS" ]]; then
+  elif [[ -z "$PAIR_ALIAS" ]]; then
     local was; was=$(alias_host "$alias") || true
     if [[ -n "$was" && "$was" != "$target" ]]; then
       if [[ "$(ssh-keygen -F "$was" 2>/dev/null | awk '/^[^#]/ {print $3; exit}')" != "$(ssh-keygen -F "$target" 2>/dev/null | awk '/^[^#]/ {print $3; exit}')" ]]; then alias="$alias-${target##*.}"; fi
@@ -985,6 +999,7 @@ cmd_pair() {
     _yellow '  [!] เพิ่มกุญแจของเครื่องนั้นแล้ว แต่ลองให้เครื่องนั้นเข้ามาแล้วยังไม่ได้:'
     printf '%s\n' "$back" | grep -v '^SSHLAN' | tail -n 2 | sed 's/^/      /'
     case "$back" in
+      *'cannot be written'*) _yellow '      เครื่องนั้นเขียน ~/.ssh/config ไม่ได้: ตรวจพื้นที่ว่างและเจ้าของไฟล์ที่เครื่องนั้น (ไฟล์เดิมไม่ถูกแก้)' ;;
       *'Permission denied'*) _yellow '      เครื่องนี้ไม่รับกุญแจ: ตรวจสิทธิ์ของ ~/.ssh (700) และ authorized_keys (600) และ AllowUsers ใน sshd_config' ;;
       *'timed out'*|*'No route'*) _yellow '      ไฟร์วอลล์ของเครื่องนี้ไม่ให้เข้า: อนุญาตพอร์ต 22 จากวง LAN (เมนูเปิดรับ SSH ทำให้)' ;;
     esac
@@ -993,13 +1008,17 @@ cmd_pair() {
 
 # what the other machine runs for the way back; the Windows app sends the same two files (link.ps1)
 back_command() {
-  local windows="$1" name="$2" leaf="$3" here hk='' ip; here=$(dirname "${BASH_SOURCE[0]}"); ip=$(lan_ips | head -n1)
-  [[ -r /etc/ssh/ssh_host_ed25519_key.pub ]] && hk=$(awk '{print $1" "$2; exit}' /etc/ssh/ssh_host_ed25519_key.pub)
+  local windows="$1" name="$2" leaf="$3" here hk='' meta='' ip; here=$(dirname "${BASH_SOURCE[0]}"); ip=$(lan_ips | head -n1)
+  # who this machine is goes along: another one of the same name over there keeps its own
+  if [[ -r /etc/ssh/ssh_host_ed25519_key.pub ]]; then
+    hk=$(awk '{print $1" "$2; exit}' /etc/ssh/ssh_host_ed25519_key.pub)
+    meta="# ssh-lan hostkey=$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2; exit}') name=$name"
+  fi
   if [[ "$windows" == '1' ]]; then
-    printf 'powershell -NoProfile -NonInteractive -EncodedCommand %s' "$(b64_utf16 "\$ProgressPreference='SilentlyContinue';\$n='$name';\$u='$USER';\$a='$ip';\$i='$leaf';\$h='$hk';\$m='';\$set=1
+    printf 'powershell -NoProfile -NonInteractive -EncodedCommand %s' "$(b64_utf16 "\$ProgressPreference='SilentlyContinue';\$n='$name';\$u='$USER';\$a='$ip';\$i='$leaf';\$h='$hk';\$m='$meta';\$set=1
 $(tr -d '\r' <"$here/back.win.template")")"
   else
-    local body; body="n='$name'; U='$USER'; A='$ip'; i='$leaf'; h='$hk'; M=''; set=1
+    local body; body="n='$name'; U='$USER'; A='$ip'; i='$leaf'; h='$hk'; M='$meta'; set=1
 $(tr -d '\r' <"$here/back.sh.template")"
     printf "sh -c '%s'" "$(printf '%s' "$body" | sed "s/'/'\\\\''/g")"
   fi

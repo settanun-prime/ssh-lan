@@ -321,6 +321,13 @@ function ConvertTo-SshLanCidrText([string]$Range) {
     return "$net/$bits"
 }
 
+# an address, a range or the word for this PC's own networks, in a form the firewall takes
+function Test-SshLanRangeText([string]$Range) {
+    if ($Range -eq 'LocalSubnet') { return $true }
+    $p = (ConvertTo-SshLanCidrText $Range) -split '/'; $ip = $null
+    return [bool]($p.Count -le 2 -and $p[0] -match '^\d{1,3}(\.\d{1,3}){3}$' -and [Net.IPAddress]::TryParse($p[0], [ref]$ip) -and ($p.Count -eq 1 -or ($p[1] -match '^\d{1,2}$' -and [int]$p[1] -le 32)))
+}
+
 # the firewall list after letting $Ip in; $null when it is already covered (nothing to change)
 function Get-SshLanAllowAfterAdd([string[]]$Existing, [string]$Ip) {
     $cur = @($Existing | Where-Object { $_ } | ForEach-Object { "$_" })
@@ -388,6 +395,8 @@ function Get-SshLanInstallWhy([string]$Said, [bool]$Restart) {
 function Invoke-SshLanHarden {
     param([string]$SubnetIn, [string]$Path = '', [string]$Line = '')
     if (-not $SubnetIn) { throw 'ยังไม่ได้เลือกวง IP ที่อนุญาต เช่น 192.0.2.0/24' }
+    # checked before anything is taken away: a range Windows refuses would leave no rule at all, and every paired machine outside
+    if (-not (Test-SshLanRangeText $SubnetIn)) { throw "วง IP ไม่ถูกต้อง: $SubnetIn" }
     Assert-SshLanAdmin
     Assert-SshLanFirewallService
     if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { throw $script:SshLanNoServer }
@@ -581,7 +590,7 @@ function Get-SshLanIpChoices {
     $seen = @{}
     function Add-Choice([string]$Cidr, [string]$Note) {
         if (-not $Cidr) { return }
-        $norm = $Cidr -replace '/255\.255\.255\.0$', '/24' -replace '/255\.255\.255\.255$', '/32' -replace '/255\.255\.0\.0$', '/16'
+        $norm = ConvertTo-SshLanCidrText $Cidr   # the firewall hands a range back with its mask written out
         # the firewall hands a single host back without a mask: same entry as the "/32" one from ARP
         if ($norm -match '^\d{1,3}(\.\d{1,3}){3}$') { $norm += '/32' }
         if ($norm -match '\.255(/32)?$') { return }
@@ -1038,6 +1047,11 @@ function Find-SshLanHostBlock([string]$Text, [string]$Alias) {
     if ($m.Success) { return $m }
 }
 
+# was this Host block written by this app (its key, or its note)? One without either is the person's own: never changed
+function Test-SshLanOwnHostBlock([string]$Block) {
+    return [bool]($Block -match "(?im)^\s*IdentityFile\s+\S*$([regex]::Escape($script:SshLanCfg.identityFile))[ \t]*\r?$" -or $Block -match '(?im)^\s*#\s*ssh-lan\b')
+}
+
 # the name `ssh <alias>` for a paired machine in ~/.ssh/config. Written again when it is there already: only the lines this app
 # writes are changed, what the person added to that block (ProxyJump, ForwardAgent...) and every other block stay as they are
 function Add-SshLanHostEntry([string]$Alias, [string]$HostName, [string]$User, [string]$Key, [string]$Mac = '', [string]$HostKey = '', [string]$Name = '') {
@@ -1085,8 +1099,8 @@ function Get-SshLanFreeAlias([string]$Alias, [string]$Ip, [string]$HostKey) {
         if (-not $m -and $text -notmatch "(?im)^[ \t]*Host[ \t]+\S+[ \t]+(?:\S+[ \t]+)*$([regex]::Escape($try))(?=\s|$)") { return $try }
         if (-not $m) { $try = "$Alias-$($i + 2)"; continue }
         $was = [regex]::Match($m.Value, '(?im)^\s*HostName\s+(\S+)').Groups[1].Value
-        # a name the person made for something of their own (its own key) is taken, whatever address it has
-        $mine = $m.Value -notmatch '(?im)^\s*IdentityFile\s' -or $m.Value -match "(?im)^\s*IdentityFile\s+\S*$([regex]::Escape($script:SshLanCfg.identityFile))"
+        # a name the person made for something of their own is taken, whatever address it has
+        $mine = Test-SshLanOwnHostBlock $m.Value
         $pin = (ConvertFrom-SshLanHostMeta $m.Value).HostKey
         $keys = @($(if ($pin) { $pin } elseif ($was) { Get-SshLanKnownHostKeys $was }) | Where-Object { $_ })
         if ($mine -and (-not $was -or $was -eq $Ip -or ($HostKey -and $keys -contains $HostKey))) { return $try }
@@ -1162,7 +1176,10 @@ if(`$adm){icacls `$f /setowner '*S-1-5-32-544'|Out-Null; icacls `$f /inheritance
     $common = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'IdentitiesOnly=yes', '-i', $key, "$User@$Target")
     $name = @(Invoke-SshLanNative $ssh ($common + 'hostname') 12000)
     if ($global:SshLanNativeExit -ne 0) { throw 'ใส่กุญแจแล้ว แต่ยังเข้าด้วยกุญแจไม่ได้ — เครื่องปลายทางอาจไม่ยอมรับ public key' }
-    $asked = [bool]$Alias
+    # a name given for it stands, unless the person wrote that name themselves for something of their own
+    $conf = Join-Path $env:USERPROFILE '.ssh\config'
+    $there = if ($Alias -and (Test-Path -LiteralPath $conf)) { Find-SshLanHostBlock ([IO.File]::ReadAllText($conf)) $Alias }
+    $asked = $Alias -and (-not $there -or (Test-SshLanOwnHostBlock $there.Value))
     if (-not $Alias) { $Alias = (("$($name | Select-Object -First 1)").Trim().ToLower() -replace '[^a-z0-9-]', '-').Trim('-') }
     # pin the machine's identity with the name, so a DHCP move can be detected and repaired without asking
     $hostKey = Get-SshLanRemoteHostKey $Target 22
@@ -1673,7 +1690,10 @@ function Find-SshLanAliasMove {
     foreach ($p in @($Paired.Values)) {
         if (-not $p -or -not $p.Alias -or $p.HostName -eq $Ip) { continue }
         # a laptop has one MAC for its cable and another for Wi-Fi: its own identity says it is the same one, once the old address is quiet
-        if ($Mac -and $p.Mac -and $p.Mac -ne $Mac -and $p.HostKey -and (& $probe $Ip $p.Port) -eq $p.HostKey -and -not (& $alive $p.HostName $p.Port)) { return [pscustomobject]@{ Pair = $p; Why = 'การ์ดเครือข่ายอื่นของเครื่องเดิม (host key ตรง)'; Verified = $true } }
+        # (two cards copied from one image carry the same identity: then the machine's own name must not say otherwise)
+        $plain = { param($s) ("$s" -replace '\.(local|lan|home)$', '' -replace '[^A-Za-z0-9._-]', '-').Trim('-') }
+        $other = $Name -and $p.MetaName -and (& $plain $Name) -ne (& $plain $p.MetaName)
+        if ($Mac -and $p.Mac -and $p.Mac -ne $Mac -and -not $other -and $p.HostKey -and (& $probe $Ip $p.Port) -eq $p.HostKey -and -not (& $alive $p.HostName $p.Port)) { return [pscustomobject]@{ Pair = $p; Why = 'การ์ดเครือข่ายอื่นของเครื่องเดิม (host key ตรง)'; Verified = $true } }
         # a name already following another machine is never stolen
         $bound = @($Known | Where-Object { $_ -and $_.PairAlias -eq $p.Alias -and $_.Mac -and $Mac -and $_.Mac -ne $Mac })[0]
         if ($bound) { continue }
@@ -1726,7 +1746,7 @@ function Get-SshLanPairedHosts {
         $u = [regex]::Match($b.Groups[2].Value, '(?im)^\s*User\s+"?([^"\r\n]+?)"?\s*$')
         $pt = [regex]::Match($b.Groups[2].Value, '(?im)^\s*Port\s+(\d+)')
         # written by this app (its own key), not a name the person made for something else. Of two names for one address this one counts
-        $ours = [bool]($b.Groups[2].Value -match "(?im)^\s*IdentityFile\s+\S*$([regex]::Escape($script:SshLanCfg.identityFile))\s*$")
+        $ours = Test-SshLanOwnHostBlock $b.Groups[2].Value
         if ($h.Success -and (-not $map.ContainsKey($h.Groups[1].Value) -or ($ours -and -not $map[$h.Groups[1].Value].Ours))) {
             $meta = ConvertFrom-SshLanHostMeta $b.Groups[2].Value
             $map[$h.Groups[1].Value] = [pscustomobject]@{

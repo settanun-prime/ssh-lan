@@ -83,10 +83,16 @@ function Confirm-SshLanQuestion([string]$Text) {
 function Confirm-SshLanHostKey([string]$Ip, [string]$Target, [int]$Port = 22, [string]$Pin = '', [switch]$Sure, [scriptblock]$Ask = { param($Text) Confirm-SshLanQuestion $Text }) {
     # nothing remembered about the address: nothing to compare, and a mere check leaves no trace
     $at = if ($Port -ne 22) { "[$Ip]:$Port" } else { $Ip }
-    if (-not @(Invoke-SshLanNative (Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe') @('-F', $at)).Count) { return $true }
-    $try = Test-SshLanLogin $Target @('-o', 'StrictHostKeyChecking=accept-new', '-o', 'PreferredAuthentications=none', '-p', "$Port")
-    if ($try.Fault -ne 'hostkey') { return $true }
+    $known = @(Invoke-SshLanNative (Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe') @('-F', $at)).Count
+    if (-not $known -and -not $Pin) { return $true }
+    if ($known) {
+        $try = Test-SshLanLogin $Target @('-o', 'StrictHostKeyChecking=accept-new', '-o', 'PreferredAuthentications=none', '-p', "$Port")
+        if ($try.Fault -ne 'hostkey') { return $true }
+    }
     $now = Get-SshLanRemoteHostKey $Ip $Port
+    if (-not $known -and (-not $now -or $now -eq $Pin)) { return $true }
+    # nobody can say yes to an identity that is not shown
+    if (-not $now -and -not $Sure) { Write-Host " [!] เครื่องที่ $Ip ไม่ใช่ตัวเดิมที่จำไว้ และอ่านรหัสประจำเครื่องของมันไม่ได้ จึงยังไม่เปลี่ยนอะไร ลองอีกครั้ง"; return $false }
     $old = if ($Pin) { $Pin } else { "$(@(Get-SshLanKnownHostKeys $Ip $Port)[0])" }
     if (-not $Sure -and -not ($now -and $Pin -eq $now)) {
         if (-not (& $Ask "เครื่องที่ตอบอยู่ที่ $Ip มีรหัสประจำเครื่องไม่ตรงกับที่จำไว้`n`nเดิม: $(if ($old) { $old } else { 'ไม่ได้จดไว้' })`nตอนนี้: $now`n`nถ้าเพิ่งลง Windows หรือ SSH ของเครื่องนั้นใหม่ หรือเปลี่ยนเครื่อง เป็นเรื่องปกติ ตอบใช่เพื่อจำรหัสใหม่`nถ้าไม่ได้ทำอะไรกับเครื่องนั้น ตอบไม่ แล้วตรวจที่เครื่องนั้นก่อน`n`nให้จำรหัสใหม่ไหม")) { return $false }
@@ -166,6 +172,8 @@ function ConvertFrom-SshLanBackAnswer([string[]]$Lines) {
         if ($all[$i] -notmatch '^SSHLAN name=(\S*) ip=(\S*) rc=(-?\d+)(?: from=([0-9.]*))?') { continue }
         $name = $Matches[1]; $ip = $Matches[2]; $rc = [int]$Matches[3]; $from = "$($Matches[4])"
         if ($rc -eq -2) { return [pscustomobject]@{ Ok = $false; Fault = 'none'; Name = ''; Ip = $ip; From = $from; Said = '' } }
+        # it could not write its settings file: the line after says why
+        if ($rc -eq -4) { return [pscustomobject]@{ Ok = $false; Fault = 'files'; Name = ''; Ip = $ip; From = $from; Said = "$($all[$i + 1])" } }
         if ($rc -eq -3) { return [pscustomobject]@{ Ok = $false; Fault = 'moved'; Name = $name; Ip = $ip; From = $from; Said = '' } }
         $rest = @($all | Select-Object -Skip ($i + 1))
         $fault = Get-SshLanLinkFault $rc ($rest -join "`n")
@@ -457,7 +465,9 @@ function Repair-SshLanLink {
         $live = if ($HostKey -or $pair.HostKey) { Get-SshLanRemoteHostKey $Ip $pair.Port }
         $pin = if ($pair.HostKey) { $pair.HostKey } else { $HostKey }
         $out = Test-SshLanLogin $Alias
-        if ($out.Fault -eq 'hostkey' -or ($live -and $pin -and $live -ne $pin)) {
+        if ($out.Fault -eq 'hostkey' -and -not $live) { $live = Get-SshLanRemoteHostKey $Ip $pair.Port }
+        if ($out.Fault -eq 'hostkey' -and -not $live) { Write-Host '     อ่านรหัสประจำเครื่องของเครื่องที่ตอบอยู่ไม่ได้ จึงยังไม่เปลี่ยนอะไร กดอีกครั้ง' }
+        elseif ($out.Fault -eq 'hostkey' -or ($live -and $pin -and $live -ne $pin)) {
             Write-Host " [!] $((Get-SshLanLinkWhy 'out' 'hostkey').Why)"
             if ($live -and $live -eq $pin) { foreach ($h in @($pair.HostName, $Ip) | Select-Object -Unique) { Remove-SshLanKnownHost $h $pair.Port }; $yes = $true; Write-Host '     รหัสประจำเครื่องตรงกับตอนจับคู่ ที่ไม่ตรงคือของเครื่องเก่าที่เคยใช้ที่อยู่นี้ ลบให้แล้ว' }
             else {
