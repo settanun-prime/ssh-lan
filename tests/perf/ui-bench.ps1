@@ -1,6 +1,6 @@
 ﻿# Drives the real window (scripts\app.ps1) the way a person would and measures how long the window's thread is stuck.
 # A second thread knocks on the window's input queue every few milliseconds: the wait it sees is the wait a click would see.
-param([Parameter(Mandatory)][string]$AppRoot, [Parameter(Mandatory)][string]$Out, [string]$Shots = '', [int]$Devices = 30, [switch]$Trace)
+param([Parameter(Mandatory)][string]$AppRoot, [Parameter(Mandatory)][string]$Out, [string]$Shots = '', [int]$Devices = 30)
 $ErrorActionPreference = 'Stop'
 $env:SSH_LAN_DATA_DIR = Join-Path $env:TEMP ('sshlan-perf-' + [guid]::NewGuid().ToString('n'))
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
@@ -109,36 +109,11 @@ $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name;
 & $add 'frames' {
     $R['idle_cpu_pct_of_core'] = [Math]::Round(100 * ((Get-Process -Id $PID).TotalProcessorTime.TotalMilliseconds - $script:Cpu0) / ([Heart]::Now - $script:C0), 1)
     # how smooth is it while something moves: the app's own progress bar, over the map with its pulses
-    Start-SshLanBusyMotion; [Heart]::FramesOn() } { ([Heart]::Now - $script:T0) -gt 10000 }
-if ($Trace) {
-    $keep = @($steps.ToArray() | Where-Object { $_.Name -in 'startup', 'first_scan' }); $steps.Clear(); foreach ($k in $keep) { $steps.Enqueue($k) }
-    $say = { param($What) $fr = [Heart]::FramesOff(); $pc = [Heart]::Pictures(); Write-Host ("  frames {0}: arrived p50 {1:0.0} p95 {2:0.0}, pictures p50 {3:0.0} p95 {4:0.0}, {5}" -f $What, $fr[0], $fr[1], $pc[0], $pc[1], $fr[2]); Write-Host "    $([Heart]::Late())" }
-    $five = { ([Heart]::Now - $script:T0) -gt 4000 }
-    & $add 'x_map' { Show-MainTab 'map'; $script:MapAuto.Stop(); $script:MapDevices = $script:FakeRows; $script:MapData = @{ Audit = $null; Peers = @(); Local = $null; Ssh = $null }; $script:MapView = 'link'; Update-MapModel } { ([Heart]::Now - $script:T0) -gt 4000 }
-    $script:Dot = { $d = New-Object Windows.Shapes.Ellipse; $d.Width = 9; $d.Height = 9; $d.Fill = [Windows.Media.Brushes]::Green; $d.RenderTransform = New-Object Windows.Media.TranslateTransform; $d.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $ea); $d }
-    & $add 'x_0' { [Heart]::Paused = $true; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(1000); $script:MapFlowTimer.Stop(); Start-SshLanBusyMotion
-        $script:XW = New-Object Windows.Window; $script:XC = New-Object Windows.Window; $script:XK = New-Object Windows.Window
-        foreach ($w in $XW, $XC, $XK) { $w.Width = 1000; $w.Height = 720; $w.ShowInTaskbar = $false; $w.Content = & $script:Dot }
-        [Windows.Shell.WindowChrome]::SetWindowChrome($XC, [Windows.Shell.WindowChrome]::GetWindowChrome($window).Clone()); $XC.WindowStyle = $window.WindowStyle
-        $XK.Background = [Windows.Media.Brushes]::Black
-        foreach ($w in $XW, $XC, $XK) { $w.Show(); $w.Hide() } } { $true }
-    $script:Bg = $null
-    foreach ($round in 1..2) {
-        & $add "x_a$round" { $window.WindowState = 'Normal'; $window.Show(); [Heart]::FramesOn() } $five
-        & $add "x_b$round" { & $say 'A app'; if ($script:MapPulse) { $MapPulse.BeginAnimation([Windows.Media.Brush]::OpacityProperty, $null) } else { Write-Host '  no pulse brush' }; [Heart]::FramesOn() } $five
-        & $add "x_c$round" { & $say 'B no pulse'; Show-MainTab 'log'; [Heart]::FramesOn() } $five
-        & $add "x_d$round" { & $say 'C no map'; $script:Bg = $window.Content.Children | Where-Object { $_.Name -eq 'MainCard' } | ForEach-Object { $_.Child.Children[0] }; $Bg.Visibility = 'Collapsed'; [Heart]::FramesOn() } $five
-        & $add "x_e$round" { & $say 'D no background'; $script:Bar = Find 'BusyBar'; $script:BarW = $Bar.Width; $script:Kids = @($Bar.Child.Background); $Bar.Child.Background = [Windows.Media.Brushes]::Gray; [Heart]::FramesOn() } $five
-        & $add "x_f$round" { & $say 'E plain bar'; $Bar.Child.Background = $Kids[0]; $Bg.Visibility = 'Visible'; $Bg.CacheMode = $null; [Heart]::FramesOn() } $five
-        & $add "x_g$round" { & $say 'F background not kept'; $Bg.CacheMode = New-Object Windows.Media.BitmapCache; $window.WindowState = 'Minimized'; $XW.Show(); [Heart]::FramesOn() } $five
-        & $add "x_h$round" { & $say 'G dot'; $XW.Hide(); $window.WindowState = 'Normal'; Show-MainTab 'map'; if ($script:MapPulse) { Start-MapAnim $script:MapPulse ([Windows.Media.Brush]::OpacityProperty) 1 0.25 1200 0 -Forever -Reverse -Linear } } { $true }
-    }
-    & $add 'x_last' { [Heart]::Paused = $false; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20) } { $true }
-    & $add 'x_end' { $script:Finish.Invoke() } { $true }
-}
+    # with the bench itself quiet: its knocking and its own timer run on the same thread
+    [Heart]::Paused = $true; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(500); Start-SshLanBusyMotion; [Heart]::FramesOn() } { ([Heart]::Now - $script:T0) -gt 10000 }
 & $add 'open_scan_window' {
-    $fr = [Heart]::FramesOff(); $R['frame_p95_ms'] = [Math]::Round($fr[1], 1); $R['frame_p50_ms'] = [Math]::Round($fr[0], 1); $pc = [Heart]::Pictures(); $R['picture_p50_ms'] = [Math]::Round($pc[0], 1); $R['picture_p95_ms'] = [Math]::Round($pc[1], 1); $R['frame_count'] = $fr[2]
-    Stop-SshLanBusyMotion; & $script:Press (Find 'BtnLanScan')
+    $fr = [Heart]::FramesOff(); $R['frame_p95_ms'] = [Math]::Round($fr[1], 1); $R['frame_p50_ms'] = [Math]::Round($fr[0], 1); $pc = [Heart]::Pictures(); $R['picture_p50_ms'] = [Math]::Round($pc[0], 1); $R['picture_p95_ms'] = [Math]::Round($pc[1], 1); $R['frame_count'] = $fr[2]; Write-Host "  frames: $([Heart]::Late())"
+    [Heart]::Paused = $false; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20); Stop-SshLanBusyMotion; & $script:Press (Find 'BtnLanScan')
 } { $script:ScanWin -and $script:ScanWin.IsLoaded -and $script:ScanWin.Content.ActualWidth -gt 0 }
 & $add 'scan_window_idle' { } { & $script:Idle } 90000
 & $add 'scan_window_rows' { (Find-Scan 'HostGrid').ItemsSource = $script:FakeRows } { ([Heart]::Now - $script:T0) -gt 500 }

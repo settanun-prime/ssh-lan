@@ -1,8 +1,6 @@
 # The app is Windows PowerShell 5.1 + WPF, so the tests need a real Windows machine.
 name: windows-tests
 on:
-  push:
-    branches-ignore: [main]
   pull_request:
   workflow_dispatch:
 permissions:

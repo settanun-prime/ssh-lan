@@ -311,11 +311,9 @@
 
     <Border x:Name="MainCard">
       <Grid ClipToBounds="True">
-        <!-- the background: a gradient and two soft glows, kept as one picture. Without the cache every small movement on the window
-             (a pulse on the map, the progress bar) painted all three again underneath it. The glows are still: one that breathes
-             makes the whole window redraw all day -->
+        <!-- the background: a gradient and two soft glows. They are still: one that breathes makes the whole window redraw all day.
+             (Keeping them as one picture with BitmapCache was tried and measured: it dropped more frames, not fewer) -->
         <Grid IsHitTestVisible="False" ClipToBounds="True">
-          <Grid.CacheMode><BitmapCache/></Grid.CacheMode>
           <Rectangle>
             <Rectangle.Fill>
               <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">

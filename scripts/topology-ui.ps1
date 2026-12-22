@@ -221,16 +221,10 @@ $script:MapNodeEnter = [Windows.Input.MouseEventHandler]{ param($s) Start-MapHov
 $script:MapNodeLeave = [Windows.Input.MouseEventHandler]{ Stop-MapHover }
 $script:MapNodeClick = [Windows.Input.MouseButtonEventHandler]{ param($s) Select-MapNode ([string]$s.Tag) }
 
-# a device: icon, name, address, audit dot, online pulse. Tiles in the group view are smaller
-function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
+# what is written on a device: icon, name, address
+function New-MapNodeFace($Node, $Place) {
     $small = [bool]$Place.Small
     $tile = [bool]$Place.Tile
-    $b = [Windows.Controls.Border]::new()
-    $b.Width = $Place.W; $b.Height = $Place.H; $b.CornerRadius = [Windows.CornerRadius]::new($(if ($small) { 8 } else { 12 }))
-    $b.Background = New-MapBrush $(if ($Node.IsSelf) { '#1C2540' } else { '#151C2C' })
-    $b.BorderThickness = [Windows.Thickness]::new(1)
-    $b.BorderBrush = New-MapBrush $(if ($script:MapSelected -eq $Node.Key) { '#F5C451' } elseif ($Node.Color -eq 'red') { '#7F2D33' } else { '#2A3348' })
-    $b.Cursor = [Windows.Input.Cursors]::Hand; $b.Tag = $Node.Key
     $grid = [Windows.Controls.Grid]::new()
     if ($small) {
         # glyph, then "name  os · age" trimmed to the room left; the state dot sits at the right edge
@@ -259,6 +253,20 @@ function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
         }
         [void]$grid.Children.Add($st)
     }
+    return , $grid
+}
+
+# a device: icon, name, address, audit dot, online pulse. Tiles in the group view are smaller
+function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
+    $small = [bool]$Place.Small
+    $tile = [bool]$Place.Tile
+    $b = [Windows.Controls.Border]::new()
+    $b.Width = $Place.W; $b.Height = $Place.H; $b.CornerRadius = [Windows.CornerRadius]::new($(if ($small) { 8 } else { 12 }))
+    $b.Background = New-MapBrush $(if ($Node.IsSelf) { '#1C2540' } else { '#151C2C' })
+    $b.BorderThickness = [Windows.Thickness]::new(1)
+    $b.BorderBrush = New-MapBrush $(if ($script:MapSelected -eq $Node.Key) { '#F5C451' } elseif ($Node.Color -eq 'red') { '#7F2D33' } else { '#2A3348' })
+    $b.Cursor = [Windows.Input.Cursors]::Hand; $b.Tag = $Node.Key
+    $grid = New-MapNodeFace $Node $Place
     # audit result in the corner
     $dot = [Windows.Shapes.Ellipse]::new()
     $dot.Width = 10; $dot.Height = 10; $dot.Fill = New-MapBrush $script:MapColor[[string]$Node.Color]
@@ -1336,6 +1344,8 @@ $script:MapWarm = {
     param($What)
     if (-not $script:MapWin -or $script:MapDrawQ -or $script:MapEls.Count) { return }
     $script:MapInto = [Windows.Controls.Canvas]::new()
+    $warm = [pscustomobject]@{ Key = 'warm'; Label = 'x'; Name = 'x'; Ip = ''; Kind = 'computer'; Color = 'gray'; Online = $false; InLan = $true; TsIps = @() }
+    $spot = @{ X = 0; Y = 0; W = 120; H = 90 }
     try {
         switch ($What) {
             'text' { $t = New-MapText 'ก' 12 '#8F9BB3' -Bold; $t.Margin = '14,7,0,0'; $t = New-MapText ([string][char]0xE774) 20 '#8FB8FF' -Glyph; $t.HorizontalAlignment = 'Center' }
@@ -1351,7 +1361,8 @@ $script:MapWarm = {
             'line' { $l = [Windows.Shapes.Line]::new(); $l.X1 = 1; $l.StrokeThickness = 2; $l.StrokeDashArray = New-MapDash '1,4'; $l.Stroke = New-MapBrush '#8F9BB3'; Add-MapChild $l 0 0 1 }
             'anchors' { Add-MapAnchors @{ internet = @{ X = 0; Y = 0; W = 9; H = 9 }; router = @{ X = 0; Y = 0; W = 9; H = 9 } } }
             'edge' { Add-MapEdge @{ Style = 'unknown'; X1 = 0; Y1 = 0; X2 = 9; Y2 = 9; Points = @(@(0, 0), @(9, 9)) } 0 $true }
-            'node' { Add-MapNode ([pscustomobject]@{ Key = 'warm'; Label = 'x'; Name = 'x'; Ip = ''; Kind = 'computer'; Color = 'gray'; Online = $false; InLan = $true; TsIps = @() }) @{ X = 0; Y = 0; W = 120; H = 90 } 0 $true }
+            'face' { [void](New-MapNodeFace $warm $spot) }
+            'node' { Add-MapNode $warm $spot 0 $true }
         }
     } catch { } finally { $script:MapInto = $null; $script:MapEls.Remove('warm'); $script:MapPos.Remove('warm') }
 }
@@ -1362,7 +1373,7 @@ function Start-MapFirstScan {
     (Find-Map 'MapEmpty').Visibility = 'Visible'
     Add-UiLater { if ($script:MapWin) { Start-MapLoadMotion } }
     Add-UiLater { if ($script:MapWin -and -not $script:MapPs) { Start-MapRefresh $script:MapDevices } }
-    foreach ($w in 'text', 'motion', 'shape', 'box', 'line', 'anchors', 'edge', 'node') { Add-UiLater $script:MapWarm $w }
+    foreach ($w in 'text', 'motion', 'shape', 'box', 'line', 'anchors', 'edge', 'face', 'node') { Add-UiLater $script:MapWarm $w }
 }
 
 # the worker's part: rows -> model, signature and layout, so the window's thread only draws

@@ -1,8 +1,6 @@
 # Measures the app on real Windows, main first and this branch after it on the same machine, and fails when a threshold is missed.
 name: windows-perf
 on:
-  push:
-    branches-ignore: [main]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -12,7 +10,7 @@ jobs:
     runs-on: windows-latest
     strategy:
       fail-fast: false
-      matrix: { kind: [launch, scan, ui] }
+      matrix: { kind: [launch, scan, ui], run: [1, 2, 3] }
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -27,4 +25,4 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File new\tests\perf\check.ps1 -Dir "$PWD\out" -Kind ${{ matrix.kind }}
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: 'perf-${{ matrix.kind }}', path: out }
+        with: { name: 'perf-${{ matrix.kind }}-${{ matrix.run }}', path: out }
