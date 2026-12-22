@@ -1,0 +1,21 @@
+name: probe-shots
+on: { push: { branches: ['claude/probe-shots'] } }
+permissions: { contents: read }
+jobs:
+  b:
+    runs-on: windows-latest
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5] } }
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\real\second-pc.ps1
+      - shell: powershell
+        env: { COMPlus_gcConcurrent: '1' }
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\shots" | Out-Null
+          $p = Start-Process powershell -PassThru -NoNewWindow -RedirectStandardOutput o.txt -RedirectStandardError e.txt -ArgumentList '-NoProfile','-STA','-ExecutionPolicy','Bypass','-File','tests\real\buttons.ps1','-AppRoot',"$PWD",'-Shots',"$env:RUNNER_TEMP\shots"
+          $null = $p.Handle; $size = 0; $quiet = 0; $t = 0
+          while (-not $p.HasExited) { Start-Sleep 5; $t += 5; $s = (Get-Item o.txt).Length; if ($s -ne $size) { if ($quiet -gt 60) { "#Q quiet $quiet s until $t s" }; $size = $s; $quiet = 0 } else { $quiet += 5 }
+            if ($quiet -ge 300) { "#H hung after $t s"; Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { "#W $($_.Id) $($_.ProcessName) $($_.MainWindowTitle) responding $($_.Responding) cpu $($_.CPU)" }; Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)" | ForEach-Object { "#C $($_.Name) $($_.CommandLine)" }; "#P cpu $($p.TotalProcessorTime)"; $p.Kill(); break } }
+          Get-Content o.txt -Encoding UTF8; Get-Content e.txt; "#E exit $($p.ExitCode) after $t s"
