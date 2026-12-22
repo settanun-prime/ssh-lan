@@ -29,6 +29,8 @@ fi
 umask 077
 mkdir -p "$HOME/.ssh"
 touch "$HOME/.ssh/authorized_keys"
+# a file someone edited by hand may end without a line break: two keys on one line let nobody in
+[ -z "$(tail -c1 "$HOME/.ssh/authorized_keys")" ] || echo >> "$HOME/.ssh/authorized_keys"
 grep -qxF "$PUB" "$HOME/.ssh/authorized_keys" || echo "$PUB" >> "$HOME/.ssh/authorized_keys"
 [ -f "$KEY.pub" ] || ssh-keygen -q -t ed25519 -N '' -f "$KEY"
 

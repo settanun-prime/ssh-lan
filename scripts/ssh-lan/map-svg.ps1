@@ -5,7 +5,8 @@
 
 function ConvertTo-SshLanSvgText([string]$Text) {
     if (-not $Text) { return '' }
-    return [System.Security.SecurityElement]::Escape($Text)
+    # characters XML has no place for (a device can call itself anything) would make the file unreadable
+    return [System.Security.SecurityElement]::Escape(($Text -replace '[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]', ''))
 }
 
 # one placeholder per real value, stable for the whole file: the same address is the same box every time it appears

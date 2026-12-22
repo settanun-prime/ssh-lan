@@ -107,6 +107,9 @@ function Add-SshLanKeyLine {
     $dir = Split-Path -Parent $Path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
     if ((Test-Path -LiteralPath $Path) -and (Select-String -LiteralPath $Path -SimpleMatch $Key -Quiet)) { return $false }
+    # a file someone edited by hand may end without a line break: two keys on one line let nobody in
+    $was = if (Test-Path -LiteralPath $Path) { [IO.File]::ReadAllText($Path) } else { '' }
+    if ($was -and -not $was.EndsWith("`n")) { $Key = "`r`n$Key" }
     Add-Content -LiteralPath $Path -Value $Key -Encoding ascii
     return $true
 }
@@ -986,11 +989,11 @@ function Invoke-SshLanPair {
 `$ProgressPreference='SilentlyContinue'; `$k='$pub'; `$adm=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 `$f=if(`$adm){Join-Path `$env:ProgramData 'ssh\administrators_authorized_keys'}else{Join-Path `$env:USERPROFILE '.ssh\authorized_keys'}
 New-Item -Force -ItemType Directory (Split-Path `$f)|Out-Null
-if(-not(Test-Path `$f) -or -not(Select-String -LiteralPath `$f -SimpleMatch -Quiet `$k)){Add-Content -LiteralPath `$f -Value `$k -Encoding ascii}
+if(-not(Test-Path `$f) -or -not(Select-String -LiteralPath `$f -SimpleMatch -Quiet `$k)){if((Test-Path `$f) -and [IO.File]::ReadAllText(`$f) -match '[^\n]\z'){`$k=[Environment]::NewLine+`$k}; Add-Content -LiteralPath `$f -Value `$k -Encoding ascii}
 if(`$adm){icacls `$f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'|Out-Null}
 "@)
     } else {
-        $remote = "umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; grep -qxF '$pub' ~/.ssh/authorized_keys || echo '$pub' >> ~/.ssh/authorized_keys"
+        $remote = "umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; tail -c1 ~/.ssh/authorized_keys | grep -q . && echo >> ~/.ssh/authorized_keys; grep -qxF '$pub' ~/.ssh/authorized_keys || echo '$pub' >> ~/.ssh/authorized_keys"
     }
 
     Write-Host 'ใส่รหัสผ่านของเครื่องปลายทางในหน้าต่างที่เปิดขึ้น (โปรแกรมนี้ไม่เห็นรหัสผ่าน)'
@@ -1281,8 +1284,10 @@ function Invoke-SshLanNative([string]$Exe, [string[]]$ArgList, [int]$TimeoutMs =
         $outTask = $p.StandardOutput.ReadToEndAsync()
         $errTask = $p.StandardError.ReadToEndAsync()
         if (-not $p.WaitForExit($TimeoutMs)) { try { $p.Kill() } catch { } }
-        $err = [string]$errTask.Result
-        $text = [string]$outTask.Result
+        # a program it left running can hold the pipes open after it has ended: what has not come by now is not waited for
+        try { [void][Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask, $errTask), 3000) } catch { }
+        $err = $(if ($errTask.IsCompleted) { [string]$errTask.Result } else { '' })
+        $text = $(if ($outTask.IsCompleted) { [string]$outTask.Result } else { '' })
         try { if ($p.HasExited) { $global:SshLanNativeExit = $p.ExitCode } } catch { }
         # stderr is sometimes the answer itself (ssh explains why it refused), so a caller can ask for it
         if ($WithError -and $err) { $text = ($text + "`n" + $err).Trim() }
@@ -2058,6 +2063,8 @@ function Invoke-SshLanRemote([string]$Target, [string]$Command) {
         $opts += @('-o', 'StrictHostKeyChecking=accept-new', '-o', 'IdentitiesOnly=yes', '-i', $key)
     }
     if (-not (Test-Path -LiteralPath $ssh)) { throw 'ไม่พบโปรแกรม ssh ติดตั้ง OpenSSH Client ที่ การตั้งค่า > ระบบ > ฟีเจอร์เสริม' }
+    # Windows PowerShell drops the double quotes inside an argument: without this, dir "C:\Program Files" arrives as two folders
+    $Command = $Command -replace '(\\*)"', '$1$1\"'
     & $ssh @opts $Target $Command 2>&1 | ForEach-Object { Write-Host "  $_" }
     $code = $LASTEXITCODE
     # 255 is ssh's own: it never got in, or the line was cut. Anything else is the answer of the command itself

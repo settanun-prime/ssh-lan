@@ -814,7 +814,7 @@ win_push_script() {
 $ProgressPreference='SilentlyContinue'; $k='__KEY__'; $adm=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $f=if($adm){Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'}else{Join-Path $env:USERPROFILE '.ssh\authorized_keys'}
 New-Item -Force -ItemType Directory (Split-Path $f)|Out-Null
-if(-not(Test-Path $f) -or -not(Select-String -LiteralPath $f -SimpleMatch -Quiet $k)){Add-Content -LiteralPath $f -Value $k -Encoding ascii}
+if(-not(Test-Path $f) -or -not(Select-String -LiteralPath $f -SimpleMatch -Quiet $k)){if((Test-Path $f) -and [IO.File]::ReadAllText($f) -match '[^\n]\z'){$k=[Environment]::NewLine+$k}; Add-Content -LiteralPath $f -Value $k -Encoding ascii}
 if($adm){icacls $f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F'|Out-Null}
 PS
 }
@@ -888,7 +888,7 @@ cmd_pair() {
     remote="powershell -NoProfile -EncodedCommand $(b64_utf16 "$(win_push_script "$pub")")"
   else
     echo '  เครื่องปลายทาง: Linux / macOS'
-    remote="umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; grep -qxF '$pub' ~/.ssh/authorized_keys || echo '$pub' >> ~/.ssh/authorized_keys"
+    remote="umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; tail -c1 ~/.ssh/authorized_keys | grep -q . && echo >> ~/.ssh/authorized_keys; grep -qxF '$pub' ~/.ssh/authorized_keys || echo '$pub' >> ~/.ssh/authorized_keys"
   fi
 
   echo '  ใส่รหัสผ่านของเครื่องปลายทางเมื่อถูกถาม (สคริปต์นี้ไม่เห็นรหัสผ่าน)'

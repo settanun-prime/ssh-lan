@@ -18,7 +18,8 @@ function Find-SshLanIgd([int]$TimeoutMs = 2000) {
             $from = New-Object Net.IPEndPoint ([Net.IPAddress]::Any), 0
             try { $data = $u.Receive([ref]$from) } catch { break }
             $text = [Text.Encoding]::ASCII.GetString($data)
-            if ($text -match '(?im)^LOCATION:\s*(\S+)') { return $Matches[1] }
+            # only an address on the device that answered: anything else on the network could send this PC anywhere
+            if ($text -match '(?im)^LOCATION:\s*(http://\S+)') { $at = $Matches[1]; try { if (([Uri]$at).Host -eq $from.Address.ToString()) { return $at } } catch { } }
         }
         return $null
     } catch { return $null } finally { $u.Close() }
@@ -67,7 +68,7 @@ function New-SshLanIgdSoap([hashtable]$Control, [int]$TimeoutSec = 5) {
 function Remove-SshLanIgdMapping([scriptblock]$Soap, [int]$External, [string]$Protocol) {
     if (-not $Soap) { return $false }
     try {
-        & $Soap 'DeletePortMapping' @{ NewRemoteHost = ''; NewExternalPort = $External; NewProtocol = $Protocol }
+        $null = & $Soap 'DeletePortMapping' @{ NewRemoteHost = ''; NewExternalPort = $External; NewProtocol = $Protocol }
         return $true
     } catch { return $false }
 }
@@ -85,7 +86,7 @@ function Add-SshLanIgdMapping([scriptblock]$Soap, $Mapping) {
     $client = [string]$Mapping.internalClient
     if ($external -lt 1 -or $internal -lt 1 -or -not $protocol -or -not $client) { return $false }
     try {
-        & $Soap 'AddPortMapping' @{
+        $null = & $Soap 'AddPortMapping' @{
             NewRemoteHost = ''
             NewExternalPort = $external
             NewProtocol = $protocol
@@ -197,7 +198,8 @@ function Invoke-SshLanExitNodeProbe([string]$ExitNode, [string]$PublicIp, [int[]
     if (-not $Tailscale) {
         $exe = Get-SshLanTailscaleExe
         if (-not $exe) { throw 'ไม่พบ Tailscale บนเครื่องนี้' }
-        $Tailscale = { & $exe @args 2>&1 | Out-Null }.GetNewClosure()
+        # a change Tailscale refused must not count as done: the knocks would come from inside and say every port is open
+        $Tailscale = { $ErrorActionPreference = 'Continue'; $said = (& $exe @args 2>&1 | Out-String).Trim(); if ($LASTEXITCODE) { throw "Tailscale: $said" } }.GetNewClosure()
     }
     if (-not $Knock) { $Knock = { param($ip, $port) Test-SshLanPort $ip $port 3000 } }
     try {
@@ -205,7 +207,9 @@ function Invoke-SshLanExitNodeProbe([string]$ExitNode, [string]$PublicIp, [int[]
         if ($SettleMs -gt 0) { Start-Sleep -Milliseconds $SettleMs }
         return @(foreach ($p in $Ports) { @{ port = $p; open = [bool](& $Knock $PublicIp $p) } })
     } finally {
-        & $Tailscale set "--exit-node=$previous"
+        # left behind, all this PC's traffic would keep going out through the phone: try again, then say how to undo it by hand
+        try { & $Tailscale set "--exit-node=$previous" }
+        catch { Start-Sleep -Seconds 2; try { & $Tailscale set "--exit-node=$previous" } catch { throw "คืนทางออกอินเทอร์เน็ตเดิมไม่ได้ เปิดแอป Tailscale แล้วเลือก Exit node เป็น $(if ($previous) { $previous } else { 'None' }) ($($_.Exception.Message))" } }
     }
 }
 

@@ -86,7 +86,7 @@ function Get-SshLanAliveAddresses([string[]]$Ips, [int]$Ms = 900) {
 # everything the verdict needs, measured now
 function Get-SshLanPathFacts([string]$Ip) {
     # the router this PC really uses: the default route with the lowest metric
-    $gw = [string](@(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric |
+    $gw = [string](@(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric } |
             ForEach-Object { $_.NextHop } | Where-Object { $_ -and $_ -ne '0.0.0.0' })[0])
     $self = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue).IPAddress
     # controls: devices seen recently on this network, other than this PC, the router and the target
