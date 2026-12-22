@@ -93,7 +93,7 @@ function Step([string]$Screen, [string]$Button, [string]$Did, [scriptblock]$Do, 
 }
 
 # --- the main window ---
-Step 'หน้าหลัก' '-' 'เปิดแอป สแกนรอบแรกเสร็จเอง' { } { Want (@($script:MapDevices).Count -gt 0) 'nothing found'; Want ((Find 'IpLine').Text -match '^\d+\.') 'no address in the header'; "$(@($script:MapDevices).Count) เครื่อง" } { $script:MapData -and (Quiet) } 120
+Step 'หน้าหลัก' '-' 'เปิดแอป สแกนรอบแรกเสร็จเอง' { } { Want (@($script:MapDevices).Count -gt 0) 'nothing found'; Want ((Find 'IpLine').Text -match '^\d+\.') 'no address in the header'; Want ([Windows.Controls.ToolTipService]::GetShowDuration((Find 'BtnTest')) -le 60000) 'a tooltip without an end stops every timer of the window (.NET 4.8.1)'; "$(@($script:MapDevices).Count) เครื่อง" } { $script:MapData -and (Quiet) } 120
 Step 'หน้าหลัก' 'TabLog' 'ดูหน้าผลลัพธ์' { Btn (Find 'TabLog') } { Want ((Find 'LogScroll').IsVisible) 'the log is not showing' }
 Step 'หน้าหลัก' 'TabMap' 'กลับมาที่แผนผัง' { Btn (Find 'TabMap') } { Want ((Find 'MapHost').IsVisible) 'the map is not showing' }
 Step 'หน้าหลัก' 'BtnPrimary,SubnetBox' 'เปิดรับ SSH เฉพาะวงที่เลือก' { (Find 'SubnetBox').SelectedIndex = 0; $script:Cidr = ("$((Find 'SubnetBox').SelectedItem)" -split ' ')[0]; Btn (Find 'BtnPrimary') } {

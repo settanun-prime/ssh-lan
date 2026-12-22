@@ -7,6 +7,11 @@ Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase,System
 . (Join-Path $PSScriptRoot 'ssh-lan-common.ps1')
 . (Get-SshLanMainScript)
 
+# On a Windows with .NET 4.8.1 (Windows 11) a tooltip has no end, and the timer WPF keeps for it is so long that its number wraps round: WPF then takes
+# it for the next one due and every other timer of the window stands still. The mouse on a button was enough to stop a scan or a pairing half way.
+# So a tooltip here goes away by itself after half a minute
+[Windows.Controls.ToolTipService]::ShowDurationProperty.OverrideMetadata([Windows.FrameworkElement], [Windows.FrameworkPropertyMetadata]::new(30000))
+
 $root = Get-SshLanPackageRoot
 $settings = Get-SshLanSettings
 $script:Busy = $false
