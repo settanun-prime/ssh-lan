@@ -31,7 +31,7 @@ public static class Heart {
   public static double[] FramesOff() { CompositionTarget.Rendering -= Frame; var a = Frames.OrderBy(x => x).ToArray(); return a.Length == 0 ? new double[] { 0, 0, 0 } : new double[] { a[a.Length / 2], a[(int)((a.Length - 1) * 0.95)], a.Length }; }
 }
 '@
-$R = [ordered]@{}
+$R = [ordered]@{ render_tier = [Windows.Media.RenderCapability]::Tier -shr 16 }
 $script:Shot = {
     param($Win, $Name)
     if (-not $Shots -or -not $Win) { return }
@@ -83,12 +83,6 @@ $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name;
     $script:RT = New-Object Windows.Threading.DispatcherTimer; $script:RT.Interval = [TimeSpan]::FromMilliseconds(16)
     $script:RT.Add_Tick({ $script:RN++; $window.Width = 1280 - 8 * [Math]::Min($script:RN, 40 - $script:RN); if ($script:RN -ge 40) { $script:RT.Stop() } }); $script:RT.Start()
 } { $script:RN -ge 40 -and -not $script:MapDrawQ -and ([Heart]::Now - $script:T0) -gt 1500 }
-# the best this machine can do: the same count on a window with nothing in it
-& $add 'frames_empty' {
-    $script:EW = New-Object Windows.Window; $script:EW.Width = 300; $script:EW.Height = 200; $script:EW.ShowInTaskbar = $false; $script:EW.Show()
-    $window.Hide(); [Heart]::FramesOn()
-} { ([Heart]::Now - $script:T0) -gt 3000 }
-& $add 'frames_back' { $fr = [Heart]::FramesOff(); $R['frame_empty_p95_ms'] = [Math]::Round($fr[1], 1); $R['frame_empty_p50_ms'] = [Math]::Round($fr[0], 1); $script:EW.Close(); $window.Show() } { ([Heart]::Now - $script:T0) -gt 1500 }
 & $add 'idle' { $script:Cpu0 = (Get-Process -Id $PID).TotalProcessorTime.TotalMilliseconds; $script:C0 = [Heart]::Now } { ([Heart]::Now - $script:T0) -gt 5000 }
 & $add 'frames' {
     $R['idle_cpu_pct_of_core'] = [Math]::Round(100 * ((Get-Process -Id $PID).TotalProcessorTime.TotalMilliseconds - $script:Cpu0) / ([Heart]::Now - $script:C0), 1)
@@ -147,5 +141,11 @@ $script:Drive.Add_Tick({
         $script:Cur = $null
     } catch { Write-Host "[!] $($script:Cur.Name): $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)"; $R["$($script:Cur.Name)_error"] = $_.Exception.Message; $script:Cur = $null }
 })
+# the best this machine can do: the same frame count on a window with nothing in it, before the app starts
+$ew = New-Object Windows.Window; $ew.Width = 300; $ew.Height = 200; $ew.ShowInTaskbar = $false; $ew.Show()
+$pump = New-Object Windows.Threading.DispatcherFrame
+$et = New-Object Windows.Threading.DispatcherTimer; $et.Interval = [TimeSpan]::FromSeconds(3)
+$et.Add_Tick({ $et.Stop(); $fr = [Heart]::FramesOff(); $R['frame_empty_p50_ms'] = [Math]::Round($fr[0], 1); $R['frame_empty_p95_ms'] = [Math]::Round($fr[1], 1); $pump.Continue = $false })
+$et.Start(); [Heart]::FramesOn(); [Windows.Threading.Dispatcher]::PushFrame($pump); $ew.Close()
 $script:Drive.Start()
 . (Join-Path $AppRoot 'scripts\app.ps1')

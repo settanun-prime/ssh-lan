@@ -1,6 +1,6 @@
 ﻿# Reads the measurements, prints them beside the limit each one has to meet, and fails when one is missed.
 # The limits come from published guidance and were fixed before any tuning; where each comes from is in docs/PERFORMANCE.md
-param([Parameter(Mandatory)][string]$Dir)
+param([Parameter(Mandatory)][string]$Dir, [Parameter(Mandatory)][ValidateSet('launch', 'scan', 'ui')][string]$Kind)
 $ErrorActionPreference = 'Stop'
 $new = @{}; $old = @{}
 foreach ($f in Get-ChildItem -LiteralPath $Dir -Filter *.json) {
@@ -25,14 +25,17 @@ $limits = [ordered]@{
 $bad = 0
 '{0,-28} {1,9} {2,9} {3,9}' -f 'measured', 'before', 'after', 'limit'
 foreach ($k in $limits.Keys) {
-    if (-not $new.ContainsKey($k)) { continue }
+    $of = if ($k -eq 'launch_window_ms') { 'launch' } elseif ($k -in 'scan_total_ms', 'own_net_scan_ms', 'scan_first_rows_ms') { 'scan' } else { 'ui' }
+    if ($of -ne $Kind) { continue }
+    # a number that is not there was not measured, and that is not a pass
+    if (-not $new.ContainsKey($k)) { $bad++; "NOT MEASURED: $k"; continue }
     $ok = [double]$new[$k] -le $limits[$k]
     if (-not $ok) { $bad++ }
     '{0,-28} {1,9} {2,9} {3,9}  {4}' -f $k, $old[$k], $new[$k], $limits[$k], $(if ($ok) { 'ok' } else { 'MISSED' })
 }
 foreach ($k in $new.Keys | Sort-Object) { if (-not $limits.Contains($k)) { '{0,-28} {1,9} {2,9}' -f $k, $old[$k], $new[$k] } }
 foreach ($k in $new.Keys) { if ($k -like '*_error' -or $k -like '*_timeout') { $bad++; "STEP FAILED: $k $($new[$k])" } }
-if ($new.ContainsKey('range_box_works') -and -not $new['range_box_works']) { $bad++; 'FAILED: the range box is ignored' }
-if ($new.ContainsKey('scan_found') -and $new['scan_found'] -lt 30) { $bad++; "FAILED: the scan found $($new['scan_found']) of 30 machines with their banner and web page" }
+if ($Kind -eq 'ui' -and -not $new['range_box_works']) { $bad++; 'FAILED: the range box is ignored' }
+if ($Kind -eq 'scan' -and [int]$new['scan_found'] -lt 30) { $bad++; "FAILED: the scan found $($new['scan_found']) of 30 machines with their banner and web page" }
 "$bad missed"
 exit $(if ($bad) { 1 } else { 0 })
