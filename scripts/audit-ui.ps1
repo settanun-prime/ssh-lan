@@ -518,5 +518,6 @@ function Show-AuditWindow([object[]]$Devices) {
         $script:AuditWin = $null
     })
     $script:AuditWin.Add_Loaded({ Start-AuditRun $script:AuditDevices })
-    $script:AuditWin.Show()
+    # shown in a turn of its own: loading and showing in one go held the main window still for both
+    Add-UiLater { if ($script:AuditWin) { $script:AuditWin.Show() } }
 }

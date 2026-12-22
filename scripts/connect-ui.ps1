@@ -172,37 +172,55 @@ function New-InvitePackage {
     }
 }
 
-# $Page = 'invite', 'password' or 'key'. $Node = the machine chosen on the map, $User = the name to log in with there
+# $Page = 'invite', 'password' or 'key'. $Node = the machine chosen on the map, $User = the name to log in with there.
+# Built in turns of its own (load, buttons, page, show), so the main window never stands still for the whole of it
 function Show-ConnectWindow([string]$Page = 'invite', $Node = $null, [string]$User = '') {
-    if (-not $script:ConnectWin) {
-        $res = [regex]::Match($markup, '(?s)<Window\.Resources>.*?</Window\.Resources>').Value
-        $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ssh-lan-connect.xaml'), [Text.Encoding]::UTF8).Replace('<!--RESOURCES-->', $res)
-        $reader = [Xml.XmlReader]::Create([IO.StringReader]::new($text))
-        try { $script:ConnectWin = [Windows.Markup.XamlReader]::Load($reader) } finally { $reader.Dispose() }
-        if ($window.IsLoaded) { $script:ConnectWin.Owner = $window }
-        if ($window.Icon) { $script:ConnectWin.Icon = $window.Icon }
-        $script:ConnectWin.MaxHeight = [Math]::Min(820, [Windows.SystemParameters]::WorkArea.Height - 20)
-        $script:PairNode = $null; $script:KeyOwn = ''; $script:KeyBundle = ''; $script:KeyAutoTarget = ''; $script:KeyAsked = $false
-        foreach ($p in 'Invite', 'Password', 'Key') { (Find-Connect "ConTab$p").Tag = $p; (Find-Connect "ConTab$p").Add_Click({ param($s) Show-ConnectPage $s.Tag }) }
-        (Find-Connect 'BtnInvite').Add_Click({ Start-Invite })
-        (Find-Connect 'BtnStopInvite').Add_Click({ Stop-Invite; Add-Log 'หยุดเชิญแล้ว ปิดลิงก์และไฟร์วอลล์แล้ว' })
-        (Find-Connect 'BtnCopyInvite').Add_Click({ Copy-Text (Find-Connect 'InviteUrl').Text 'คัดลอกลิงก์เชิญแล้ว วางส่งให้เครื่องนั้นได้เลย' })
-        (Find-Connect 'BtnCopySh').Add_Click({ Copy-Text (Find-Connect 'InviteSh').Text 'คัดลอกคำสั่งแล้ว วางใน Terminal ของเครื่องนั้น' })
-        (Find-Connect 'BtnInvitePkg').Add_Click({ New-InvitePackage })
-        (Find-Connect 'BtnPair').Add_Click({ Start-ConnectPair })
-        (Find-Connect 'PairBox').Add_PreviewKeyDown({ param($s, $e) if ("$($e.Key)" -eq 'Return') { $e.Handled = $true; Start-ConnectPair } })
-        (Find-Connect 'BtnClose').Add_Click({ $script:ConnectWin.Close() })
-        Initialize-KeyPage
-        $script:ConnectWin.Add_Closed({ Stop-Invite; $script:ConnectWin = $null; [void]$window.Activate() })
-        $script:ConnectWin.Show()
+    $script:ConnectAsk = @{ Page = $Page; Node = $Node; User = $User }
+    if ($script:ConnectWin) {
+        # pressed again while it is still opening: the last ask wins
+        if (-not $script:ConnectWin.IsLoaded) { return }
+        if ("$($script:ConnectWin.WindowState)" -eq 'Minimized') { $script:ConnectWin.WindowState = 'Normal' }
+        Enter-ConnectPage; Enter-ConnectWindow
+        return
     }
-    if ("$($script:ConnectWin.WindowState)" -eq 'Minimized') { $script:ConnectWin.WindowState = 'Normal' }
-    [void]$script:ConnectWin.Activate()
-    if ($Node) {
-        $script:PairNode = $Node
-        (Find-Connect 'PairBox').Text = "$User@$($Node.Ip)"
+    $res = [regex]::Match($markup, '(?s)<Window\.Resources>.*?</Window\.Resources>').Value
+    $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ssh-lan-connect.xaml'), [Text.Encoding]::UTF8).Replace('<!--RESOURCES-->', $res)
+    $reader = [Xml.XmlReader]::Create([IO.StringReader]::new($text))
+    try { $script:ConnectWin = [Windows.Markup.XamlReader]::Load($reader) } finally { $reader.Dispose() }
+    if ($window.IsLoaded) { $script:ConnectWin.Owner = $window }
+    if ($window.Icon) { $script:ConnectWin.Icon = $window.Icon }
+    $script:ConnectWin.MaxHeight = [Math]::Min(820, [Windows.SystemParameters]::WorkArea.Height - 20)
+    $script:PairNode = $null; $script:KeyOwn = ''; $script:KeyBundle = ''; $script:KeyAutoTarget = ''; $script:KeyAsked = $false
+    Add-UiLater { Initialize-ConnectButtons }
+    Add-UiLater { Enter-ConnectPage }
+    Add-UiLater { $script:ConnectWin.Show(); Enter-ConnectWindow }
+}
+
+function Initialize-ConnectButtons {
+    foreach ($p in 'Invite', 'Password', 'Key') { (Find-Connect "ConTab$p").Tag = $p; (Find-Connect "ConTab$p").Add_Click({ param($s) Show-ConnectPage $s.Tag }) }
+    (Find-Connect 'BtnInvite').Add_Click({ Start-Invite })
+    (Find-Connect 'BtnStopInvite').Add_Click({ Stop-Invite; Add-Log 'หยุดเชิญแล้ว ปิดลิงก์และไฟร์วอลล์แล้ว' })
+    (Find-Connect 'BtnCopyInvite').Add_Click({ Copy-Text (Find-Connect 'InviteUrl').Text 'คัดลอกลิงก์เชิญแล้ว วางส่งให้เครื่องนั้นได้เลย' })
+    (Find-Connect 'BtnCopySh').Add_Click({ Copy-Text (Find-Connect 'InviteSh').Text 'คัดลอกคำสั่งแล้ว วางใน Terminal ของเครื่องนั้น' })
+    (Find-Connect 'BtnInvitePkg').Add_Click({ New-InvitePackage })
+    (Find-Connect 'BtnPair').Add_Click({ Start-ConnectPair })
+    (Find-Connect 'PairBox').Add_PreviewKeyDown({ param($s, $e) if ("$($e.Key)" -eq 'Return') { $e.Handled = $true; Start-ConnectPair } })
+    (Find-Connect 'BtnClose').Add_Click({ $script:ConnectWin.Close() })
+    Initialize-KeyPage
+    $script:ConnectWin.Add_Closed({ Stop-Invite; $script:ConnectWin = $null; [void]$window.Activate() })
+}
+
+function Enter-ConnectPage {
+    $ask = $script:ConnectAsk
+    if ($ask.Node) {
+        $script:PairNode = $ask.Node
+        (Find-Connect 'PairBox').Text = "$($ask.User)@$($ask.Node.Ip)"
         Set-PairNote ''
     }
-    Show-ConnectPage $Page
-    if ($Page -eq 'password') { [void](Find-Connect 'PairBox').Focus() }
+    Show-ConnectPage $ask.Page
+}
+
+function Enter-ConnectWindow {
+    [void]$script:ConnectWin.Activate()
+    if ($script:ConnectAsk.Page -eq 'password') { [void](Find-Connect 'PairBox').Focus() }
 }
