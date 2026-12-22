@@ -397,7 +397,7 @@ function Invoke-SshLanRemove {
     }
     # same any-address rules Harden strips; Windows can recreate OpenSSH-Server-* after an update
     Get-NetFirewallRule -Name '*OpenSSH-Server*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    Get-NetFirewallRule -Name 'sshd-lan', 'sshlan-keep-22' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    foreach ($n in 'sshd-lan', 'sshlan-keep-22') { Get-NetFirewallRule -Name $n -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
     Get-NetFirewallRule -Name 'sshlan-temp-22-*' -ErrorAction SilentlyContinue | ForEach-Object {
         $n = $_.Name
         Remove-NetFirewallRule -Name $n -ErrorAction SilentlyContinue

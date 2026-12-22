@@ -125,5 +125,5 @@ Assert-Equal $b2.Meta.User 'John Smith' 'a user name with a space comes through 
 Assert-Equal (Find-SshLanKeyInText "ssh-ed25519 $blob x@y`n# sshlan user=a%3Bb host=PC ip=192.168.1.9").Meta.User '' 'one that is no user name does not'
 Assert-Equal (Resolve-SshLanKeyTarget 'John Smith@192.168.1.9' '').User 'John Smith' 'and can be typed'
 $said = ''
-try { Invoke-SshLanPair -Target 'John Smith@127.0.0.9' } catch { $said = $_.Exception.Message }
-Assert-True ($said -match '22') "pairing takes it as well, and only finds nobody at that address: $said"
+try { Invoke-SshLanPair -Target 'John Smith@127.0.0.9' -Alias 'no good' } catch { $said = $_.Exception.Message }
+Assert-True ($said -match 'alias') "pairing by password takes it as well, and only turns the alias down: $said"
