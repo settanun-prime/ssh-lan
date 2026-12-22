@@ -28,6 +28,13 @@ public static class Heart {
       lock (Stacks) Stacks.Add(string.Format("{0:0} (waiting {1:0}) {2}", at, at - p, txt)); } });
     t.IsBackground = true; t.Priority = ThreadPriority.Highest; t.Start();
   }
+  static double opAt; static int og0, og1, og2; static long omem;
+  public static void Hook(Dispatcher d) {
+    var f = typeof(DispatcherOperation).GetField("_method", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+    d.Hooks.OperationStarted += (s, e) => { opAt = Now; og0 = GC.CollectionCount(0); og1 = GC.CollectionCount(1); og2 = GC.CollectionCount(2); };
+    d.Hooks.OperationCompleted += (s, e) => { double t = Now - opAt; if (t > 40) { var m = (Delegate)f.GetValue(e.Operation); lock (Stacks) Stacks.Add(string.Format("{0:0} (operation {1:0} ms) {2}.{3} {4} gc {5}/{6}/{7}", opAt, t, m.Method.DeclaringType.Name, m.Method.Name, e.Operation.Priority, GC.CollectionCount(0) - og0, GC.CollectionCount(1) - og1, GC.CollectionCount(2) - og2)); } };
+  }
+  static double renAt; public static void Lay(System.Windows.UIElement w) { w.LayoutUpdated += (s, e) => { double t = Now - opAt; if (t > 40) lock (Stacks) Stacks.Add(string.Format("{0:0} (layout done {1:0} ms into its operation)", Now, t)); }; CompositionTarget.Rendering += (s, e) => { double t = Now - opAt; if (t > 40) lock (Stacks) Stacks.Add(string.Format("{0:0} (rendering event {1:0} ms into its operation)", Now, t)); }; }
   public static string[] TakeStacks() { lock (Stacks) { var a = Stacks.ToArray(); Stacks.Clear(); return a; } }
   public static void Start(Dispatcher d) {
     var t = new Thread(() => { var ev = new AutoResetEvent(false);
@@ -139,6 +146,10 @@ if ($Now) {
     & $add 'open_ssh_dead' { & $script:Press (Find-Map 'BtnSideSsh') } { & $script:Idle }
     & $add 'diagnose_dead' { & $script:Press (Find-Map 'BtnSideDiagnose') } { & $script:Idle }
     & $add 'run_command_dead' { (Find-Map 'CmdBox').Text = 'hostname'; & $script:Press (Find-Map 'BtnRun') } { & $script:Idle }
+    foreach ($i in 1..7) {
+    & $add "rdiag$i" { & $script:Press (Find-Map 'BtnSideDiagnose') } { & $script:Idle }
+    & $add "rrun$i" { (Find-Map 'CmdBox').Text = 'hostname'; & $script:Press (Find-Map 'BtnRun') } { & $script:Idle }
+    }
     & $add 'invite_start' { & $script:Press (Find-Connect 'BtnInvite') } { $script:Invite -and (& $script:Idle) } 30000
     & $add 'shot_8' { & $script:Shot $script:ConnectWin 'connect-invite' } { $true }
     & $add 'invite_stop' { & $script:Press (Find-Connect 'BtnStopInvite') } { -not $script:Invite -and -not $script:InviteClosing -and (& $script:Idle) }
@@ -192,7 +203,7 @@ $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20)
 $script:Drive.Add_Tick({
     try {
         if (-not $window -or -not $window.IsLoaded) { return }
-        if (-not $script:LoadedAt) { $script:LoadedAt = [Diagnostics.Stopwatch]::GetTimestamp(); $script:LoadedH = [Heart]::Now; [Heart]::Start($window.Dispatcher); [Heart]::Watch($window.Dispatcher, [runspace]::DefaultRunspace)
+        if (-not $script:LoadedAt) { $script:LoadedAt = [Diagnostics.Stopwatch]::GetTimestamp(); $script:LoadedH = [Heart]::Now; [Heart]::Hook($window.Dispatcher); [Heart]::Lay($window); [Heart]::Start($window.Dispatcher); [Heart]::Watch($window.Dispatcher, [runspace]::DefaultRunspace)
         }
         # when the last control of the left panel can be read
         if (-not $R.Contains('controls_ready_ms') -and $script:LoadedAt) {
@@ -216,7 +227,7 @@ $script:Drive.Add_Tick({
         $s = [Heart]::Stats($script:T0, $now)
         if ($s[0] -gt 100) { Write-Host "  $($script:Cur.Name): held for $([int]$s[0]) ms, $([int]($s[3] - $script:LoadedH)) ms after the window loaded" }
         $st = [Heart]::TakeStacks()
-        if ($s[0] -gt 100) { foreach ($l in $st) { if ($l -match '^(\d+) (.*)$') { Write-Host "    at $([int]$Matches[1] - [int]$script:LoadedH) $($Matches[2])" } } }
+        if ($s[0] -gt 60) { foreach ($l in $st) { if ($l -match '^(\d+) (.*)$') { Write-Host "    at $([int]$Matches[1] - [int]$script:LoadedH) $($Matches[2])" } } }
         $R["$($script:Cur.Name)_block_ms"] = [int]$s[0]
         $R["$($script:Cur.Name)_p95_ms"] = [Math]::Round($s[1], 1)
         $R["$($script:Cur.Name)_total_ms"] = [int]($script:DoneAt - $script:T0)
