@@ -540,8 +540,6 @@ $window.Add_StateChanged({
 Set-ChromeRole
 # the map is the first thing the window shows
 Show-MapWindow @() (Find 'MapHost')
-# the first cable takes up to 0.2 s to get ready on a slow PC and needs no fonts, so it is done while nothing is on screen yet
-& $script:MapWarm 'edge'
 
 (Find 'BtnRemove').Add_Click({
     if (-not (Test-UiServer)) { return }

@@ -105,7 +105,7 @@ public static class SshLanDraw {
     // What a window draws with is loaded the first time it is used: fonts, the text engine, animations. After a fresh start of Windows that
     // was a freeze of half a second to two, just as the first machines came up. So it is all used once, on a picture nobody sees and on a
     // thread of its own, while the window is still being made
-    public static volatile bool FontsRead; public static readonly List<string> Marks = new List<string>(); static void Mark(string w) { lock (Marks) Marks.Add(System.Diagnostics.Stopwatch.GetTimestamp() + " " + w); }
+    public static volatile bool FontsRead;
     public static void ReadFonts(string table) {
         var t = new System.Threading.Thread(delegate() {
             try {
@@ -131,18 +131,16 @@ public static class SshLanDraw {
                 // one small picture after another: while one is made nothing else of WPF can draw, and all of it in one go was a freeze of up to 0.2 s
                 foreach (UIElement one in canvas.Children) { new System.Windows.Media.Imaging.RenderTargetBitmap(90, 90, 96, 96, PixelFormats.Pbgra32).Render(one); System.Threading.Thread.Sleep(2); }
             } catch { }
-            FontsRead = true; Mark("fonts");
+            FontsRead = true;
             // the table of machines, once the start is over: the first one that is opened loads 0.3 to 1 s of Windows' own code for tables
             try {
                 System.Threading.Thread.Sleep(4000);
-                Mark("parse"); var grid = (DataGrid)System.Windows.Markup.XamlReader.Parse(table); var rows = new List<object>();
+                var grid = (DataGrid)System.Windows.Markup.XamlReader.Parse(table); var rows = new List<object>();
                 for (int i = 0; i < 40; i++) { var row = new PSObject(); foreach (var name in new[] { "Dot", "Name", "Ip", "Mac", "Os", "Services", "Alias", "Note", "Evidence" }) row.Properties.Add(new PSNoteProperty(name, name == "Dot" ? "#4ADE80" : "x")); rows.Add(row); }
-                Mark("parsed"); grid.ItemsSource = rows; grid.Measure(new Size(700, 300)); Mark("measured"); grid.Arrange(new Rect(0, 0, 700, 300)); grid.UpdateLayout(); Mark("laid out");
-                // one row, not the whole table: the window cannot draw while a picture is made here, and all rows at once were a freeze of 0.2 s
-                var line = grid.ItemContainerGenerator.ContainerFromIndex(0) as Visual;
-                if (line != null) new System.Windows.Media.Imaging.RenderTargetBitmap(90, 30, 96, 96, PixelFormats.Pbgra32).Render(line);
+                grid.ItemsSource = rows; grid.Measure(new Size(700, 300)); grid.Arrange(new Rect(0, 0, 700, 300)); grid.UpdateLayout();
+                new System.Windows.Media.Imaging.RenderTargetBitmap(90, 90, 96, 96, PixelFormats.Pbgra32).Render(grid);
             } catch { }
-            Mark("drawn"); System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown();
+            System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown();
         });
         t.SetApartmentState(System.Threading.ApartmentState.STA); t.IsBackground = true; t.Priority = System.Threading.ThreadPriority.BelowNormal; t.Start();
     }

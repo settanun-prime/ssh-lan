@@ -915,7 +915,7 @@ function Show-MapSideNetwork($n) {
         $(if ($n.Clash) { @{ K = 'IP ชน'; V = $n.Clash; Dot = $script:MapColor['amber'] } })
         @{ K = 'วง IP'; V = $subnet; Mono = $true }
         @{ K = 'MAC'; V = $(if ($n.Mac) { $n.Mac + $(if ($n.RandomMac) { '  สุ่ม' }) } else { '' }); Copy = $n.Mac; Mono = $true }
-        @{ K = 'ต่อแบบ'; V = @{ wired = 'สายแลน'; wifi = 'Wi-Fi'; tailscale = 'Tailscale เท่านั้น'; unknown = '' }[$n.Link] }
+        @{ K = 'ต่อแบบ'; V = @{ wired = 'สายแลน'; wifi = 'Wi-Fi'; tailscale = 'Tailscale เท่านั้น'; unknown = '' }["$($n.Link)"] }
         @{ K = 'Tailscale'; V = $tsText; Dot = $(if (@($n.TsIps).Count) { if ($n.TsOnline) { '#4ADE80' } else { '#4B5568' } }) }
         @{ K = 'ทราฟฟิก'; V = (Get-MapNodeFlowText $n) }
         @{ K = 'หลักฐาน'; V = $n.Evidence })
@@ -1041,7 +1041,7 @@ $script:MapWarm = {
                 # the record of a machine, so the first click on one is as quick as the second
                 $script:MapSideInto = [Windows.Controls.StackPanel]::new(); $script:MapInto = $null
                 [Windows.Documents.TextElement]::SetFontFamily($script:MapSideInto, $window.FontFamily)
-                & "Show-MapSide$What" ([pscustomobject]@{ Key = 'warm'; Label = 'x'; Name = 'x'; Names = @(@{ name = 'x'; from = 'x' }); Ip = '192.0.2.1'; Mac = '02-00-00-00-00-01'; Kind = 'computer'; Color = 'gray'; Online = $false; InLan = $true; TsIps = @() })
+                & "Show-MapSide$What" ([pscustomobject]@{ Key = 'warm'; Label = 'x'; Name = 'x'; Names = @(@{ name = 'x'; from = 'x' }); Ip = '192.0.2.1'; Mac = '02-00-00-00-00-01'; Kind = 'computer'; Color = 'gray'; Online = $false; InLan = $true; Link = 'unknown'; TsIps = @() })
                 $script:MapSideInto.Measure([Windows.Size]::new(340, 900))
                 return
             }
@@ -1059,7 +1059,7 @@ function Start-MapFirstScan {
     Add-UiLater { if ($script:MapWin) { Start-MapLoadMotion } }
     Add-UiLater { if ($script:MapWin -and -not $script:MapPs) { Start-MapRefresh $script:MapDevices } }
     # with room between them: the start has enough to do, and two of these after one another are a freeze on a slow PC
-    $script:MapWarmQ = [Collections.Generic.Queue[string]]::new([string[]]('text', 'glyph', 'node', 'internet', 'Identity', 'Network', 'Ports', 'Links', 'Safety'))
+    $script:MapWarmQ = [Collections.Generic.Queue[string]]::new([string[]]('text', 'glyph', 'node', 'edge', 'internet', 'Identity', 'Network', 'Ports', 'Links', 'Safety'))
     $script:MapWarmTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
     $script:MapWarmTimer.Interval = [TimeSpan]::FromMilliseconds(120)
     $script:MapWarmStep = [Action]{
