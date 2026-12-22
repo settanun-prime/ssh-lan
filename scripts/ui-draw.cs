@@ -79,14 +79,31 @@ public static class SshLanDraw {
         return (int)Math.Floor(left.TotalHours) + " ชม. " + left.Minutes + " นาที";
     }
 
-    // the first text in a font reads it from disk (0.2-0.4 s on a PC that has just started): done on a thread of its own while the
-    // window is still being made, so the window finds the fonts ready
+    // What a window draws with is loaded the first time it is used: fonts, the text engine, animations. After a fresh start of Windows that
+    // was a freeze of half a second to two, just as the first machines came up. So it is all used once, on a picture nobody sees and on a
+    // thread of its own, while the window is still being made
     public static void ReadFonts() {
-        System.Threading.Tasks.Task.Run(() => {
-            foreach (var f in new[] { "Leelawadee UI, Segoe UI", "Segoe MDL2 Assets", "Consolas, Leelawadee UI" })
-                foreach (var w in new[] { FontWeights.Normal, FontWeights.SemiBold, FontWeights.Bold })
-                    try { double x = new FormattedText("\u0E01\u0E49 aA1", System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface(new FontFamily(f), FontStyles.Normal, w, FontStretches.Normal), 12, Brushes.White, 1.0).Width; } catch { }
+        var t = new System.Threading.Thread(delegate() {
+            try {
+                var canvas = new Canvas { Width = 700, Height = 400, Background = Brushes.Black }; int n = 0;
+                foreach (var family in new[] { new FontFamily("Leelawadee UI, Segoe UI"), icons, mono })
+                    foreach (var words in new[] { "\u0E2D\u0E34\u0E19\u0E40\u0E17\u0E2D\u0E23\u0E4C\u0E40\u0E19\u0E47\u0E15 aA1 192.0.2.1", "a-machine-with-a-long-name", "\uE774" })
+                        foreach (var wrap in new[] { TextWrapping.NoWrap, TextWrapping.Wrap }) {
+                            var text = new TextBlock { Text = words, FontFamily = family, FontSize = 12, FontWeight = n % 2 == 0 ? FontWeights.Normal : FontWeights.SemiBold, Foreground = Brushes.White, TextWrapping = wrap, TextTrimming = TextTrimming.CharacterEllipsis };
+                            var move = new TranslateTransform();
+                            var box = new Border { Width = 80, Height = 60, CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), BorderBrush = Brushes.Gray, Background = Brushes.Black, Child = text, RenderTransform = move };
+                            Canvas.SetLeft(box, n % 7 * 90); Canvas.SetTop(box, n / 7 * 70); canvas.Children.Add(box); n++;
+                            Move(box, UIElement.OpacityProperty, 0, 1, 100, 0, 0); Move(move, TranslateTransform.YProperty, 8, 0, 100, 0, 0);
+                        }
+                canvas.Children.Add(new Line { X2 = 90, Y2 = 90, Stroke = Brushes.White, StrokeThickness = 2, StrokeDashArray = new DoubleCollection(new double[] { 4, 3 }) });
+                canvas.Children.Add(new Ellipse { Width = 9, Height = 9, Fill = Brushes.White, Stroke = Brushes.Black, CacheMode = new BitmapCache(2) });
+                var typed = new TextBox { Text = "1" }; canvas.Children.Add(typed);
+                var size = new Size(700, 400); canvas.Measure(size); canvas.Arrange(new Rect(size)); typed.Text = "192.0.2.1"; canvas.UpdateLayout();
+                new System.Windows.Media.Imaging.RenderTargetBitmap(700, 400, 96, 96, PixelFormats.Pbgra32).Render(canvas);
+            } catch { }
+            System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown();
         });
+        t.SetApartmentState(System.Threading.ApartmentState.STA); t.IsBackground = true; t.Priority = System.Threading.ThreadPriority.BelowNormal; t.Start();
     }
 
     public static TextBlock Text(string text, double size, string color, bool bold, bool glyph) {

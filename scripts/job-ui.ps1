@@ -34,6 +34,8 @@ if (-not $global:SshLanUiWorker) {
     }
     $global:SshLanUiWorker = $true
 }
+# behind the window's own thread when both want the processor
+try { [Threading.Thread]::CurrentThread.Priority = 'BelowNormal' } catch { }
 if (-not $Job) { return }
 $global:UiJob = $Job
 & {

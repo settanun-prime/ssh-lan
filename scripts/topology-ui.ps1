@@ -48,6 +48,12 @@ function Add-MapEdge($E, [int]$Begin, [bool]$Intro) {
     # Canvas Left/Top stay 0 for the dots: the walk writes absolute route coords into the translate.
     if ($E.FlowKey) {
         $script:MapFlow[[string]$E.FlowKey] = @{ Edge = $E; Line = $l; Dots = @(); Dash = $dash; Opacity = $opacity; Color = $color; Sig = '' }
+        # the cable of another machine is never measured: as it was just drawn is how it stays, so nothing more is worked out for it
+        if ($E.Online -ne $false -and ([string]$E.FlowKey).StartsWith('lan:')) {
+            if (-not $script:MapStillSig) { $script:MapStill = Get-SshLanFlowState $E $null $null; $script:MapStillSig = Get-SshLanFlowSig $script:MapStill }
+            $script:MapFlowState[[string]$E.FlowKey] = $script:MapStill; $script:MapFlow[[string]$E.FlowKey].Sig = $script:MapStillSig
+            return
+        }
         # a redraw (the 30 s rescan) keeps what the last samples showed instead of going still until the next one
         if ($script:MapDrawQ) { $script:MapDrawQ.Enqueue(@{ Flow = [string]$E.FlowKey }) }
         else { Set-MapEdgeFlow ([string]$E.FlowKey) (Get-SshLanFlowState $E $script:MapFlowPrev $script:MapFlowNow) }
@@ -673,7 +679,7 @@ function Start-MapTempClock {
 }
 
 # --- live traffic: one sample every 2.5 s in a runspace of its own, then each line takes the state its measurement gave ---
-$script:MapFlowPrev = $null; $script:MapFlowNow = $null; $script:MapFlowState = @{}
+$script:MapFlowPrev = $null; $script:MapFlowNow = $null; $script:MapFlowState = @{}; $script:MapStill = $null; $script:MapStillSig = ''
 $script:MapFlowRs = $null; $script:MapFlowPs = $null; $script:MapFlowReady = $false; $script:MapFlowLast = [datetime]::MinValue; $script:MapFlowSwept = [datetime]::MinValue
 
 function Format-MapRate($Bps) {
