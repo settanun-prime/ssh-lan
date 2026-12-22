@@ -148,7 +148,10 @@ Step 'เชื่อมเครื่องอื่น' 'BtnSidePair,ConTabPa
 Step 'เชื่อมเครื่องอื่น' 'PairBox' 'พิมพ์ผิดแบบแล้วกด Enter' { (Find-Connect 'PairBox').Text = 'peer 10'; Key (Find-Connect 'PairBox') 'Return' } { Want ((Find-Connect 'PairNote').IsVisible) 'nothing said'; Want (-not (LogText)) 'something was started' }
 Step 'เชื่อมเครื่องอื่น' 'PairList' 'กดชื่อเครื่องที่พบ' { $b = @(Kids (Find-Connect 'PairList') | Where-Object { $_ -is [Windows.Controls.Button] -and $_.Tag -eq $one })[0]; Btn $b } { Want ((Find-Connect 'PairBox').Text -match "@$([regex]::Escape($one))$") 'the box did not change' }
 Step 'เชื่อมเครื่องอื่น' 'BtnPair' 'รหัสผ่านผิด' { $script:Pw = $env:SSHLAN_TEST_PW; $env:SSHLAN_TEST_PW = 'wrong'; & $typed; (Find-Connect 'PairBox').Text = "peer@$one"; Btn (Find-Connect 'BtnPair') } { $env:SSHLAN_TEST_PW = $script:Pw; Said 'ไม่สำเร็จ'; Want ((Find-Connect 'PairNote').IsVisible) 'the reason is not in the window' ; 'บอกเหตุผลในหน้าต่างเดิม' }
-Step 'เชื่อมเครื่องอื่น' 'BtnPair,PairBoth' 'จับคู่สองทางด้วยรหัสผ่านครั้งเดียว' { & $typed; (Find-Connect 'PairBoth').IsChecked = $true; Btn (Find-Connect 'BtnPair') } {
+Step 'เชื่อมเครื่องอื่น' 'BtnPair,PairBoth' 'จับคู่สองทางด้วยรหัสผ่านครั้งเดียว' {
+    # over there this PC's address still carries the identity of an earlier machine, as after a reinstall
+    OnPc 'PC-ONE' "`$null = mkdir -Force `$env:USERPROFILE\.ssh; Add-Content `$env:USERPROFILE\.ssh\known_hosts '10.77.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'" | Out-Null
+    & $typed; (Find-Connect 'PairBoth').IsChecked = $true; Btn (Find-Connect 'BtnPair') } {
     & $untyped; Want ((Ask 'pc-one') -eq 'PC-ONE') "ssh pc-one: $(Ask 'pc-one')"
     # exactly what the window tells the person to type over there, nothing added to help it
     Said 'ขากลับ.*ใช้ได้'; $type = [regex]::Match((LogText), 'ที่เครื่องนั้นพิมพ์\s+ssh (\S+)').Groups[1].Value; Want ($type -eq $env:COMPUTERNAME.ToLower()) "it tells them to type ssh $type"
