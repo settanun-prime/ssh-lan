@@ -84,36 +84,31 @@ function Get-SshLanLatestAudit([int]$LookBack = 30) {
 # kinds the user set by hand, keyed by MAC (or IP when there is no MAC); kept in devices.json
 function Get-SshLanDeviceKinds {
     $map = @{}
-    $path = Get-SshLanKnownDevicesPath
-    if (-not (Test-Path -LiteralPath $path)) { return $map }
-    try { $items = ConvertFrom-SshLanJsonList (Get-Content -LiteralPath $path -Raw -Encoding UTF8) } catch { return $map }
-    foreach ($k in @($items)) { if ($k.Kind) { $map[$(if ($k.Mac) { [string]$k.Mac } else { [string]$k.Ip })] = [string]$k.Kind } }
+    foreach ($k in @(Read-SshLanKnownDevices)) { if ($k.Kind) { $map[$(if ($k.Mac) { [string]$k.Mac } else { [string]$k.Ip })] = [string]$k.Kind } }
     return $map
 }
 
 function Set-SshLanDeviceKind([string]$Key, [string]$Kind) {
     if ($Kind -and -not $script:SshLanKinds.Contains($Kind)) { throw "ชนิดเครื่องไม่ถูกต้อง: $Kind" }
-    $path = Get-SshLanKnownDevicesPath
-    $items = @()
-    if (Test-Path -LiteralPath $path) { try { $items = ConvertFrom-SshLanJsonList (Get-Content -LiteralPath $path -Raw -Encoding UTF8) } catch { } }
-    $hit = @($items | Where-Object { $_.Mac -eq $Key -or (-not $_.Mac -and $_.Ip -eq $Key) })[0]
-    if ($hit) {
-        $hit | Add-Member -NotePropertyName Kind -NotePropertyValue $Kind -Force
-    } else {
-        # an entry with only a MAC never shows up as an offline row (those need an IP)
-        $isMac = $Key -match '^[0-9A-F]{2}(-[0-9A-F]{2}){5}$'
-        $items += [pscustomobject]@{ Ip = $(if ($isMac) { '' } else { $Key }); Mac = $(if ($isMac) { $Key } else { '' }); Name = ''; Os = ''; Kind = $Kind }
+    Update-SshLanKnownDevices {
+        param($items)
+        $items = @($items)
+        $hit = @($items | Where-Object { $_.Mac -eq $Key -or (-not $_.Mac -and $_.Ip -eq $Key) })[0]
+        if ($hit) {
+            $hit | Add-Member -NotePropertyName Kind -NotePropertyValue $Kind -Force
+        } else {
+            # an entry with only a MAC never shows up as an offline row (those need an IP)
+            $isMac = $Key -match '^[0-9A-F]{2}(-[0-9A-F]{2}){5}$'
+            $items += [pscustomobject]@{ Ip = $(if ($isMac) { '' } else { $Key }); Mac = $(if ($isMac) { $Key } else { '' }); Name = ''; Os = ''; Kind = $Kind }
+        }
+        return $items
     }
-    ConvertTo-Json -InputObject @($items) -Depth 3 | Set-Content -LiteralPath $path -Encoding UTF8
 }
 
 # explicit Tailscale link by peer hostname (not a typed display name). Key = MAC or IP
 function Get-SshLanTsLinks {
     $map = @{}
-    $path = Get-SshLanKnownDevicesPath
-    if (-not (Test-Path -LiteralPath $path)) { return $map }
-    try { $items = ConvertFrom-SshLanJsonList (Get-Content -LiteralPath $path -Raw -Encoding UTF8) } catch { return $map }
-    foreach ($k in @($items)) {
+    foreach ($k in @(Read-SshLanKnownDevices)) {
         if (-not $k.TsPeer) { continue }
         $map[$(if ($k.Mac) { [string]$k.Mac } else { [string]$k.Ip })] = [string]$k.TsPeer
     }
@@ -121,17 +116,18 @@ function Get-SshLanTsLinks {
 }
 
 function Set-SshLanTsPeer([string]$Key, [string]$Peer) {
-    $path = Get-SshLanKnownDevicesPath
-    $items = @()
-    if (Test-Path -LiteralPath $path) { try { $items = ConvertFrom-SshLanJsonList (Get-Content -LiteralPath $path -Raw -Encoding UTF8) } catch { } }
-    $hit = @($items | Where-Object { $_.Mac -eq $Key -or (-not $_.Mac -and $_.Ip -eq $Key) })[0]
-    if ($hit) {
-        $hit | Add-Member -NotePropertyName TsPeer -NotePropertyValue $Peer -Force
-    } else {
-        $isMac = $Key -match '^[0-9A-F]{2}(-[0-9A-F]{2}){5}$'
-        $items += [pscustomobject]@{ Ip = $(if ($isMac) { '' } else { $Key }); Mac = $(if ($isMac) { $Key } else { '' }); Name = ''; Os = ''; Kind = ''; TsPeer = $Peer }
+    Update-SshLanKnownDevices {
+        param($items)
+        $items = @($items)
+        $hit = @($items | Where-Object { $_.Mac -eq $Key -or (-not $_.Mac -and $_.Ip -eq $Key) })[0]
+        if ($hit) {
+            $hit | Add-Member -NotePropertyName TsPeer -NotePropertyValue $Peer -Force
+        } else {
+            $isMac = $Key -match '^[0-9A-F]{2}(-[0-9A-F]{2}){5}$'
+            $items += [pscustomobject]@{ Ip = $(if ($isMac) { '' } else { $Key }); Mac = $(if ($isMac) { $Key } else { '' }); Name = ''; Os = ''; Kind = ''; TsPeer = $Peer }
+        }
+        return $items
     }
-    ConvertTo-Json -InputObject @($items) -Depth 3 | Set-Content -LiteralPath $path -Encoding UTF8
 }
 
 # @{ kind; evidence } following the spec's table, first proof wins; a kind the user set wins over everything

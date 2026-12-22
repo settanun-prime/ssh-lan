@@ -12,6 +12,30 @@ function Get-SshLanConfigPath {
     Join-Path (Get-SshLanDataDirectory) 'config.json'
 }
 
+# UTF-8 text in and out of the data folder. The window, its background work and a second copy of the app use the same files:
+# a write goes to a temporary file and is swapped in, so a reader never sees half a file; a file in use is tried again
+function Read-SshLanText([string]$Path) {
+    for ($i = 0; ; $i++) {
+        try {
+            $s = [IO.File]::Open($Path, 'Open', 'Read', [IO.FileShare]'ReadWrite, Delete')
+            try { return (New-Object IO.StreamReader($s, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $s.Dispose() }
+        } catch [IO.FileNotFoundException] { throw } catch { if ($i -ge 20) { throw }; Start-Sleep -Milliseconds 25 }
+    }
+}
+
+function Write-SshLanText([string]$Path, [string]$Text) {
+    $tmp = "$Path.$([guid]::NewGuid().ToString('N')).tmp"
+    [IO.File]::WriteAllText($tmp, $Text, (New-Object Text.UTF8Encoding $true))
+    try {
+        for ($i = 0; ; $i++) {
+            try {
+                if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) } else { [IO.File]::Move($tmp, $Path) }
+                return
+            } catch { if ($i -ge 20) { throw }; Start-Sleep -Milliseconds 25 }
+        }
+    } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
+}
+
 function Initialize-SshLanDataDirectory {
     $dir = Get-SshLanDataDirectory
     if (-not (Test-Path -LiteralPath $dir)) {
@@ -51,11 +75,13 @@ function Get-SshLanSettings {
     Initialize-SshLanDataDirectory | Out-Null
     $path = Get-SshLanConfigPath
     if (-not (Test-Path -LiteralPath $path)) {
-        ($defaults | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $path -Encoding UTF8
+        # two parts of the app may start at once on a new PC: whoever writes the first file, both get the same settings
+        try { Write-SshLanText $path ($defaults | ConvertTo-Json -Depth 4) } catch { }
+        $defaults.identityFile = Resolve-SshLanIdentityName ([string]$defaults.identityFile)
         return [pscustomobject]$defaults
     }
     try {
-        $saved = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        $saved = Read-SshLanText $path | ConvertFrom-Json
         foreach ($key in $defaults.Keys) {
             if ($null -eq $saved.$key) {
                 Add-Member -InputObject $saved -NotePropertyName $key -NotePropertyValue $defaults[$key] -Force
@@ -127,8 +153,9 @@ function Get-SshLanIpChange([string]$Current, [string]$StatePath = '') {
 function Get-SshLanLocalCidr {
     $ip = Get-SshLanPrimaryLanIp
     if (-not $ip) { return $null }
-    $a = Get-NetIPAddress -AddressFamily IPv4 -IPAddress $ip -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($a) { return ConvertTo-SshLanCidr $ip $a.PrefixLength }
+    foreach ($nic in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        foreach ($a in $nic.GetIPProperties().UnicastAddresses) { if ($a.Address.ToString() -eq $ip) { return ConvertTo-SshLanCidr $ip $a.PrefixLength } }
+    }
 }
 
 # "50" or "192.168.1.50" -> a full address on this PC's LAN; refuses the router, the network and broadcast addresses, other subnets
