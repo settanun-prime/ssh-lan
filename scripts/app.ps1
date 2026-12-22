@@ -83,17 +83,18 @@ function Add-Log([string]$Line) {
     if ((Find 'LogScroll').Visibility -ne 'Visible' -and $script:ChromeStarted) { (Find 'TabLogDot').Visibility = 'Visible' }
     $color = '#F4F7FB'
     if ($Line -match '\[✓\]') { $color = '#4ADE80' } elseif ($Line -match '\[!\]') { $color = '#F5C451' }
-    $row = New-Object System.Windows.Controls.TextBlock
-    $stamp = New-Object System.Windows.Documents.Run ('[' + (Get-Date -Format 'HH:mm:ss') + '] ')
+    $row = [Windows.Controls.TextBlock]::new()
+    $stamp = [Windows.Documents.Run]::new('[' + [datetime]::Now.ToString('HH:mm:ss') + '] ')
     $stamp.Foreground = New-Brush '#6B7487'
-    $body = New-Object System.Windows.Documents.Run $Line
+    $body = [Windows.Documents.Run]::new($Line)
     $body.Foreground = New-Brush $color
     [void]$row.Inlines.Add($stamp)
     [void]$row.Inlines.Add($body)
-    $row.FontFamily = New-Object System.Windows.Media.FontFamily 'Leelawadee UI'
+    if (-not $script:LogFont) { $script:LogFont = [Windows.Media.FontFamily]::new('Leelawadee UI') }
+    $row.FontFamily = $script:LogFont
     $row.FontSize = 13
     $row.TextWrapping = 'Wrap'
-    $row.Margin = New-Object System.Windows.Thickness(0, 0, 0, 6)
+    $row.Margin = [Windows.Thickness]::new(0, 0, 0, 6)
     $list = Find 'LogList'
     # the newest 400 lines: an app left open for days must not get slower with every line
     while ($list.Children.Count -ge 400) { $list.Children.RemoveAt(0) }

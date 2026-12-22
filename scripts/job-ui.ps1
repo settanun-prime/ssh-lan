@@ -19,8 +19,6 @@ $script:UiWorker = @'
 param($Job, $Root)
 $ErrorActionPreference = 'Stop'
 if (-not $global:SshLanUiWorker) {
-    # the window comes first: a worker only takes the processor time the window leaves
-    try { [Threading.Thread]::CurrentThread.Priority = 'BelowNormal' } catch { }
     $env:SSH_LAN_UI = '1'
     . (Join-Path $Root 'scripts\ssh-lan-common.ps1')
     . (Join-Path $Root 'scripts\ssh-lan\ssh-lan.ps1')

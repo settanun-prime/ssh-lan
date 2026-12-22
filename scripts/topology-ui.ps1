@@ -47,10 +47,18 @@ function Start-MapAnim($Target, $Property, $From, $To, [int]$Ms, [int]$Begin = 0
     $Target.BeginAnimation($Property, $a)
 }
 
+# a dash pattern, made once and frozen like the colours
+$script:MapDashes = @{}
+function New-MapDash([string]$Text) {
+    $d = $script:MapDashes[$Text]
+    if (-not $d) { $d = [Windows.Media.DoubleCollection]::Parse($Text); $d.Freeze(); $script:MapDashes[$Text] = $d }
+    return , $d
+}
+
 function New-MapText([string]$Text, [double]$Size = 12, [string]$Color = '#F4F7FB', [switch]$Bold, [switch]$Glyph) {
     $t = [Windows.Controls.TextBlock]::new()
     $t.Text = $Text; $t.FontSize = $Size; $t.Foreground = New-MapBrush $Color
-    if ($Bold) { $t.FontWeight = 'SemiBold' }
+    if ($Bold) { $t.FontWeight = [Windows.FontWeights]::SemiBold }
     if ($Glyph) { if (-not $script:MapGlyphFont) { $script:MapGlyphFont = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets') }; $t.FontFamily = $script:MapGlyphFont }
     $t.TextTrimming = 'CharacterEllipsis'
     return $t
@@ -91,7 +99,7 @@ function Add-MapEdge($E, [int]$Begin, [bool]$Intro) {
         }
     }
     $l.StrokeThickness = 2
-    if ($dash) { $l.StrokeDashArray = [Windows.Media.DoubleCollection]::Parse($dash) }
+    if ($dash) { $l.StrokeDashArray = (New-MapDash $dash) }
     $l.Stroke = New-MapBrush $color
     Add-MapChild $l 0 0 1
     # an arrowhead pointing up into the box at each end the SSH goes to: one = one way, two = both ways
@@ -149,14 +157,14 @@ function Set-MapEdgeFlow([string]$FlowKey, $State) {
     # an end that is down wins over any measurement: nothing runs to a machine that is off
     $kind = if ($f.Edge.Online -eq $false) { 'offline' } else { [string]$State.State }
     if ($kind -eq 'offline') {
-        $l.StrokeDashArray = [Windows.Media.DoubleCollection]::Parse('1,4'); $l.Opacity = 0.35
+        $l.StrokeDashArray = (New-MapDash '1,4'); $l.Opacity = 0.35
     } else {
-        if ($f.Dash) { $l.StrokeDashArray = [Windows.Media.DoubleCollection]::Parse($f.Dash) } else { $l.ClearValue([Windows.Shapes.Shape]::StrokeDashArrayProperty) }
+        if ($f.Dash) { $l.StrokeDashArray = (New-MapDash $f.Dash) } else { $l.ClearValue([Windows.Shapes.Shape]::StrokeDashArrayProperty) }
         $l.Opacity = $f.Opacity
     }
     # the internet line has a ping, not a counter: green = got out, red dashed = did not, grey = no result
     $l.Stroke = New-MapBrush $(switch ([string]$State.Net) { 'up' { '#4ADE80' } 'down' { '#F87171' } default { $f.Color } })
-    if ($State.Net -eq 'down') { $l.StrokeDashArray = [Windows.Media.DoubleCollection]::Parse('6,4') }
+    if ($State.Net -eq 'down') { $l.StrokeDashArray = (New-MapDash '6,4') }
     if ($kind -ne 'flow' -or -not (Test-MapMotion)) { return }
     $runs = @()
     if ($State.Fixed) {
@@ -218,20 +226,20 @@ function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
     $small = [bool]$Place.Small
     $tile = [bool]$Place.Tile
     $b = [Windows.Controls.Border]::new()
-    $b.Width = $Place.W; $b.Height = $Place.H; $b.CornerRadius = $(if ($small) { 8 } else { 12 })
+    $b.Width = $Place.W; $b.Height = $Place.H; $b.CornerRadius = [Windows.CornerRadius]::new($(if ($small) { 8 } else { 12 }))
     $b.Background = New-MapBrush $(if ($Node.IsSelf) { '#1C2540' } else { '#151C2C' })
-    $b.BorderThickness = 1
+    $b.BorderThickness = [Windows.Thickness]::new(1)
     $b.BorderBrush = New-MapBrush $(if ($script:MapSelected -eq $Node.Key) { '#F5C451' } elseif ($Node.Color -eq 'red') { '#7F2D33' } else { '#2A3348' })
-    $b.Cursor = 'Hand'; $b.Tag = $Node.Key
+    $b.Cursor = [Windows.Input.Cursors]::Hand; $b.Tag = $Node.Key
     $grid = [Windows.Controls.Grid]::new()
     if ($small) {
         # glyph, then "name  os · age" trimmed to the room left; the state dot sits at the right edge
-        $row = [Windows.Controls.DockPanel]::new(); $row.Margin = '8,0,24,0'; $row.VerticalAlignment = 'Center'; $row.LastChildFill = $true
-        $g = New-MapText ([string]$script:MapGlyph[$Node.Kind]) 14 '#C4B5FD' -Glyph; $g.Margin = '0,0,8,0'; $g.VerticalAlignment = 'Center'
+        $row = [Windows.Controls.DockPanel]::new(); $row.Margin = [Windows.Thickness]::new(8, 0, 24, 0); $row.VerticalAlignment = [Windows.VerticalAlignment]::Center; $row.LastChildFill = $true
+        $g = New-MapText ([string]$script:MapGlyph[$Node.Kind]) 14 '#C4B5FD' -Glyph; $g.Margin = [Windows.Thickness]::new(0, 0, 8, 0); $g.VerticalAlignment = [Windows.VerticalAlignment]::Center
         [Windows.Controls.DockPanel]::SetDock($g, 'Left'); [void]$row.Children.Add($g)
         $age = if ($Node.Online) { 'ออนไลน์' } elseif ($Node.TsSeen) { Format-MapAge $Node.TsSeen } else { 'ออฟไลน์' }
         $t = [Windows.Controls.TextBlock]::new()
-        $t.TextTrimming = 'CharacterEllipsis'; $t.VerticalAlignment = 'Center'
+        $t.TextTrimming = 'CharacterEllipsis'; $t.VerticalAlignment = [Windows.VerticalAlignment]::Center
         $r1 = New-Object Windows.Documents.Run "$($Node.Label)"; $r1.FontSize = 12; $r1.Foreground = New-MapBrush '#F4F7FB'
         $r2 = New-Object Windows.Documents.Run "  $($Node.Os) · $age"; $r2.FontSize = 11; $r2.Foreground = New-MapBrush $(if ($Node.Online) { '#86EFAC' } else { '#8F9BB3' })
         [void]$t.Inlines.Add($r1); [void]$t.Inlines.Add($r2)
@@ -239,14 +247,14 @@ function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
         [void]$row.Children.Add($t)
         [void]$grid.Children.Add($row)
     } else {
-        $st = [Windows.Controls.StackPanel]::new(); $st.VerticalAlignment = 'Center'; $st.Margin = '6,0,6,0'
+        $st = [Windows.Controls.StackPanel]::new(); $st.VerticalAlignment = [Windows.VerticalAlignment]::Center; $st.Margin = [Windows.Thickness]::new(6, 0, 6, 0)
         $g = New-MapText ([string]$script:MapGlyph[$Node.Kind]) $(if ($tile) { 20 } else { 28 }) $(if ($Node.IsRouter) { '#F5C451' } elseif ($Node.Kind -eq 'unknown') { '#6B7487' } else { '#DCE3F0' }) -Glyph
-        $g.HorizontalAlignment = 'Center'; $g.Margin = $(if ($tile) { '0,0,0,2' } else { '0,0,0,4' })
-        $n = New-MapText "$($Node.Label)" $(if ($tile) { 11 } else { 13 }) -Bold:(-not $tile); $n.HorizontalAlignment = 'Center'; $n.MaxWidth = $Place.W - 10
+        $g.HorizontalAlignment = [Windows.HorizontalAlignment]::Center; $g.Margin = $(if ($tile) { [Windows.Thickness]::new(0, 0, 0, 2) } else { [Windows.Thickness]::new(0, 0, 0, 4) })
+        $n = New-MapText "$($Node.Label)" $(if ($tile) { 11 } else { 13 }) -Bold:(-not $tile); $n.HorizontalAlignment = [Windows.HorizontalAlignment]::Center; $n.MaxWidth = $Place.W - 10
         [void]$st.Children.Add($g); [void]$st.Children.Add($n)
         if (-not $tile -or $Node.Name) {
             $ip = New-MapText $(if ($Node.Name) { $Node.Ip } else { $script:SshLanKinds[$Node.Kind] }) $(if ($tile) { 10 } else { 11 }) '#8F9BB3'
-            $ip.HorizontalAlignment = 'Center'
+            $ip.HorizontalAlignment = [Windows.HorizontalAlignment]::Center
             [void]$st.Children.Add($ip)
         }
         [void]$grid.Children.Add($st)
@@ -254,26 +262,26 @@ function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
     # audit result in the corner
     $dot = [Windows.Shapes.Ellipse]::new()
     $dot.Width = 10; $dot.Height = 10; $dot.Fill = New-MapBrush $script:MapColor[[string]$Node.Color]
-    $dot.HorizontalAlignment = 'Right'; $dot.VerticalAlignment = 'Top'; $dot.Margin = '0,6,6,0'
+    $dot.HorizontalAlignment = [Windows.HorizontalAlignment]::Right; $dot.VerticalAlignment = [Windows.VerticalAlignment]::Top; $dot.Margin = [Windows.Thickness]::new(0, 6, 6, 0)
     # in the Tailscale list the dot is the node's state in the tailnet (it was never audited from here)
     if (-not $Node.InLan) { $dot.Fill = New-MapBrush $(if ($Node.Online) { '#4ADE80' } else { '#4B5568' }) }
-    if ($small) { $dot.VerticalAlignment = 'Center'; $dot.Margin = '0,0,8,0' }
+    if ($small) { $dot.VerticalAlignment = [Windows.VerticalAlignment]::Center; $dot.Margin = [Windows.Thickness]::new(0, 0, 8, 0) }
     [void]$grid.Children.Add($dot)
     # online: a slow pulse; offline: faded
     $live = [Windows.Shapes.Ellipse]::new()
-    $live.Width = 7; $live.Height = 7; $live.HorizontalAlignment = 'Left'; $live.VerticalAlignment = 'Top'; $live.Margin = '7,7,0,0'
+    $live.Width = 7; $live.Height = 7; $live.HorizontalAlignment = [Windows.HorizontalAlignment]::Left; $live.VerticalAlignment = [Windows.VerticalAlignment]::Top; $live.Margin = [Windows.Thickness]::new(7, 7, 0, 0)
     $live.Fill = New-MapBrush $(if ($Node.Online) { '#4ADE80' } else { '#4B5568' })
     if (-not $small) { [void]$grid.Children.Add($live) }
     if ($Node.Paired -and -not $small) {
         $k = New-MapText ([string][char]0xE8D7) 10 '#4ADE80' -Glyph
-        $k.HorizontalAlignment = 'Left'; $k.ToolTip = "จับคู่ SSH แล้ว ($($Node.Alias))"
-        if ($tile) { $k.VerticalAlignment = 'Top'; $k.Margin = '18,4,0,0' } else { $k.VerticalAlignment = 'Bottom'; $k.Margin = '7,0,0,6' }
+        $k.HorizontalAlignment = [Windows.HorizontalAlignment]::Left; $k.ToolTip = "จับคู่ SSH แล้ว ($($Node.Alias))"
+        if ($tile) { $k.VerticalAlignment = [Windows.VerticalAlignment]::Top; $k.Margin = [Windows.Thickness]::new(18, 4, 0, 0) } else { $k.VerticalAlignment = [Windows.VerticalAlignment]::Bottom; $k.Margin = [Windows.Thickness]::new(7, 0, 0, 6) }
         [void]$grid.Children.Add($k)
     }
     # purple mark = on the tailnet (membership). Top-right, left of the audit dot — never over the IP line.
     if (@($Node.TsIps).Count -and $Node.InLan -ne $false -and -not $small) {
         $tsMark = New-MapText 'TS' 9 '#C4B5FD' -Bold
-        $tsMark.HorizontalAlignment = 'Right'; $tsMark.VerticalAlignment = 'Top'; $tsMark.Margin = '0,4,18,0'
+        $tsMark.HorizontalAlignment = [Windows.HorizontalAlignment]::Right; $tsMark.VerticalAlignment = [Windows.VerticalAlignment]::Top; $tsMark.Margin = [Windows.Thickness]::new(0, 4, 18, 0)
         $tsMark.ToolTip = "มี Tailscale ($($Node.TsIps[0])) · ไม่ได้แปลว่าเข้าทุกบริการได้ ดูพอร์ตในแผงข้าง"
         [void]$grid.Children.Add($tsMark)
     }
@@ -287,13 +295,13 @@ function Add-MapNode($Node, $Place, [int]$Begin, [bool]$Intro) {
     if ($soon) {
         $badge = [Windows.Controls.StackPanel]::new()
         $badge.Orientation = 'Horizontal'
-        $badge.HorizontalAlignment = 'Left'
-        $badge.VerticalAlignment = 'Bottom'
-        $badge.Margin = '6,0,28,4'
+        $badge.HorizontalAlignment = [Windows.HorizontalAlignment]::Left
+        $badge.VerticalAlignment = [Windows.VerticalAlignment]::Bottom
+        $badge.Margin = [Windows.Thickness]::new(6, 0, 28, 4)
         $pulse = [Windows.Shapes.Ellipse]::new()
-        $pulse.Width = 6; $pulse.Height = 6; $pulse.Fill = New-MapBrush '#F5C451'; $pulse.Margin = '0,0,4,0'; $pulse.VerticalAlignment = 'Center'
+        $pulse.Width = 6; $pulse.Height = 6; $pulse.Fill = New-MapBrush '#F5C451'; $pulse.Margin = [Windows.Thickness]::new(0, 0, 4, 0); $pulse.VerticalAlignment = [Windows.VerticalAlignment]::Center
         $tb = New-MapText ("เปิด $($soon.Port) · " + (Format-MapTempLeft $soon.Expires)) 9 '#F5C451'
-        $tb.VerticalAlignment = 'Center'
+        $tb.VerticalAlignment = [Windows.VerticalAlignment]::Center
         $tb.MaxWidth = [Math]::Max(40, $Place.W - 40)
         $tipLines = New-Object System.Collections.Generic.List[string]
         foreach ($t in $Node.TempOpen) { if ($t -and $t.Expires) { [void]$tipLines.Add("พอร์ต $($t.Port) เหลือ $(Format-MapTempLeft $t.Expires)") } }
@@ -1336,7 +1344,7 @@ $script:MapWarm = {
                 $d = [Windows.Shapes.Ellipse]::new(); $d.Width = 10; $d.Fill = New-MapBrush '#4ADE80'; $d.HorizontalAlignment = 'Right'; $d.VerticalAlignment = 'Top'; $d.Margin = '0,6,6,0'
                 $g = [Windows.Controls.Grid]::new(); [void]$g.Children.Add($d); $g.Cursor = 'Hand'; $g.Add_MouseEnter($script:MapNodeEnter)
             }
-            'line' { $l = [Windows.Shapes.Line]::new(); $l.X1 = 1; $l.StrokeThickness = 2; $l.StrokeDashArray = [Windows.Media.DoubleCollection]::Parse('1,4'); $l.Stroke = New-MapBrush '#8F9BB3'; Add-MapChild $l 0 0 1 }
+            'line' { $l = [Windows.Shapes.Line]::new(); $l.X1 = 1; $l.StrokeThickness = 2; $l.StrokeDashArray = New-MapDash '1,4'; $l.Stroke = New-MapBrush '#8F9BB3'; Add-MapChild $l 0 0 1 }
             'anchors' { Add-MapAnchors @{ internet = @{ X = 0; Y = 0; W = 9; H = 9 }; router = @{ X = 0; Y = 0; W = 9; H = 9 } } }
             'edge' { Add-MapEdge @{ Style = 'unknown'; X1 = 0; Y1 = 0; X2 = 9; Y2 = 9; Points = @(@(0, 0), @(9, 9)) } 0 $true }
             'node' { Add-MapNode ([pscustomobject]@{ Key = 'warm'; Label = 'x'; Name = 'x'; Ip = ''; Kind = 'computer'; Color = 'gray'; Online = $false; InLan = $true; TsIps = @() }) @{ X = 0; Y = 0; W = 120; H = 90 } 0 $true }
@@ -1369,7 +1377,8 @@ $script:MapWork = {
         # nothing on screen yet: draw the machines of the last scan at once, then the ones that answer, while the scan goes on
         $devices = @(Find-SshLanLanDevices '' $(if ($first) { {
             param($r)
-            if (@($r).Count -and $script:sent -lt 2) { $script:sent++; Send-Ui 'map' (& $draw $r $(if ($box.Facts) { $box.Facts } else { $none })) }
+            # at most 60 of them: working out a picture of a full network twice would hold the scan itself up by a second
+            if (@($r).Count -and $script:sent -lt 2) { $script:sent++; Send-Ui 'map' (& $draw @($r | Select-Object -First 60) $(if ($box.Facts) { $box.Facts } else { $none })) }
         } } else { $null }))
     }
     [void]$box.Ready.WaitOne(30000)
@@ -1614,7 +1623,7 @@ function Step-MapDraw {
         elseif ($w.Trunk) { Add-MapTrunk $w.Trunk $w.First }
         elseif ($w.Edge) { Add-MapEdge $w.Edge $begin $w.Intro }
         else { Add-MapNode $w.Node $w.Place $begin $w.Intro; $script:MapSeen[$w.Node.Key] = $true }
-        if ($sw.ElapsedMilliseconds -ge 15) { break }
+        if ($sw.ElapsedMilliseconds -ge 25) { break }
     }
     if (-not $q.Count) { $script:MapDrawQ = $null }
 }

@@ -1677,7 +1677,7 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
         if (-not $plan[$ip].probePorts) { return }
         foreach ($p in $ports) {
             $c = [System.Net.Sockets.TcpClient]::new()
-            $j = [pscustomobject]@{ Ip = $ip; Port = $p; Client = $c; Task = $c.ConnectAsync($ip, $p) }
+            $j = @{ Ip = $ip; Port = $p; Client = $c; Task = $c.ConnectAsync($ip, $p) }
             $conns.Add($j)
             if ($p -in 22, 80, 8080) { $talk.Wait.Add($j) }
         }
@@ -1743,7 +1743,7 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
     # NetBIOS goes out with the ports and is read after them; safe ranges get nothing but ARP and ping
     $nb = Start-SshLanNetBiosQuery @($live.Keys | Where-Object { $plan[$_].probePorts })
     $clock.Restart()
-    $dials = [Threading.Tasks.Task[]]@($conns | ForEach-Object { $_.Task })
+    $dials = [Threading.Tasks.Task[]]@(foreach ($j in $conns) { $j.Task })
     while ($dials.Count -and $clock.ElapsedMilliseconds -lt 1500) {
         $all = $false
         try { $all = [Threading.Tasks.Task]::WaitAll($dials, 25) } catch { $all = $true }
