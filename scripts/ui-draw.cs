@@ -103,12 +103,27 @@ public static class SshLanDraw {
         else { a.AutoReverse = true; a.RepeatBehavior = new RepeatBehavior(times); }
         target.BeginAnimation(property, a);
     }
+    // animations with no end. Taking one off its element does not stop its clock: WPF keeps drawing 60 pictures a second for it, seen
+    // or not, until the memory is tidied up, and everything else in the window waits behind that (48 ms a click, half a second at worst,
+    // measured). So their clocks are kept here and ended by hand
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TranslateTransform, List<AnimationClock>> running = new System.Runtime.CompilerServices.ConditionalWeakTable<TranslateTransform, List<AnimationClock>>();
+    static void Forever(TranslateTransform on, DependencyProperty property, AnimationTimeline a) {
+        a.RepeatBehavior = RepeatBehavior.Forever;
+        var clock = a.CreateClock(); running.GetOrCreateValue(on).Add(clock); on.ApplyAnimationClock(property, clock);
+    }
+    static void End(TranslateTransform on) {
+        List<AnimationClock> clocks; if (!running.TryGetValue(on, out clocks)) return;
+        on.ApplyAnimationClock(TranslateTransform.XProperty, null); on.ApplyAnimationClock(TranslateTransform.YProperty, null);
+        foreach (var c in clocks) { if (c.Controller != null) { c.Controller.Stop(); c.Controller.Remove(); } }
+        running.Remove(on);
+    }
+
     // a light that slides along a thin line for as long as something is being worked on
     public static void Slide(TranslateTransform light, double from, double to, double seconds) {
-        var a = new DoubleAnimation(from, to, TimeSpan.FromSeconds(seconds)) { RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
-        light.BeginAnimation(TranslateTransform.XProperty, a);
+        End(light);
+        Forever(light, TranslateTransform.XProperty, new DoubleAnimation(from, to, TimeSpan.FromSeconds(seconds)) { EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } });
     }
-    public static void StopSlide(TranslateTransform light, double rest) { light.BeginAnimation(TranslateTransform.XProperty, null); light.X = rest; }
+    public static void StopSlide(TranslateTransform light, double rest) { End(light); light.X = rest; }
 
     public static void Put(Canvas canvas, UIElement el, double x, double y, int z) {
         Canvas.SetLeft(el, x); Canvas.SetTop(el, y); Panel.SetZIndex(el, z);
@@ -279,10 +294,9 @@ public static class SshLanDraw {
         return made;
     }
     static void Follow(TranslateTransform tt, DependencyProperty p, PathGeometry geo, PathAnimationSource axis, int ms, int begin) {
-        var a = new DoubleAnimationUsingPath { PathGeometry = geo, Source = axis, Duration = TimeSpan.FromMilliseconds(ms), BeginTime = TimeSpan.FromMilliseconds(begin), RepeatBehavior = RepeatBehavior.Forever };
+        var a = new DoubleAnimationUsingPath { PathGeometry = geo, Source = axis, Duration = TimeSpan.FromMilliseconds(ms), BeginTime = TimeSpan.FromMilliseconds(begin) };
         // at the screen's own rate: with a lower one the window's thread sits waiting for the next frame, and a click waits with it (20 ms measured)
-        tt.BeginAnimation(p, a);
+        Forever(tt, p, a);
     }
-    // a clock that runs for ever stays alive in WPF after its dot has left the canvas: stop it first
-    public static void StopDot(TranslateTransform tt) { tt.BeginAnimation(TranslateTransform.XProperty, null); tt.BeginAnimation(TranslateTransform.YProperty, null); }
+    public static void StopDot(TranslateTransform tt) { End(tt); }
 }

@@ -222,13 +222,13 @@ $script:Drive.Add_Tick({
 $ew = New-Object Windows.Window; $ew.Width = 300; $ew.Height = 200; $ew.ShowInTaskbar = $false
 $ed = New-Object Windows.Shapes.Ellipse; $ed.Width = 9; $ed.Height = 9; $ed.Fill = [Windows.Media.Brushes]::Green; $ed.RenderTransform = New-Object Windows.Media.TranslateTransform; $ew.Content = $ed; $ew.Show()
 $ea = New-Object Windows.Media.Animation.DoubleAnimation 0, 90, ([TimeSpan]::FromSeconds(2)); $ea.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
-$ed.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $ea)
+$ec = $ea.CreateClock(); $ed.RenderTransform.ApplyAnimationClock([Windows.Media.TranslateTransform]::XProperty, $ec)
 $pump = New-Object Windows.Threading.DispatcherFrame
 $et = New-Object Windows.Threading.DispatcherTimer; $et.Interval = [TimeSpan]::FromSeconds(3)
 $et.Add_Tick({ $et.Stop(); $fr = [Heart]::FramesOff(); $R['frame_empty_p50_ms'] = [Math]::Round($fr[0], 1); $R['frame_empty_p95_ms'] = [Math]::Round($fr[1], 1); $pc = [Heart]::Pictures(); $R['picture_empty_p50_ms'] = [Math]::Round($pc[0], 1); $R['picture_empty_p95_ms'] = [Math]::Round($pc[1], 1); $pump.Continue = $false })
 $et.Start(); [Heart]::FramesOn(); [Windows.Threading.Dispatcher]::PushFrame($pump)
 # WPF keeps a clock that runs for ever alive after its window has closed: left running, this dot kept the app under test drawing
 # 60 pictures a second that nobody saw, and every wait measured below had that in it
-$ed.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $null); $ew.Close()
+$ec.Controller.Stop(); $ec.Controller.Remove(); $ed.RenderTransform.ApplyAnimationClock([Windows.Media.TranslateTransform]::XProperty, $null); $ew.Close()
 $script:Drive.Start()
 . (Join-Path $AppRoot 'scripts\app.ps1')
