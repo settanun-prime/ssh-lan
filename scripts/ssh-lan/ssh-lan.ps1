@@ -1641,6 +1641,12 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
     $paired = Get-SshLanPairedHosts
     $knownPath = Get-SshLanKnownDevicesPath
     $known = @(Read-SshLanKnownDevices)
+    # looked up once per machine: searching the list each time costs machines x machines
+    $knownByIp = @{}; $knownByMac = @{}
+    foreach ($k in $known) {
+        if ($k.Ip -and -not $knownByIp.ContainsKey([string]$k.Ip)) { $knownByIp[[string]$k.Ip] = $k }
+        if ($k.Mac -and -not $knownByMac.ContainsKey([string]$k.Mac)) { $knownByMac[[string]$k.Mac] = $k }
+    }
     # an ssh-config name may listen on a port the sweep does not try (Termux 8021): ask for it too
     $ports = @(@($script:SshLanScanPorts.Keys) + @($paired.Values | ForEach-Object { [int]$_.Port }) | Sort-Object -Unique)
     $live = [ordered]@{}
@@ -1652,7 +1658,7 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
             $now.Add((New-SshLanEarlyRow $k $paired $false))
         }
         foreach ($ip in @($live.Keys)) {
-            $k = @($known | Where-Object { $_.Ip -eq $ip })[0]
+            $k = $knownByIp[[string]$ip]
             $now.Add((New-SshLanEarlyRow $(if ($k) { $k } else { [pscustomobject]@{ Ip = $ip } }) $paired $true))
         }
         try { & $Progress @($now | Sort-Object { ConvertTo-SshLanUInt32 $_.Ip }) } catch { }
@@ -1797,7 +1803,7 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
         if ($os -and -not $banner) { $proof.Add('ระบบ: เดาจากพอร์ต 445/3389') }
         # a machine that told us its OS before (banner while port 22 was open) still is that OS
         $m0 = [string]$macs[$ip]
-        $was = @($known | Where-Object { ($m0 -and $_.Mac -eq $m0) -or (-not $m0 -and $_.Ip -eq $ip) })[0]
+        $was = if ($m0) { $knownByMac[$m0] } else { $knownByIp[[string]$ip] }
         # Tailscale often omits LAN endpoints: a name the user (or a prior scan) stored still labels the box and merges the tailnet peer by name
         if (-not $name -and $was -and $was.Name) { $name = [string]$was.Name; $nameFrom = 'บันทึกไว้'; $proof.Add("ชื่อ: $name (บันทึกไว้)") }
         if (-not $os -and $was -and $was.Os) { $os = [string]$was.Os; $proof.Add("ระบบ: $os (จากสแกนครั้งก่อน)") }

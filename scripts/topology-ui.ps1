@@ -1324,44 +1324,33 @@ function Stop-MapLoadMotion {
 # --- data: scan + Tailscale + latest audit in the background, then draw ---
 # The first time PowerShell runs a drawing function it has to compile it, 50-150 ms each. The first machines would pay for all of them
 # at once, as a freeze, so they are run once on a canvas nobody sees, one at a time, while the scan is still waiting for answers
-$script:MapWarmQ = New-Object System.Collections.Generic.Queue[string]
-$script:MapWarmAction = [Action]{
-    if ($script:MapWarmQ.Count -and $script:MapWin -and -not $script:MapDrawQ -and -not $script:MapEls.Count) {
-        $script:MapInto = [Windows.Controls.Canvas]::new()
-        try {
-            switch ($script:MapWarmQ.Dequeue()) {
-                'text' { $t = New-MapText 'ก' 12 '#8F9BB3' -Bold; $t.Margin = '14,7,0,0'; $t = New-MapText ([string][char]0xE774) 20 '#8FB8FF' -Glyph; $t.HorizontalAlignment = 'Center' }
-                'motion' { Start-MapAnim ([Windows.Shapes.Ellipse]::new()) ([Windows.UIElement]::OpacityProperty) 0 1 1 }
-                'anchors' { Add-MapAnchors @{ internet = @{ X = 0; Y = 0; W = 9; H = 9 }; router = @{ X = 0; Y = 0; W = 9; H = 9 } } }
-                'edge' { Add-MapEdge @{ Style = 'unknown'; X1 = 0; Y1 = 0; X2 = 9; Y2 = 9; Points = @(@(0, 0), @(9, 9)) } 0 $true }
-                'shape' { $d = [Windows.Shapes.Ellipse]::new(); $d.Width = 10; $d.Fill = New-MapBrush '#4ADE80'; $d.HorizontalAlignment = 'Right'; $d.VerticalAlignment = 'Top'; $d.Margin = '0,6,6,0'; $g = [Windows.Controls.Grid]::new(); [void]$g.Children.Add($d); $g.Cursor = 'Hand'; $g.Add_MouseEnter($script:MapNodeEnter) }
-                'node' { Add-MapNode ([pscustomobject]@{ Key = 'warm'; Label = 'x'; Name = 'x'; Ip = ''; Kind = 'computer'; Color = 'gray'; Online = $false; InLan = $true; TsIps = @() }) @{ X = 0; Y = 0; W = 120; H = 90 } 0 $true }
+$script:MapWarm = {
+    param($What)
+    if (-not $script:MapWin -or $script:MapDrawQ -or $script:MapEls.Count) { return }
+    $script:MapInto = [Windows.Controls.Canvas]::new()
+    try {
+        switch ($What) {
+            'text' { $t = New-MapText 'ก' 12 '#8F9BB3' -Bold; $t.Margin = '14,7,0,0'; $t = New-MapText ([string][char]0xE774) 20 '#8FB8FF' -Glyph; $t.HorizontalAlignment = 'Center' }
+            'motion' { Start-MapAnim ([Windows.Shapes.Ellipse]::new()) ([Windows.UIElement]::OpacityProperty) 0 1 1 }
+            'shape' {
+                $d = [Windows.Shapes.Ellipse]::new(); $d.Width = 10; $d.Fill = New-MapBrush '#4ADE80'; $d.HorizontalAlignment = 'Right'; $d.VerticalAlignment = 'Top'; $d.Margin = '0,6,6,0'
+                $g = [Windows.Controls.Grid]::new(); [void]$g.Children.Add($d); $g.Cursor = 'Hand'; $g.Add_MouseEnter($script:MapNodeEnter)
             }
-        } catch { } finally { $script:MapInto = $null; $script:MapEls.Remove('warm'); $script:MapPos.Remove('warm') }
-        Start-MapWarm
-    } else { $script:MapWarmQ.Clear() }
-}
-# a short wait between them, so a click or a frame that came in meanwhile goes first
-function Start-MapWarm {
-    if (-not $script:MapWarmQ.Count) { return }
-    if (-not $script:MapWarmTimer) {
-        $script:MapWarmTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
-        $script:MapWarmTimer.Interval = [TimeSpan]::FromMilliseconds(15)
-        $script:MapWarmTimer.Add_Tick({ $script:MapWarmTimer.Stop(); $script:MapWarmAction.Invoke() })
-    }
-    $script:MapWarmTimer.Start()
+            'line' { $l = [Windows.Shapes.Line]::new(); $l.X1 = 1; $l.StrokeThickness = 2; $l.StrokeDashArray = [Windows.Media.DoubleCollection]::Parse('1,4'); $l.Stroke = New-MapBrush '#8F9BB3'; Add-MapChild $l 0 0 1 }
+            'anchors' { Add-MapAnchors @{ internet = @{ X = 0; Y = 0; W = 9; H = 9 }; router = @{ X = 0; Y = 0; W = 9; H = 9 } } }
+            'edge' { Add-MapEdge @{ Style = 'unknown'; X1 = 0; Y1 = 0; X2 = 9; Y2 = 9; Points = @(@(0, 0), @(9, 9)) } 0 $true }
+            'node' { Add-MapNode ([pscustomobject]@{ Key = 'warm'; Label = 'x'; Name = 'x'; Ip = ''; Kind = 'computer'; Color = 'gray'; Online = $false; InLan = $true; TsIps = @() }) @{ X = 0; Y = 0; W = 120; H = 90 } 0 $true }
+        }
+    } catch { } finally { $script:MapInto = $null; $script:MapEls.Remove('warm'); $script:MapPos.Remove('warm') }
 }
 
-# The first scan waits a moment, so the window's own facts (this PC's role, address, service) get the processor first
+# The first scan starts as soon as the window is up
 function Start-MapFirstScan {
     (Find-Map 'MapEmptyText').Text = 'กำลังมองหาเครื่องในวง LAN...'
     (Find-Map 'MapEmpty').Visibility = 'Visible'
-    foreach ($w in 'text', 'motion', 'shape', 'anchors', 'edge', 'node') { $script:MapWarmQ.Enqueue($w) }
-    Start-MapWarm
-    $t = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.DispatcherPriority]::Input)
-    $t.Interval = [TimeSpan]::FromMilliseconds(200)
-    $t.Add_Tick({ param($s, $e) $s.Stop(); if ($script:MapWin -and -not $script:MapPs) { Start-MapRefresh $script:MapDevices } })
-    $t.Start()
+    Add-UiLater { if ($script:MapWin) { Start-MapLoadMotion } }
+    Add-UiLater { if ($script:MapWin -and -not $script:MapPs) { Start-MapRefresh $script:MapDevices } }
+    foreach ($w in 'text', 'motion', 'shape', 'line', 'anchors', 'edge', 'node') { Add-UiLater $script:MapWarm $w }
 }
 
 # the worker's part: rows -> model, signature and layout, so the window's thread only draws

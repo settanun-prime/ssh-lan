@@ -247,8 +247,10 @@ function Start-SubnetChoices {
 
 # everything that is not needed to draw the window: the header's facts first, then the slower helpers, all in workers
 function Start-VisibleChrome {
-    (Find 'Footer').Text = "ข้อมูลของโปรแกรม: $(Get-SshLanDataDirectory)"
-    Add-Log ((Find 'StrReady').Text + ' ' + $env:COMPUTERNAME)
+    Add-UiLater {
+        (Find 'Footer').Text = "ข้อมูลของโปรแกรม: $(Get-SshLanDataDirectory)"
+        Add-Log ((Find 'StrReady').Text + ' ' + $env:COMPUTERNAME)
+    }
     Update-Chrome {
         Start-SubnetChoices
         $script:HubJob = Start-UiWork {
@@ -626,6 +628,6 @@ $window.Add_Loaded({
     if ($script:ChromeStarted) { return }
     $script:ChromeStarted = $true
     # after the first frame. Not "when idle": the scan's moving bar starts at once, and an app that draws all the time is never idle
-    $window.Dispatcher.BeginInvoke([System.Action]{ Start-VisibleChrome }, [System.Windows.Threading.DispatcherPriority]::Input) | Out-Null
+    Add-UiLater { Start-VisibleChrome }
 })
 $window.ShowDialog() | Out-Null

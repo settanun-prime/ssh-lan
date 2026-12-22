@@ -85,6 +85,25 @@ function Invoke-UiJob($job, $rs) {
     if (-not $script:UiPump.IsEnabled) { $script:UiPump.Start() }
 }
 
+# things to do on the window's own thread soon but not now: one at a time with a pause between them, so that a click or a frame that
+# came in meanwhile goes first. Starting the app is a dozen of these, and in one go they were a freeze of 0.2-0.5 s
+$script:UiLater = New-Object 'System.Collections.Generic.Queue[object]'
+$script:UiLaterTimer = $null
+function Add-UiLater([scriptblock]$Do, $Arg = $null) {
+    $script:UiLater.Enqueue(@{ Do = $Do; Arg = $Arg })
+    if (-not $script:UiLaterTimer) {
+        $script:UiLaterTimer = [System.Windows.Threading.DispatcherTimer]::new([System.Windows.Threading.DispatcherPriority]::Input)
+        $script:UiLaterTimer.Interval = [TimeSpan]::FromMilliseconds(15)
+        $script:UiLaterTimer.Add_Tick({
+            $script:UiLaterTimer.Stop()
+            $x = $script:UiLater.Dequeue()
+            try { & $x.Do $x.Arg } catch { Add-Log ('[!] ' + $_.Exception.Message) }
+            if ($script:UiLater.Count -and -not $script:UiClosed) { $script:UiLaterTimer.Start() }
+        })
+    }
+    if (-not $script:UiLaterTimer.IsEnabled) { $script:UiLaterTimer.Start() }
+}
+
 function Start-UiJobNow($job) {
     $job.Ps = [powershell]::Create()
     $job.Ps.Runspace = $job.Rs
