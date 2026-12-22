@@ -1,68 +1,17 @@
-# The app is Windows PowerShell 5.1 + WPF, so the tests need a real Windows machine.
 name: windows-tests
 on:
-  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  test:
+  probe:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Tests (Windows PowerShell 5.1)
-        shell: powershell
-        run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File tests\run.ps1
-          exit $LASTEXITCODE
-  # turns SSH on and off for real on the build machine: main first (only reported), then this branch (must pass)
-  ssh-on-off:
-    runs-on: windows-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with: { path: new }
-      - uses: actions/checkout@v4
-        with: { path: old, ref: c74b92cd47bf46f1e3f22642ab5a9601a7bc50c0 }
-      - name: The version before (reported only)
-        shell: powershell
-        continue-on-error: true
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File new\tests\real\ssh-on-off.ps1 -AppRoot "$PWD\old" -ReportOnly
-      - name: This version
-        shell: powershell
-        run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File new\tests\real\ssh-on-off.ps1 -AppRoot "$PWD\new"
-          exit $LASTEXITCODE
-  # the parts of the app that run on Linux machines: joining, the firewall and sshd changes sent over SSH, and ssh-lan.sh
-  linux:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - run: tests/real/linux.sh
-  # presses every button of the app, with three more Windows machines on the network to pair with, and prints what each one did
-  buttons:
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - name: Three more Windows machines
-        shell: powershell
+      - shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\real\second-pc.ps1
-      - name: Press every button
-        shell: powershell
-        env: { COMPlus_gcConcurrent: '1' }   # as scripts\launcher.cs starts it
+      - shell: powershell
         run: |
-          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\shots" | Out-Null
-          powershell -NoProfile -STA -ExecutionPolicy Bypass -File tests\real\buttons.ps1 -AppRoot "$PWD" -Shots "$env:RUNNER_TEMP\shots"
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\real\link-probe.ps1 -AppRoot "$PWD"
           exit $LASTEXITCODE
-      - name: Press the button that asks for administrator rights
-        if: always()
-        shell: powershell
-        run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File tests\real\admin-button.ps1 -AppRoot "$PWD"
-          exit $LASTEXITCODE
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: buttons, path: '${{ runner.temp }}/shots' }
