@@ -43,6 +43,7 @@ public static class Heart {
   public static void FramesOn() { Frames.Clear(); Pics.Clear(); lastPic = TimeSpan.Zero; last = 0; CompositionTarget.Rendering += Frame; }
   [System.Runtime.InteropServices.DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint ms);
   public static double[] Pictures() { var a = Pics.OrderBy(x => x).ToArray(); return a.Length == 0 ? new double[] { 0, 0 } : new double[] { a[a.Length / 2], a[(int)((a.Length - 1) * 0.95)] }; }
+  public static string Late() { return string.Format("{0} came more than 18 ms after the one before, {1} pictures skipped; longest {2}", Frames.Count(x => x > 18), Pics.Count(x => x > 20), string.Join(" ", Frames.OrderByDescending(x => x).Take(12).Select(x => ((int)x).ToString()).ToArray())); }
   public static double[] FramesOff() { CompositionTarget.Rendering -= Frame; var a = Frames.OrderBy(x => x).ToArray(); return a.Length == 0 ? new double[] { 0, 0, 0 } : new double[] { a[a.Length / 2], a[(int)((a.Length - 1) * 0.95)], a.Length }; }
 }
 '@
@@ -112,17 +113,17 @@ $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name;
     Start-SshLanBusyMotion; [Heart]::FramesOn() } { ([Heart]::Now - $script:T0) -gt 5000 }
 if ($Trace) {
     $keep = @($steps.ToArray() | Where-Object { $_.Name -in 'startup', 'first_scan', 'test_button', 'find_ssh_hosts' }); $steps.Clear(); foreach ($k in $keep) { $steps.Enqueue($k) }
-    $say = { param($What) $fr = [Heart]::FramesOff(); $pc = [Heart]::Pictures(); Write-Host ("  frames {0}: arrived p50 {1:0.0} p95 {2:0.0}, pictures p50 {3:0.0} p95 {4:0.0}, {5}" -f $What, $fr[0], $fr[1], $pc[0], $pc[1], $fr[2]) }
+    $say = { param($What) $fr = [Heart]::FramesOff(); $pc = [Heart]::Pictures(); Write-Host ("  frames {0}: arrived p50 {1:0.0} p95 {2:0.0}, pictures p50 {3:0.0} p95 {4:0.0}, {5}" -f $What, $fr[0], $fr[1], $pc[0], $pc[1], $fr[2]); Write-Host "    $([Heart]::Late())" }
     $five = { ([Heart]::Now - $script:T0) -gt 4000 }
-    & $add 'x_busy' { [Heart]::Paused = $true; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(500); Start-SshLanBusyMotion; [Heart]::FramesOn() } $five
-    & $add 'x_dot' { & $say 'busy bar'; Stop-SshLanBusyMotion
-        $script:XD = New-Object Windows.Shapes.Ellipse; $XD.Width = 9; $XD.Height = 9; $XD.HorizontalAlignment = 'Left'; $XD.VerticalAlignment = 'Top'; $XD.Fill = [Windows.Media.Brushes]::Green; $XD.RenderTransform = New-Object Windows.Media.TranslateTransform
-        [void]$window.Content.Children.Add($XD); $XD.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $ea); [Heart]::FramesOn() } $five
-    & $add 'x_dotnormal' { & $say 'dot in the app'; [Threading.Thread]::CurrentThread.Priority = 'Normal'; [Heart]::FramesOn() } $five
-    & $add 'x_small' { & $say 'dot, normal priority'; $window.WindowState = 'Minimized'
-        $script:XW = New-Object Windows.Window; $XW.Width = 300; $XW.Height = 200; $XW.ShowInTaskbar = $false; $window.Content.Children.Remove($XD); $XW.Content = $XD; $XW.Show(); [Heart]::FramesOn() } $five
-    & $add 'x_big' { & $say 'dot in a small window'; $XW.Width = 1000; $XW.Height = 720; [Heart]::FramesOn() } $five
-    & $add 'x_last' { & $say 'dot in a big window'; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20) } { $true }
+    & $add 'x_map' { Show-MainTab 'map'; $script:MapAuto.Stop(); $script:MapDevices = $script:FakeRows; $script:MapData = @{ Audit = $null; Peers = @(); Local = $null; Ssh = $null }; $script:MapView = 'link'; Update-MapModel } { ([Heart]::Now - $script:T0) -gt 4000 }
+    & $add 'x_1' { [Heart]::Paused = $true; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(1000); Start-SshLanBusyMotion; [Heart]::FramesOn() } $five
+    & $add 'x_2' { & $say 'busy bar'; $script:MapFlowTimer.Stop(); [Heart]::FramesOn() } $five
+    & $add 'x_3' { & $say 'no traffic reading'
+        $still = { param($el) if ($el -is [Windows.UIElement] -and $el.HasAnimatedProperties) { $el.BeginAnimation([Windows.UIElement]::OpacityProperty, $null) }; for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($el); $i++) { & $still ([Windows.Media.VisualTreeHelper]::GetChild($el, $i)) } }
+        & $still (Find-Map 'MapCanvas'); [Heart]::FramesOn() } $five
+    & $add 'x_4' { & $say 'no pulses'; Show-MainTab 'log'; [Heart]::FramesOn() } $five
+    & $add 'x_5' { & $say 'no map'; $script:XW = New-Object Windows.Window; $XW.Width = 1000; $XW.Height = 720; $XW.ShowInTaskbar = $false; $script:XD = New-Object Windows.Shapes.Ellipse; $XD.Width = 9; $XD.Height = 9; $XD.Fill = [Windows.Media.Brushes]::Green; $XD.RenderTransform = New-Object Windows.Media.TranslateTransform; $XW.Content = $XD; $XD.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $ea); $window.WindowState = 'Minimized'; $XW.Show(); [Heart]::FramesOn() } $five
+    & $add 'x_last' { & $say 'dot in a window of its own'; [Heart]::Paused = $false; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20) } { $true }
     & $add 'x_end' { $script:Finish.Invoke() } { $true }
 }
 & $add 'open_scan_window' {
