@@ -111,18 +111,25 @@ $add = { param($Name, $Do, $Until, $Max = 60000) $steps.Enqueue(@{ Name = $Name;
     # how smooth is it while something moves: the app's own progress bar, over the map with its pulses
     Start-SshLanBusyMotion; [Heart]::FramesOn() } { ([Heart]::Now - $script:T0) -gt 10000 }
 if ($Trace) {
-    $keep = @($steps.ToArray() | Where-Object { $_.Name -in 'startup', 'first_scan', 'test_button', 'find_ssh_hosts' }); $steps.Clear(); foreach ($k in $keep) { $steps.Enqueue($k) }
+    $keep = @($steps.ToArray() | Where-Object { $_.Name -in 'startup', 'first_scan' }); $steps.Clear(); foreach ($k in $keep) { $steps.Enqueue($k) }
     $say = { param($What) $fr = [Heart]::FramesOff(); $pc = [Heart]::Pictures(); Write-Host ("  frames {0}: arrived p50 {1:0.0} p95 {2:0.0}, pictures p50 {3:0.0} p95 {4:0.0}, {5}" -f $What, $fr[0], $fr[1], $pc[0], $pc[1], $fr[2]); Write-Host "    $([Heart]::Late())" }
     $five = { ([Heart]::Now - $script:T0) -gt 4000 }
     & $add 'x_map' { Show-MainTab 'map'; $script:MapAuto.Stop(); $script:MapDevices = $script:FakeRows; $script:MapData = @{ Audit = $null; Peers = @(); Local = $null; Ssh = $null }; $script:MapView = 'link'; Update-MapModel } { ([Heart]::Now - $script:T0) -gt 4000 }
-    & $add 'x_1' { [Heart]::Paused = $true; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(1000); Start-SshLanBusyMotion; [Heart]::FramesOn() } $five
-    & $add 'x_2' { & $say 'busy bar'; $script:MapFlowTimer.Stop(); [Heart]::FramesOn() } $five
-    & $add 'x_3' { & $say 'no traffic reading'
-        $still = { param($el) if ($el -is [Windows.UIElement] -and $el.HasAnimatedProperties) { $el.BeginAnimation([Windows.UIElement]::OpacityProperty, $null) }; for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($el); $i++) { & $still ([Windows.Media.VisualTreeHelper]::GetChild($el, $i)) } }
-        & $still (Find-Map 'MapCanvas'); [Heart]::FramesOn() } $five
-    & $add 'x_4' { & $say 'no pulses'; Show-MainTab 'log'; [Heart]::FramesOn() } $five
-    & $add 'x_5' { & $say 'no map'; $script:XW = New-Object Windows.Window; $XW.Width = 1000; $XW.Height = 720; $XW.ShowInTaskbar = $false; $script:XD = New-Object Windows.Shapes.Ellipse; $XD.Width = 9; $XD.Height = 9; $XD.Fill = [Windows.Media.Brushes]::Green; $XD.RenderTransform = New-Object Windows.Media.TranslateTransform; $XW.Content = $XD; $XD.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $ea); $window.WindowState = 'Minimized'; $XW.Show(); [Heart]::FramesOn() } $five
-    & $add 'x_last' { & $say 'dot in a window of its own'; [Heart]::Paused = $false; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20) } { $true }
+    $script:Dot = { $d = New-Object Windows.Shapes.Ellipse; $d.Width = 9; $d.Height = 9; $d.Fill = [Windows.Media.Brushes]::Green; $d.RenderTransform = New-Object Windows.Media.TranslateTransform; $d.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $ea); $d }
+    & $add 'x_0' { [Heart]::Paused = $true; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(1000); $script:MapFlowTimer.Stop(); Start-SshLanBusyMotion
+        $script:XW = New-Object Windows.Window; $script:XC = New-Object Windows.Window; $script:XK = New-Object Windows.Window
+        foreach ($w in $XW, $XC, $XK) { $w.Width = 1000; $w.Height = 720; $w.ShowInTaskbar = $false; $w.Content = & $script:Dot }
+        [Windows.Shell.WindowChrome]::SetWindowChrome($XC, [Windows.Shell.WindowChrome]::GetWindowChrome($window).Clone()); $XC.WindowStyle = $window.WindowStyle
+        $XK.Background = [Windows.Media.Brushes]::Black
+        foreach ($w in $XW, $XC, $XK) { $w.Show(); $w.Hide() } } { $true }
+    foreach ($round in 1..3) {
+        & $add "x_a$round" { $window.WindowState = 'Normal'; $window.Show(); [Heart]::FramesOn() } $five
+        & $add "x_b$round" { & $say 'app'; $window.WindowState = 'Minimized'; $XW.Show(); [Heart]::FramesOn() } $five
+        & $add "x_c$round" { & $say '  dot, plain window'; $XW.Hide(); $XC.Show(); [Heart]::FramesOn() } $five
+        & $add "x_d$round" { & $say '  dot, window with the app chrome'; $XC.Hide(); $script:Kept = $window.Content; $window.Content = $null; $XK.Content = $script:Kept; $XK.Show(); [Heart]::FramesOn() } $five
+        & $add "x_e$round" { & $say '  app content in a plain window'; $XK.Hide(); $XK.Content = $null; $window.Content = $script:Kept } { $true }
+    }
+    & $add 'x_last' { [Heart]::Paused = $false; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20) } { $true }
     & $add 'x_end' { $script:Finish.Invoke() } { $true }
 }
 & $add 'open_scan_window' {
