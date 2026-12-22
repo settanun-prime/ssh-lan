@@ -16,7 +16,7 @@ if "%SSHLAN_DRYRUN%"=="1" (
 ) else (
   rem S-1-16-12288 / 16384 = this window already has administrator rights. "net session" also fails when the Server service
   rem is turned off, and then this file would ask for rights for ever
-  rem the path goes in by name: downloaded twice, this file is "join (1).cmd", and a bracket in the path would end this block
+  rem the path goes in by name: a file downloaded twice has brackets in its name, and those would end this block
   whoami /groups | findstr "S-1-16-12288 S-1-16-16384" >nul || (
     powershell -NoProfile -Command "Start-Process -FilePath $env:ComSpec -Verb RunAs -ArgumentList ('/c ' + [char]34 + [char]34 + $env:SELF + [char]34 + [char]34)"
     exit /b 0

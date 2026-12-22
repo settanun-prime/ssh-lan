@@ -149,8 +149,10 @@ function Step-Invite {
         if ($left.TotalSeconds -le 0) { Stop-Invite; Add-Log 'หมดเวลาเชิญ ปิดลิงก์และไฟร์วอลล์แล้ว' }
         elseif ($script:ConnectWin) { (Find-Connect 'InviteLeft').Text = 'เหลือ {0:mm\:ss}' -f $left; $script:InviteKeyOnlyWas = [bool](Find-Connect 'InviteKeyOnly').IsChecked }
     }
-    $queue = if ($script:InviteLate -and -not $script:InviteLate.IsEmpty) { $script:InviteLate } elseif ($script:Invite) { $script:Invite.Hellos }
-    if (-not $queue) { $script:InviteLate = $null; $script:InviteTimer.Stop(); return }
+    # picked in plain steps: a queue handed on by an if-expression arrives as its contents, not as the queue
+    $queue = $null
+    if ($script:InviteLate -and -not $script:InviteLate.IsEmpty) { $queue = $script:InviteLate } elseif ($script:Invite) { $queue = $script:Invite.Hellos }
+    if ($null -eq $queue) { $script:InviteLate = $null; $script:InviteTimer.Stop(); return }
     # a pairing already running keeps the next hello in the queue for the next tick
     if ($script:Busy) { return }
     $hello = $null

@@ -990,7 +990,8 @@ function Add-SshLanHostEntry([string]$Alias, [string]$HostName, [string]$User, [
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $cfg) | Out-Null
     $text = if (Test-Path -LiteralPath $cfg) { [IO.File]::ReadAllText($cfg) } else { '' }
     if ($text) { Backup-SshLanFile $cfg }
-    $ours = @("  HostName $HostName", "  User $(if ($User -match '\s') { "`"$User`"" } else { $User })", "  IdentityFile ~/.ssh/$(Split-Path -Leaf $Key)", '  IdentitiesOnly yes', '  StrictHostKeyChecking accept-new')
+    $who = if ($User -match '\s') { '"' + $User + '"' } else { $User }   # a name with a space goes in quotes
+    $ours = @("  HostName $HostName", "  User $who", "  IdentityFile ~/.ssh/$(Split-Path -Leaf $Key)", '  IdentitiesOnly yes', '  StrictHostKeyChecking accept-new')
     $meta = Format-SshLanHostMeta $Mac $HostKey $Name
     if ($meta) { $ours += "  $meta" }
     $was = Find-SshLanHostBlock $text $Alias
