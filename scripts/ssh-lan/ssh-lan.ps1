@@ -2270,11 +2270,11 @@ function Test-SshLanReach([string]$Ip, [string]$User, [string]$Alias, [int]$Port
     $dest = if ($Alias) { $Alias } else { "$User@$Ip" }
     $keyArgs = if ($Alias) { @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6') } elseif (Test-Path -LiteralPath $key) { $probe + @('-o', 'IdentitiesOnly=yes', '-i', $key) } else { $null }
     if ($keyArgs) {
-        $null = & $ssh @keyArgs $dest exit 2>&1
-        if ($LASTEXITCODE -eq 0) { Write-Host " [✓] 4. กุญแจของเครื่องนี้เข้า $dest ได้ — เชื่อถึงกันแล้ว"; $global:SshLanReachOk = $true; return }
+        [void](Invoke-SshLanNative $ssh ($keyArgs + @($dest, 'exit')) 15000)
+        if ($global:SshLanNativeExit -eq 0) { Write-Host " [✓] 4. กุญแจของเครื่องนี้เข้า $dest ได้ — เชื่อถึงกันแล้ว"; $global:SshLanReachOk = $true; return }
     }
     # ask the server which login methods it offers without trying any
-    $methods = (& $ssh @probe -o PreferredAuthentications=none "$User@$Ip" exit 2>&1 | Out-String)
+    $methods = @(Invoke-SshLanNative $ssh ($probe + @('-o', 'PreferredAuthentications=none', "$User@$Ip", 'exit')) 15000 -WithError) -join "`n"
     $offer = [regex]::Match($methods, 'Permission denied \(([^)]*)\)').Groups[1].Value
     Write-Host " [!] 4. กุญแจของเครื่องนี้ยังเข้า $User@$Ip ไม่ได้ (เครื่องนั้นรับ: $(if ($offer) { $offer } else { 'ไม่ทราบ' }))"
     if ($offer -match 'password') {

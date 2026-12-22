@@ -290,7 +290,7 @@ function Enable-SshLanBack([string]$Alias, [string]$Ip, [string]$Os, [string]$Pu
 }
 
 function Write-SshLanBackResult([string]$Alias, [string]$Ip, $B) {
-    if (-not $B) { Save-SshLanLink $Alias @{ Ip = $Ip; Out = 'ok'; In = '' }; Write-Host " [!] ขากลับ: เครื่อง $Alias ไม่รับคำสั่งแบบ Windows หรือ Linux จึงทดสอบขากลับให้ไม่ได้"; return $false }
+    if (-not $B) { Save-SshLanLink $Alias @{ Ip = $Ip; Out = 'ok'; In = '' }; Write-Host " [!] ขากลับ: เครื่อง $Alias ไม่ส่งผลกลับมา จึงยังไม่รู้ว่าเครื่องนั้นเข้ามาได้ไหม (ไม่ใช่ Windows/Linux หรือตอบช้าเกินไป)"; return $false }
     if ($B.Ok) {
         Save-SshLanLink $Alias @{ Ip = $Ip; Out = 'ok'; In = 'ok'; Name = $B.Name }
         Write-Host " [✓] ขากลับ (เครื่องนั้น → เครื่องนี้): ลองเข้าจริงแล้ว ใช้ได้ ที่เครื่องนั้นพิมพ์  ssh $($B.Name)"
@@ -486,12 +486,13 @@ function Repair-SshLanLink {
         $b = Test-SshLanBack $Alias $Os
         if ($b -and $b.Ok) { [void](Write-SshLanBackResult $Alias $Ip $b); return }
         if (-not $b) { [void](Write-SshLanBackResult $Alias $Ip $b); return }
+        # this PC takes no SSH at all: that is the reason, whatever the other machine saw (a firewall answers a closed port with silence)
+        $here = Get-SshLanInboundFacts $Ip
+        if ($here.Service -ne 'Running') { Save-SshLanLink $Alias @{ Ip = $Ip; Out = 'ok'; In = $b.Fault; Name = $b.Name }; foreach ($x in @(Get-SshLanInboundWhy $here)) { Write-Host " [!] $x" }; return }
         $w = Get-SshLanLinkWhy 'in' $b.Fault
         Write-Host " [!] $($w.Why)"
         # it was let in before and only has an old address or an old identity of this PC: put right over there, nothing changes here
         if ($b.Fault -in 'moved', 'hostkey', 'name') { $b = Test-SshLanBack $Alias $Os -Set; if ($b -and $b.Ok) { [void](Write-SshLanBackResult $Alias $Ip $b); return } }
-        $here = Get-SshLanInboundFacts $Ip
-        if ($here.Service -ne 'Running') { Save-SshLanLink $Alias @{ Ip = $Ip; Out = 'ok'; In = $b.Fault; Name = $b.Name }; foreach ($x in @(Get-SshLanInboundWhy $here)) { Write-Host "     $x" }; return }
         # keys of an administrator's account and the firewall can only be changed with administrator rights
         if (-not (Test-SshLanAdmin) -and ((Get-SshLanAdminKeyFile).IsAdminUser -or -not $here.Covers)) {
             Save-SshLanLink $Alias @{ Ip = $Ip; Out = 'ok'; In = $b.Fault; Name = $b.Name }
@@ -536,7 +537,7 @@ function Test-SshLanEverything {
     }
     $paired = @((Get-SshLanPairedHosts).Values | Where-Object { $_.Ours -and ((Test-SshLanPrivateIp $_.HostName) -or (Test-SshLanTailscaleAddress $_.HostName)) } | Sort-Object Alias)
     if (-not $paired.Count) { Write-Host 'ยังไม่มีเครื่องที่จับคู่ไว้ กด "เชื่อมเครื่องอื่น" เพื่อเริ่ม'; return }
-    $good = 0
+    $good = 0; $dim = 0
     $known = Read-SshLanLinks
     foreach ($p in $paired) {
         Write-Host "$($p.Alias) ($($p.HostName)):"
@@ -548,7 +549,7 @@ function Test-SshLanEverything {
         switch ($l.In) {
             'ok' { Write-Host " [✓] ขากลับ: ลองเข้าจริงแล้ว ใช้ได้ (ที่เครื่องนั้นพิมพ์ ssh $($l.Name))" }
             'none' { Write-Host '  ขากลับ: ยังไม่ได้ตั้งให้เครื่องนั้นเข้ามา' }
-            '' { if ($l.Out -eq 'ok') { Write-Host '  ขากลับ: เครื่องนั้นตอบแบบที่ทดสอบขากลับให้ไม่ได้' } }
+            '' { if ($l.Out -eq 'ok') { Write-Host '  ขากลับ: เครื่องนั้นไม่ส่งผลกลับมา จึงยังไม่รู้ว่าเข้ามาได้ไหม'; $dim++ } }
         }
         if ($s.State -in 'fail', 'half') {
             $bad++
@@ -558,5 +559,6 @@ function Test-SshLanEverything {
         }
     }
     if ($bad) { Write-Host " [!] สรุป: เข้าได้จริง $good จาก $($paired.Count) เครื่อง มี $bad จุดต้องแก้ (บรรทัด [!] ด้านบน)" }
+    elseif ($dim) { Write-Host " สรุป: เครื่องนี้เข้าได้จริง $good เครื่อง แต่ยังไม่รู้ผลขากลับ $dim เครื่อง" }
     else { Write-Host " [✓] สรุป: เข้าได้จริงครบทั้ง $good เครื่อง" }
 }
