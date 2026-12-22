@@ -19,6 +19,13 @@ elif command -v dnf >/dev/null 2>&1; then sudo dnf install -y openssh-server && 
 else echo 'Install openssh-server with your package manager, then run this again.'; exit 1
 fi
 
+# a firewall that is on would turn the inviting PC away: let this network (and Tailscale) in, nobody else
+if command -v ufw >/dev/null 2>&1 && sudo ufw status | grep -q '^Status: active'; then
+  for net in $(ip -o -4 route show scope link | awk '$1 ~ /\// && $3 !~ /^(docker|br-|virbr|veth|tailscale)/ {print $1}') 100.64.0.0/10; do
+    sudo ufw allow from "$net" to any port 22 proto tcp comment ssh-lan
+  done
+fi
+
 umask 077
 mkdir -p "$HOME/.ssh"
 touch "$HOME/.ssh/authorized_keys"

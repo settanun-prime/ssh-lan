@@ -34,6 +34,13 @@ jobs:
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File new\tests\real\ssh-on-off.ps1 -AppRoot "$PWD\new"
           exit $LASTEXITCODE
+  # the parts of the app that run on Linux machines: joining, the firewall and sshd changes sent over SSH, and ssh-lan.sh
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/real/linux.sh
   # presses every button of the app, with three more Windows machines on the network to pair with, and prints what each one did
   buttons:
     runs-on: windows-latest

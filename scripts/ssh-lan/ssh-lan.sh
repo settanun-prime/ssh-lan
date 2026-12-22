@@ -29,7 +29,10 @@ SSH_SERVER_IP_SEARCH="${SSH_SERVER_IP_SEARCH:-}"
 SSH_SERVER_USER="${SSH_SERVER_USER:-${USER:-root}}"
 SSH_IDENTITY="${SSH_IDENTITY:-id_ed25519_lan}"
 
-SSHD_DROPIN='/etc/ssh/sshd_config.d/99-ssh-lan.conf'
+# sshd takes the first value it reads for a setting, and it reads these files in the order of their names: a high number would lose
+# to the file a cloud image or installer leaves there (50-cloud-init.conf turns passwords on)
+SSHD_DROPIN='/etc/ssh/sshd_config.d/01-ssh-lan.conf'
+SSHD_DROPIN_OLD='/etc/ssh/sshd_config.d/99-ssh-lan.conf'
 UFW_RULE_COMMENT='ssh-lan'
 
 while [[ $# -gt 0 ]]; do
@@ -161,8 +164,8 @@ assert_root() {
       MY_PUB_KEY_PATH="$MY_PUB_KEY_PATH" MY_PUB_KEY="$MY_PUB_KEY" \
       UNINSTALL_SERVER="$UNINSTALL_SERVER" \
       SSH_HOST_ALIAS="$SSH_HOST_ALIAS" SSH_SERVER_IP="$SSH_SERVER_IP" \
-      SSH_SERVER_USER="$SSH_SERVER_USER" SSH_IDENTITY="$SSH_IDENTITY" \
-      "$0" ${ACTION:+"$ACTION"}
+      SSH_SERVER_USER="$SSH_SERVER_USER" SSH_IDENTITY="$SSH_IDENTITY" HOME="$HOME" \
+      bash "${BASH_SOURCE[0]}" ${ACTION:+"$ACTION"}
   fi
   _red '  ต้องเป็น root หรือมี sudo'
   exit 1
@@ -170,11 +173,11 @@ assert_root() {
 
 authorized_keys_path() {
   local u="${1:-$LOGIN_USER}"
-  if [[ "$u" == "$USER" ]] || [[ "$(id -u)" -eq 0 && "$u" == "$LOGIN_USER" ]]; then
-    echo "${HOME}/.ssh/authorized_keys"
-  else
-    echo "/home/$u/.ssh/authorized_keys"
-  fi
+  # the home of that user as the system knows it: root's own when this runs under sudo would let the wrong person in
+  local home=''
+  if [[ "$OS_KIND" == 'Darwin' ]]; then home=$(dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
+  else home=$(getent passwd "$u" 2>/dev/null | cut -d: -f6); fi
+  echo "${home:-$HOME}/.ssh/authorized_keys"
 }
 
 resolve_pubkey() {
@@ -207,6 +210,8 @@ add_key_line() {
   mkdir -p "$dir"
   chmod 700 "$dir" 2>/dev/null || true
   if [[ -f "$path" ]] && grep -Fq "$key" "$path"; then return 1; fi
+  # a file someone edited by hand may end without a line break: two keys on one line let nobody in
+  if [[ -s "$path" && -n "$(tail -c1 "$path")" ]]; then echo >>"$path"; fi
   echo "$key" >>"$path"
   chmod 600 "$path" 2>/dev/null || true
   return 0
@@ -223,21 +228,23 @@ get_auto_pubkey() {
     found="$f"; break
   done
   if [[ -z "$found" ]]; then
-    show_motion 'กำลังสร้างกุญแจ' 600
+    show_motion 'กำลังสร้างกุญแจ' 600 >&2
     ssh-keygen -q -t ed25519 -f "$dir/id_ed25519" -N '' -C "${USER}@$(hostname -s 2>/dev/null || hostname)"
     found="$dir/id_ed25519.pub"
     made=1
   fi
-  local line; line=$(grep -m1 -E '^ssh-' "$found" | tr -d '\r')
-  if [[ $made -eq 1 ]]; then _green '  สร้างกุญแจให้แล้ว'; else _green '  ใช้กุญแจที่มีอยู่แล้ว'; fi
-  _gray "  $found"
-  show_fingerprint "$line"
+  local line; line=$(grep -m1 -E '^(ssh-|ecdsa-)' "$found" | tr -d '\r')
+  # what the person reads goes to the screen; the answer of this function is the key alone
+  {
+    if [[ $made -eq 1 ]]; then _green '  สร้างกุญแจให้แล้ว'; else _green '  ใช้กุญแจที่มีอยู่แล้ว'; fi
+    _gray "  $found"
+    show_fingerprint "$line"
+  } >&2
   echo "$line"
 }
 
 read_pubkey_interactive() {
-  _cyan '  ใช้กุญแจที่มีอยู่บนเครื่องนี้ ไม่ต้องวางไฟล์'
-  show_fill 'หากุญแจ'
+  { _cyan '  ใช้กุญแจที่มีอยู่บนเครื่องนี้ ไม่ต้องวางไฟล์'; show_fill 'หากุญแจ'; } >&2
   get_auto_pubkey
 }
 
@@ -294,10 +301,7 @@ select_subnet() {
     add_choice "$(cidr_of "${ipp%/*}" "${ipp#*/}")" "whole LAN (${ipp%/*})"
   done < <(lan_cidrs)
 
-  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '22/tcp'; then
-    ufw status numbered 2>/dev/null | grep '22/tcp' | head -1 | while read -r _; do :; done
-    [[ -n "$SUBNET" ]] && add_choice "$SUBNET" 'current ufw (if set)'
-  fi
+  if [[ -n "$SUBNET" ]]; then add_choice "$SUBNET" 'current ufw (if set)'; fi
 
   while read -r nip; do
     [[ -n "$nip" ]] || continue
@@ -314,6 +318,8 @@ select_subnet() {
     )
   fi
 
+  # the list goes to the screen, not into the answer
+  {
   _yellow '  เลือกหมายเลขของเครื่องที่จะเข้ามา'
   echo
   local i=1
@@ -329,33 +335,53 @@ select_subnet() {
     i=$((i + 1))
   done
   printf '  \033[32m[0]\033[0m \033[37mพิมพ์ IP เอง\033[0m\n\n'
+  } >&2
   read -r -p '  หมายเลข: ' pick
   if [[ "$pick" == '0' ]]; then
     read -r -p '  IP เช่น 192.0.2.50:' manual
     if [[ "$manual" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "${manual}/32"; return; fi
     if [[ "$manual" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]]; then echo "$manual"; return; fi
-    _red '  รูปแบบ IP ไม่ถูก'; exit 1
+    _red '  รูปแบบ IP ไม่ถูก' >&2; return 1
   fi
   if ! [[ "$pick" =~ ^[0-9]+$ ]] || [[ "$pick" -lt 1 ]] || [[ "$pick" -gt ${#cidrs[@]} ]]; then
-    _red '  เลือกหมายเลขในรายการ'; exit 1
+    _red '  เลือกหมายเลขในรายการ' >&2; return 1
   fi
   echo "${cidrs[$((pick - 1))]}"
 }
 
+# take away the ufw rules for port 22, except the one for $1 (nothing given = all of them). Highest number first, so that the
+# numbers of the ones still to go do not change. 2222/tcp and 8022/tcp are other ports. While ufw is off it lists no numbers:
+# then the rules it has stored are taken away by what they say
+ufw_delete_ssh() {
+  local keep="${1:-}" n line
+  while read -r n; do ufw --force delete "$n" >/dev/null || true; done < <(
+    ufw status numbered 2>/dev/null | grep -E '^\[ *[0-9]+\] +(22(/tcp)?|OpenSSH)( |$)' | while IFS= read -r line; do
+      if [[ -n "$keep" && "$line" == *"$UFW_RULE_COMMENT"* && "$line" =~ [[:space:]]"$keep"([[:space:]]|$) ]]; then continue; fi
+      echo "$line" | sed -n 's/^\[ *\([0-9]*\)\].*/\1/p'
+    done | sort -rn)
+  if ! ufw status 2>/dev/null | grep -q '^Status: active'; then
+    while IFS= read -r line; do
+      [[ "$line" == *' port 22 '* || "$line" == *' OpenSSH'* || "$line" =~ [[:space:]]22(/tcp)?([[:space:]]|$) ]] || continue
+      if [[ -n "$keep" && "$line" == *"from $keep to"* ]]; then continue; fi
+      line="${line#ufw }"; line="${line%% comment *}"
+      # shellcheck disable=SC2086
+      ufw --force delete $line >/dev/null 2>&1 || true
+    done < <(ufw show added 2>/dev/null | grep '^ufw ')
+  fi
+}
+
 apply_firewall_subnet() {
   local cidr="$1"
-  local from="${cidr%/*}"
-  [[ "$cidr" == */32 ]] && from="$from"
+  # the whole network the person chose; one address goes without its /32
+  local from="${cidr%/32}"
 
   if command -v ufw >/dev/null 2>&1; then
-    ufw delete allow OpenSSH 2>/dev/null || true
-    while ufw status numbered 2>/dev/null | grep -q '22/tcp'; do
-      local num; num=$(ufw status numbered 2>/dev/null | grep '22/tcp' | head -1 | sed -n 's/^\[\([0-9]*\)\].*/\1/p')
-      [[ -n "$num" ]] && ufw --force delete "$num" || break
-    done
-    ufw allow from "$from" to any port 22 proto tcp comment "$UFW_RULE_COMMENT" >/dev/null
+    # the new rule first: this very session may be coming in through one of the old ones
+    ufw allow from "$from" to any port 22 proto tcp comment "$UFW_RULE_COMMENT" >/dev/null || { _red "  ตั้งไฟร์วอลล์ไม่สำเร็จ: $from"; return 1; }
+    ufw_delete_ssh "$from"
     _green "  Firewall (ufw): 22 from $from"
-    return
+    ufw status 2>/dev/null | grep -q '^Status: active' || _yellow '  [!] ufw ยังไม่ได้เปิดใช้ กฎนี้จะมีผลเมื่อเปิด (sudo ufw enable) ตอนนี้ทุกเครื่องในวงยังต่อพอร์ต 22 ได้ แต่ต้องมีกุญแจ'
+    return 0
   fi
 
   if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
@@ -370,8 +396,10 @@ apply_firewall_subnet() {
 }
 
 write_sshd_dropin() {
-  local user="$1"
-  mkdir -p /etc/ssh/sshd_config.d
+  local user="$1" sshd_bin old=''
+  sshd_bin=$(command -v sshd || echo /usr/sbin/sshd)
+  mkdir -p /etc/ssh/sshd_config.d /run/sshd
+  [[ -f "$SSHD_DROPIN" ]] && old=$(cat "$SSHD_DROPIN")
   cat >"$SSHD_DROPIN" <<EOF
 # Managed by ssh-lan.sh — LAN hardening
 PasswordAuthentication no
@@ -382,9 +410,20 @@ PermitEmptyPasswords no
 MaxAuthTries 3
 AllowUsers $user
 EOF
-  sshd -t
-  systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || service ssh restart
+  # a setting this sshd does not know would keep it from starting again: put back what was there and say so
+  local why
+  if ! why=$("$sshd_bin" -t 2>&1); then
+    if [[ -n "$old" ]]; then printf '%s\n' "$old" >"$SSHD_DROPIN"; else rm -f "$SSHD_DROPIN"; fi
+    _red "  sshd ไม่รับการตั้งค่าใหม่ จึงคืนของเดิม: $why"; return 1
+  fi
+  rm -f "$SSHD_DROPIN_OLD"
+  restart_sshd
+  if ! "$sshd_bin" -T -C "user=$user,host=x,addr=127.0.0.1" 2>/dev/null | grep -qi '^passwordauthentication no'; then
+    _yellow '  [!] ยังเข้าด้วยรหัสผ่านได้: มีไฟล์อื่นใน /etc/ssh ตั้งไว้ก่อน (ดูด้วย sudo sshd -T | grep -i password)'
+  fi
 }
+
+restart_sshd() { systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || service ssh restart; }
 
 cmd_status() {
   assert_root
@@ -405,7 +444,7 @@ cmd_status() {
   local kf; kf=$(authorized_keys_path "$LOGIN_USER")
   echo "Key file: $kf"
   if [[ -f "$kf" ]]; then
-    local cnt; cnt=$(grep -cE '^ssh-' "$kf" 2>/dev/null || echo 0)
+    local cnt; cnt=$(grep -cE '^ssh-' "$kf" 2>/dev/null || true)
     echo "Keys: $cnt"
     while read -r l; do show_fingerprint "$l"; done < <(grep -E '^ssh-' "$kf")
   fi
@@ -422,17 +461,18 @@ cmd_add_client() {
   fi
   local kf; kf=$(authorized_keys_path "$LOGIN_USER")
   if add_key_line "$kf" "$pub"; then _green '  เพิ่มกุญแจแล้ว'; else _green '  กุญแจนี้อยู่แล้ว ไม่ต้องทำซ้ำ'; fi
-  chown "${LOGIN_USER}:${LOGIN_USER}" "$(dirname "$kf")" "$kf" 2>/dev/null || true
-  systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || true
+  # sshd reads this file at every login: nothing to restart, and nobody's session is cut
+  chown "${LOGIN_USER}:" "$(dirname "$kf")" "$kf" 2>/dev/null || true
   show_fingerprint "$pub"
 }
 
 cmd_harden() {
+  if [[ "$OS_KIND" == 'Darwin' ]]; then _yellow '  macOS: เปิดที่ การตั้งค่าระบบ > ทั่วไป > การแชร์ > การเข้าสู่ระบบจากระยะไกล แล้วใช้เมนูจับคู่'; return 1; fi
   assert_root
   need_cmd ssh-keygen
   systemctl is-active ssh >/dev/null 2>&1 || systemctl is-active sshd >/dev/null 2>&1 || {
     _yellow '  ติดตั้ง openssh-server ก่อน (เช่น apt install openssh-server)'
-    exit 1
+    return 1
   }
   [[ -n "$SUBNET" ]] || { _red '  ต้องระบุ --subnet เช่น 192.0.2.0/24'; exit 1; }
   local sn="$SUBNET"
@@ -443,15 +483,14 @@ cmd_harden() {
   else pub=$(read_pubkey_interactive)
   fi
   local kf; kf=$(authorized_keys_path "$LOGIN_USER")
-  mkdir -p "$(dirname "$kf")"
-  printf '%s\n' "$pub" >"$kf"
-  chmod 600 "$kf"
-  chown "${LOGIN_USER}:${LOGIN_USER}" "$(dirname "$kf")" "$kf" 2>/dev/null || true
-  apply_firewall_subnet "$sn"
+  # added, never replaced: running this again must not lock out the machines that were given a key before
+  add_key_line "$kf" "$pub" || true
+  chown "${LOGIN_USER}:" "$(dirname "$kf")" "$kf" 2>/dev/null || true
+  apply_firewall_subnet "$sn" || return 1
   if [[ -f /etc/ssh/sshd_config ]]; then
     cp -a /etc/ssh/sshd_config "/etc/ssh/sshd_config.bak-$(date +%Y%m%d-%H%M%S)"
   fi
-  write_sshd_dropin "$LOGIN_USER"
+  write_sshd_dropin "$LOGIN_USER" || return 1
   systemctl enable ssh 2>/dev/null || systemctl enable sshd 2>/dev/null || true
   echo
   _green "Harden OK. Firewall target: $sn"
@@ -461,28 +500,26 @@ cmd_harden() {
 
 cmd_remove() {
   assert_root
-  rm -f "$SSHD_DROPIN"
-  sshd -t 2>/dev/null && systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || true
-  if command -v ufw >/dev/null 2>&1; then
-    while ufw status numbered 2>/dev/null | grep -q "$UFW_RULE_COMMENT\|22/tcp"; do
-      local num; num=$(ufw status numbered 2>/dev/null | grep -E '22/tcp|ssh-lan' | head -1 | sed -n 's/^\[\([0-9]*\)\].*/\1/p')
-      [[ -n "$num" ]] && ufw --force delete "$num" || break
-    done
-  fi
+  rm -f "$SSHD_DROPIN" "$SSHD_DROPIN_OLD"
+  if command -v ufw >/dev/null 2>&1; then ufw_delete_ssh; fi
   if [[ "$UNINSTALL_SERVER" == '1' ]]; then
     if command -v apt-get >/dev/null 2>&1; then apt-get remove -y openssh-server 2>/dev/null || true
     elif command -v dnf >/dev/null 2>&1; then dnf remove -y openssh-server 2>/dev/null || true
     fi
   else
-    systemctl stop ssh 2>/dev/null || systemctl stop sshd 2>/dev/null || true
-    systemctl disable ssh 2>/dev/null || systemctl disable sshd 2>/dev/null || true
+    # Ubuntu listens through ssh.socket, which would start the service again at the next knock
+    local u; for u in ssh.socket ssh sshd; do systemctl disable --now "$u" 2>/dev/null || true; done
+    if ss -ltn 2>/dev/null | grep -q ':22 '; then _yellow '  [!] พอร์ต 22 ยังรับอยู่ มีโปรแกรมอื่นเปิดไว้'; fi
   fi
   _green 'Remove OK.'
 }
 
 backup_file() {
-  local p="$1"
-  [[ -f "$p" ]] && cp -a "$p" "${p}.bak-$(date +%Y%m%d-%H%M%S)"
+  local p="$1" f n=0
+  [[ -f "$p" ]] || return 0
+  cp -a "$p" "${p}.bak-$(date +%Y%m%d-%H%M%S)"
+  # the newest ten are kept
+  while IFS= read -r f; do n=$((n + 1)); if [[ $n -gt 10 ]]; then rm -f "$f"; fi; done < <(ls -1 "$p".bak-* 2>/dev/null | sort -r)
 }
 
 set_editor_platform() {
@@ -526,7 +563,7 @@ ssh_lan_discover_server_ip() {
     return 0
   fi
   if [[ -f "$cfg" ]]; then
-    old=$(grep -A6 -E "^Host[[:space:]]+${SSH_HOST_ALIAS}" "$cfg" 2>/dev/null | awk '/HostName/{print $2; exit}')
+    old=$(grep -A6 -E "^Host[[:space:]]+${SSH_HOST_ALIAS}([[:space:]]|$)" "$cfg" 2>/dev/null | awk '/HostName/{print $2; exit}')
     if [[ -n "$old" ]] && ssh_lan_port_open "$old"; then
       echo "$old"
       return 0
@@ -739,6 +776,7 @@ EOF
     backup_file "$cfg"
     # POSIX awk, so it runs the same on Linux and macOS: new Host line, and the HostName inside this block only
     awk -v a="$SSH_HOST_ALIAS" -v ip="$SSH_SERVER_IP" '
+      /^Match[ \t]/ { inb = 0 }
       /^Host[ \t]/ { inb = ($2 == a); if (inb) { print "Host " a " " ip; next } }
       inb && /^[ \t]*HostName[ \t]/ { print "  HostName " ip; next }
       { print }' "$cfg" >"$cfg.tmp" && mv "$cfg.tmp" "$cfg"
@@ -789,16 +827,23 @@ Get-Content "$k.pub" -TotalCount 1
 PS
 }
 
-# one Host block per paired machine in ~/.ssh/config, replaced when it is already there
+# the address an ssh name points at now, '' when there is no such name
+alias_host() { awk -v a="$1" '/^Match[ \t]/ { inb = 0 } /^Host[ \t]/ { inb = ($2 == a) } inb && tolower($1) == "hostname" { print $2; exit }' "${HOME}/.ssh/config" 2>/dev/null; }
+
+# one Host block per paired machine in ~/.ssh/config. When it is there already only the lines this script writes are changed:
+# what the person added to it (ProxyJump, ForwardAgent...) and every other block stay as they are
 add_host_entry() {
   local alias="$1" host="$2" user="$3" key="$4" cfg="${HOME}/.ssh/config" tmp
   touch "$cfg"; chmod 600 "$cfg"; backup_file "$cfg"
   tmp=$(mktemp)
-  awk -v a="$alias" '/^Host[ \t]/ { skip = ($2 == a && NF == 2) } !skip { print }' "$cfg" >"$tmp"
-  {
-    cat "$tmp"
-    printf '\nHost %s\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/%s\n  IdentitiesOnly yes\n  StrictHostKeyChecking accept-new\n' "$alias" "$host" "$user" "$(basename "$key")"
-  } >"$cfg"
+  awk -v a="$alias" -v host="$host" -v user="$user" -v key="$(basename "$key")" '
+    function ours() { print "  HostName " host; print "  User " user; print "  IdentityFile ~/.ssh/" key; print "  IdentitiesOnly yes"; print "  StrictHostKeyChecking accept-new" }
+    /^Match[ \t]/ { inb = 0 }
+    /^Host[ \t]/ { inb = ($2 == a); if (inb) { print; ours(); done = 1; next } }
+    inb && tolower($1) ~ /^(hostname|user|port|identityfile|identitiesonly|stricthostkeychecking)$/ { next }
+    { print; any = 1 }
+    END { if (!done) { if (any) print ""; print "Host " a; ours() } }' "$cfg" >"$tmp"
+  cat "$tmp" >"$cfg"
   rm -f "$tmp"; chmod 600 "$cfg"
 }
 
@@ -861,6 +906,13 @@ cmd_pair() {
   local alias="$PAIR_ALIAS"
   [[ -n "$alias" ]] || alias=$(printf '%s' "$name" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n-' '-' | sed 's/^-*//;s/-*$//')
   [[ -n "$alias" ]] || alias="$target"
+  # two machines can carry the same name: the name of one that is paired already is never pointed at another
+  if [[ -z "$PAIR_ALIAS" ]]; then
+    local was; was=$(alias_host "$alias")
+    if [[ -n "$was" && "$was" != "$target" ]]; then
+      if [[ "$(ssh-keygen -F "$was" 2>/dev/null | awk '/^[^#]/ {print $3; exit}')" != "$(ssh-keygen -F "$target" 2>/dev/null | awk '/^[^#]/ {print $3; exit}')" ]]; then alias="$alias-${target##*.}"; fi
+    fi
+  fi
   add_host_entry "$alias" "$target" "$user" "$key"
   _green "  [✓] จับคู่สำเร็จ: เครื่องนี้เข้า $target ได้แล้ว ลอง  ssh $alias"
 
@@ -908,16 +960,18 @@ repair_client() {
 }
 
 start_enable() {
+  # asked before anything is chosen: after sudo the menu starts again from the top
+  assert_root
   local steps=('เลือก IP ที่เข้าได้' 'เตรียมกุญแจให้' 'เปิดใช้')
   show_steps 'เปิดใช้' 1 "${steps[@]}"
-  SUBNET=$(select_subnet)
+  SUBNET=$(select_subnet) || return 1
   show_motion "เลือก $SUBNET"
   show_steps 'เปิดใช้' 2 "${steps[@]}"
-  MY_PUB_KEY=$(get_auto_pubkey)
+  MY_PUB_KEY=$(get_auto_pubkey) || return 1
   show_motion 'ตรวจกุญแจ'
   show_steps 'เปิดใช้' 3 "${steps[@]}"
   show_motion 'กำลังเปิดใช้' 900
-  cmd_harden
+  cmd_harden || { _red '  เปิดใช้ไม่สำเร็จ ดูเหตุผลด้านบน'; return 1; }
   echo
   _green '  เสร็จแล้ว ไม่ต้องกดเมนู 2'
   _yellow '  จากเครื่องอื่น: ssh HOST_ALIAS hostname (ใช้ชื่อใน ~/.ssh/config ไม่ใช่ IP ลอยๆ)'
@@ -926,6 +980,7 @@ start_enable() {
 }
 
 start_disable() {
+  assert_root
   local steps=('ดูว่าจะปิดอะไร' 'ยืนยัน' 'ปิด')
   show_steps 'ถอน' 1 "${steps[@]}"
   _yellow '  [1] ปิดรับเข้า ยังเก็บโปรแกรมไว้'
@@ -934,7 +989,7 @@ start_disable() {
   echo
   read -r -p '  หมายเลข: ' mode
   [[ "$mode" == '0' ]] && return
-  [[ "$mode" == '1' || "$mode" == '2' ]] || { _red '  เลือก 1 หรือ 2'; exit 1; }
+  [[ "$mode" == '1' || "$mode" == '2' ]] || { _red '  เลือก 1 หรือ 2'; return 1; }
   show_steps 'ถอน' 2 "${steps[@]}"
   _yellow '  พิมพ์ YES เพื่อยืนยัน'
   read -r -p '  ' y

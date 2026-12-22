@@ -199,8 +199,8 @@ function Confirm-AuditRiskyRows($Rows) {
     return (Show-AuditYesNo $text)
 }
 
-# one remote argv: ssh -t <alias> "sudo sh -c '<script>'". Join lines so the Windows command line stays one argument, and escape quotes for sh -c.
-function Get-AuditSudoRemote($Device, $Finding, $Switch) {
+# the script a machine needs a password for, and the name it is reached by; $null when there is nothing to run there
+function Get-AuditSudoScript($Device, $Finding, $Switch) {
     if ((Get-SshLanControlOsName $Finding $Device) -ne 'Linux') { return $null }
     $alias = Get-SshLanText $Device 'Alias'
     if ($alias -notmatch '^[A-Za-z0-9._-]+$') { return $null }
@@ -219,21 +219,12 @@ function Get-AuditSudoRemote($Device, $Finding, $Switch) {
         $arg['Keep'] = [int[]]@($plan.Keep)
         $arg['Port'] = 0
     }
-    $script = Get-SshLanControlScript 'Linux' $action $arg
-    $one = ((@($script -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join '; ')
-    $remote = "sudo sh -c '" + $one.Replace("'", "'\''") + "'"
-    return @{ Alias = $alias; Remote = $remote }
+    return @{ Alias = $alias; Script = (Get-SshLanControlScript 'Linux' $action $arg) }
 }
 
 function Start-AuditSudoWindow($Device, $Finding, $Switch) {
-    $cmd = Get-AuditSudoRemote $Device $Finding $Switch
-    if (-not $cmd) { return $null }
-    $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
-    if (-not (Test-Path -LiteralPath $ssh)) { $ssh = 'ssh' }
-    $argLine = "-t $($cmd.Alias) `"$($cmd.Remote)`""
-    $proc = Start-Process -FilePath $ssh -ArgumentList $argLine -PassThru
-    $null = $proc.Handle
-    return $proc
+    $cmd = Get-AuditSudoScript $Device $Finding $Switch
+    if ($cmd) { return (Start-SshLanSudoWindow $cmd.Alias $cmd.Script) }
 }
 
 function Get-AuditButtonRow($Source) {

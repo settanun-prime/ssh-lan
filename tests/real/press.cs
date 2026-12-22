@@ -25,6 +25,8 @@ public static class Answer {
     static string Class(IntPtr h) { var s = new StringBuilder(200); GetClassName(h, s, 200); return s.ToString(); }
     static string Read(IntPtr h) { var s = new StringBuilder(4000); SendMessage(h, WM_GETTEXT, (IntPtr)4000, s); return s.ToString(); }
     static void Hit(IntPtr button) { PostMessage(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero); }
+    // a dialog of this program is on the screen
+    public static bool Open() { uint me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id; bool any = false; EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == me && IsWindowVisible(h) && Class(h) == "#32770") any = true; return true; }, IntPtr.Zero); return any; }
     public static void Start() {
         uint me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id; var done = new Dictionary<IntPtr, DateTime>();
         var t = new Thread(() => { while (true) { Thread.Sleep(150); try {

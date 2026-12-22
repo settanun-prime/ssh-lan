@@ -562,6 +562,22 @@ function ConvertFrom-SshLanRemoteEncodedText([string]$Out) {
     try { return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$b64)) } catch { return $Out }
 }
 
+# the same script when that machine wants its sudo password: a window where the person types it. The script travels as base64, because
+# quotes inside it would not survive the way through the Windows command line, ssh and two shells
+function Get-SshLanSudoCommand([string]$ScriptText) {
+    $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($ScriptText -replace "`r", '')))
+    return "sudo sh -c 'printf %s $b64|base64 -d|sh'"
+}
+
+function Start-SshLanSudoWindow([string]$Alias, [string]$ScriptText) {
+    if ($Alias -notmatch '^[A-Za-z0-9._-]+$') { return $null }
+    $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+    if (-not (Test-Path -LiteralPath $ssh)) { $ssh = 'ssh' }
+    $proc = Start-Process -FilePath $ssh -ArgumentList "-t $Alias `"$(Get-SshLanSudoCommand $ScriptText)`"" -PassThru
+    $null = $proc.Handle
+    return $proc
+}
+
 function Invoke-SshLanControlLinuxRemote($Device, [string]$Script) {
     $opts = Get-SshLanControlAlias (Get-SshLanText $Device 'Alias')
     return Invoke-SshLanSshCapture ($opts + 'sh -s') $Script
@@ -920,17 +936,32 @@ function Get-SshLanTempMinute([datetime]$Expires) {
 }
 
 function Get-SshLanLinuxTempOpenBody([string]$Name, [int]$Port, [datetime]$Expires) {
-    $when = $Expires.ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)
-    $allow = '$S ufw allow from 100.64.0.0/10 to any port {0} proto tcp comment ''{1}''' -f $Port, $Name
-    $timer = '$S systemd-run --unit={0} --on-calendar=''{1}'' /usr/sbin/ufw delete allow from 100.64.0.0/10 to any port {2} proto tcp' -f $Name, $when, $Port
-    return (($allow, $timer) -join "`n")
+    # written in UTC: that machine may keep another time zone. The timer is in place before the port opens, and is a file, so that a
+    # restart of that machine does not leave the port open. Opening again while still open replaces the older time
+    $when = $Expires.ToUniversalTime().ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)
+    $unit = "/etc/systemd/system/$Name"
+    $rule = "allow from 100.64.0.0/10 to any port $Port proto tcp"
+    return @(
+        'set -e'
+        # the owner's own rule of the same kind stays: a timer here would take it away
+        "if `$S ufw show added | grep -F `"ufw $rule`" | grep -qv sshlan-temp; then echo 'already open' >&2; exit 3; fi"
+        "for t in /etc/systemd/system/sshlan-temp-$Port-*.timer; do [ -e `"`$t`" ] || continue; `$S systemctl disable --now `"`$(basename `"`$t`")`" || true; `$S rm -f `"`$t`" `"`${t%.timer}.service`"; done"
+        "printf '%s\n' '[Unit]' 'Description=SSH LAN: close port $Port again' '[Timer]' 'OnCalendar=$when UTC' 'Persistent=true' '[Install]' 'WantedBy=timers.target' | `$S tee $unit.timer >/dev/null"
+        "printf '%s\n' '[Unit]' 'Description=SSH LAN: close port $Port again' '[Service]' 'Type=oneshot' 'ExecStart=/usr/sbin/ufw delete $rule' 'ExecStartPost=-/bin/systemctl disable $Name.timer' 'ExecStartPost=-/bin/rm -f $unit.timer $unit.service' | `$S tee $unit.service >/dev/null"
+        '$S systemctl daemon-reload'
+        "`$S systemctl enable --now $Name.timer"
+        "`$S ufw $rule comment '$Name'"
+    ) -join "`n"
 }
 
 function Get-SshLanWindowsTempOpenScript([string]$Name, [int]$Port, [datetime]$Expires, [bool]$Rdp) {
-    $at = $Expires.ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+    $at = $Expires.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)   # UTC: that PC may keep another time zone
     $lines = New-Object System.Collections.Generic.List[string]
     [void]$lines.Add('$ErrorActionPreference = ''Stop''')
+    $older = 'Get-ScheduledTask -TaskName ''SSH LAN expire sshlan-temp-{0}-*'' -ErrorAction SilentlyContinue | Where-Object {{ $_.TaskName -ne ''SSH LAN expire {1}'' }}' -f $Port, $Name
     if ($Rdp) {
+        # opened once more while still open: end the first one now, so that what is read below is how this PC was before either
+        [void]$lines.Add("$older | ForEach-Object { Start-Process powershell.exe -ArgumentList (`$_.Actions[0].Arguments) -WindowStyle Hidden -Wait }")
         [void]$lines.Add('$ts = Get-ItemProperty ''HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server''')
         [void]$lines.Add('$tcp = Get-ItemProperty ''HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp''')
         [void]$lines.Add('$deny = [int]$ts.fDenyTSConnections')
@@ -939,7 +970,6 @@ function Get-SshLanWindowsTempOpenScript([string]$Name, [int]$Port, [datetime]$E
         [void]$lines.Add('Set-ItemProperty -Path ''HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'' -Name fDenyTSConnections -Value 0')
         [void]$lines.Add('Set-ItemProperty -Path ''HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'' -Name UserAuthentication -Value 1')
     }
-    [void]$lines.Add(('New-NetFirewallRule -Name ''{0}'' -DisplayName ''{0}'' -Direction Inbound -Protocol TCP -LocalPort {1} -RemoteAddress 100.64.0.0/10 -Action Allow | Out-Null' -f $Name, $Port))
     $mid = ''
     if ($Rdp) {
         $mid = 'Set-ItemProperty -Path ''HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'' -Name fDenyTSConnections -Value $deny; Set-ItemProperty -Path ''HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'' -Name UserAuthentication -Value $nla; '
@@ -947,9 +977,13 @@ function Get-SshLanWindowsTempOpenScript([string]$Name, [int]$Port, [datetime]$E
     $commandLine = '$command = "Remove-NetFirewallRule -Name ''{0}''; {1}Unregister-ScheduledTask -TaskName ''SSH LAN expire {0}'' -Confirm:`$false"' -f $Name, $mid
     [void]$lines.Add($commandLine)
     [void]$lines.Add('$action = New-ScheduledTaskAction -Execute ''powershell.exe'' -Argument "-NoProfile -Command `"$command`""')
-    [void]$lines.Add(('$trigger = New-ScheduledTaskTrigger -Once -At ([datetime]::ParseExact(''{0}'', ''yyyy-MM-dd HH:mm:ss'', [Globalization.CultureInfo]::InvariantCulture))' -f $at))
+    [void]$lines.Add(('$trigger = New-ScheduledTaskTrigger -Once -At ([datetime]::ParseExact(''{0}'', ''yyyy-MM-dd HH:mm:ss'', [Globalization.CultureInfo]::InvariantCulture, ''AssumeUniversal''))' -f $at))
     [void]$lines.Add('$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable')
     [void]$lines.Add(('Register-ScheduledTask -TaskName ''SSH LAN expire {0}'' -Action $action -Trigger $trigger -Settings $settings -Principal (New-ScheduledTaskPrincipal -UserId SYSTEM -LogonType ServiceAccount -RunLevel Highest) -Force | Out-Null' -f $Name))
+    # the port opens only once the task that closes it is in place
+    [void]$lines.Add(('Remove-NetFirewallRule -Name ''{0}'' -ErrorAction SilentlyContinue' -f $Name))
+    [void]$lines.Add(('New-NetFirewallRule -Name ''{0}'' -DisplayName ''{0}'' -Direction Inbound -Protocol TCP -LocalPort {1} -RemoteAddress 100.64.0.0/10 -Action Allow | Out-Null' -f $Name, $Port))
+    [void]$lines.Add("$older | ForEach-Object { Remove-NetFirewallRule -Name (`$_.TaskName -replace '^SSH LAN expire ', '') -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName `$_.TaskName -Confirm:`$false }")
     return ($lines.ToArray() -join "`n")
 }
 
@@ -977,6 +1011,14 @@ function ConvertFrom-SshLanTempBefore([string]$Out) {
         }
     }
     return $before
+}
+
+# opened again while still open: the new time replaced the older one, so the older line is no longer something to undo
+function Complete-SshLanOlderTemp($Device, [int]$Port, [string]$KeepId) {
+    foreach ($c in @(Get-SshLanChanges)) {
+        if ((Get-SshLanText $c 'action') -ne 'temp-open' -or (Get-SshLanText $c 'undoneAt') -or [string]$c.id -eq $KeepId) { continue }
+        if ([int](Get-SshLanText $c 'port') -eq $Port -and (Test-SshLanSameMachine $Device $c)) { try { Set-SshLanChangeUndone ([string]$c.id) } catch { } }
+    }
 }
 
 function Open-SshLanTemp($Device, [string]$Os, [string]$What, [int]$Port, [int]$Hours, [scriptblock]$Runner = $null) {
@@ -1009,6 +1051,7 @@ function Open-SshLanTemp($Device, [string]$Os, [string]$What, [int]$Port, [int]$
         before = (ConvertFrom-SshLanTempBefore $ran.Out)
         expires = $expires.ToString('o')
     }
+    Complete-SshLanOlderTemp $Device $target.Port $changeId
     return @{ Ok = $true; Message = ('เปิดแล้ว ให้เข้าจาก Tailscale ถึง ' + $expires.ToString('dd/MM/yyyy HH:mm')); ChangeId = $changeId; Expires = $expires }
 }
 
@@ -1063,7 +1106,8 @@ function Get-SshLanLinuxTempCleanupBody([string[]]$Names) {
         if ($null -eq $parsed) { continue }
         $safe = ConvertTo-SshLanControlRule ([string]$name)
         [void]$lines.Add(('$S ufw delete allow from 100.64.0.0/10 to any port {0} proto tcp || true' -f $parsed.Port))
-        [void]$lines.Add(('$S systemctl stop {0}.timer || true' -f $safe))
+        [void]$lines.Add(('$S systemctl disable --now {0}.timer || true' -f $safe))
+        [void]$lines.Add(('$S rm -f /etc/systemd/system/{0}.timer /etc/systemd/system/{0}.service && $S systemctl daemon-reload || true' -f $safe))
         [void]$lines.Add(('$S systemctl reset-failed {0}.timer || true' -f $safe))
     }
     [void]$lines.Add('exit 0')

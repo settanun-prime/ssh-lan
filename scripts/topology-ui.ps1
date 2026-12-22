@@ -448,21 +448,11 @@ function Show-MapControls($Node) {
 function Add-MapTempChange($Device, [string]$Os, [int]$Port, $Expires) {
     $minute = Get-SshLanTempMinute ([datetime]$Expires)
     $rule = Get-SshLanTempRuleName $Port $minute
-    Add-SshLanChange @{
+    $id = Add-SshLanChange @{
         machine = (Get-SshLanText $Device 'Name'); ip = (Get-SshLanText $Device 'Ip'); mac = (Get-SshLanText $Device 'Mac')
         os = $Os; action = 'temp-open'; port = $Port; rules = @($rule); before = @{}; expires = $minute.ToString('o')
-    } | Out-Null
-}
-
-function Start-MapSudo([string]$Alias, [string]$ScriptText) {
-    if ($Alias -notmatch '^[A-Za-z0-9._-]+$') { return $null }
-    $one = ((@($ScriptText -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join '; ')
-    $remote = "sudo sh -c '" + $one.Replace("'", "'\''") + "'"
-    $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
-    if (-not (Test-Path -LiteralPath $ssh)) { $ssh = 'ssh' }
-    $proc = Start-Process -FilePath $ssh -ArgumentList @('-t', $Alias, $remote) -PassThru
-    $null = $proc.Handle
-    return $proc
+    }
+    Complete-SshLanOlderTemp $Device $Port $id
 }
 
 function Complete-MapControl([bool]$Ok, [string]$Message) {
@@ -642,7 +632,7 @@ function Watch-MapControl {
         if ($ask) {
             $proc = $null
             try {
-                if ($result.Script) { $proc = Start-MapSudo ([string]$result.Alias) ([string]$result.Script) }
+                if ($result.Script) { $proc = Start-SshLanSudoWindow ([string]$result.Alias) ([string]$result.Script) }
                 elseif ($result.Finding) { $proc = Start-AuditSudoWindow $script:MapActDevice $result.Finding $result.Switch }
             } catch { $proc = $null; Add-Log ('[!] ' + $_.Exception.Message) }
             if ($proc) {
@@ -855,8 +845,14 @@ function Update-MapFlow {
     if (-not $script:MapWin) { return }
     try { Clear-MapFlowOld } catch { }
     $now = Get-Date
+    # dots nobody can see (another tab, the list, a minimised window) still make WPF draw 60 times a second, and with nothing new to
+    # show, everything else in the window waits for its turn (up to half a second measured). They stop here and start again on return
+    $hidden = -not (Find-Map 'MapScroll').IsVisible -or ($window -and "$($window.WindowState)" -eq 'Minimized')
+    if ($hidden) { foreach ($f in @($script:MapFlow.Values)) { if ($f.Dots.Count) { foreach ($d in @($f.Dots)) { [SshLanDraw]::StopDot($d.Tt); (Find-Map 'MapCanvas').Children.Remove($d.El) }; $f.Dots = @(); $f.Sig = '' } } }
+    elseif ($script:MapFlowHidden -and -not $hidden) { Update-MapFlowStates $now }
+    $script:MapFlowHidden = $hidden
     # no new sample for over 10 s (tab hidden, reads failing): re-read the states so the dots stop instead of running on the last one
-    if ($script:MapFlowNow -and ($now - [datetime]$script:MapFlowNow.Time).TotalSeconds -gt 10 -and ($now - $script:MapFlowSwept).TotalSeconds -gt 2) {
+    if (-not $hidden -and $script:MapFlowNow -and ($now - [datetime]$script:MapFlowNow.Time).TotalSeconds -gt 10 -and ($now - $script:MapFlowSwept).TotalSeconds -gt 2) {
         $script:MapFlowSwept = $now
         Update-MapFlowStates $now
     }
@@ -870,7 +866,7 @@ function Update-MapFlow {
         return
     }
     if (($now - $script:MapFlowLast).TotalSeconds -lt 2.5) { return }
-    if (-not (Find-Map 'MapScroll').IsVisible) { return }
+    if ($hidden) { return }
     if (-not $script:MapFlowRs) {
         # a worker that already has the app's functions, when one is free: nothing to open or load
         if (-not $script:UiIdle.Count) {

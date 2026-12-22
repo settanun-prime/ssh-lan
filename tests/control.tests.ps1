@@ -225,7 +225,8 @@ try {
     Assert-True ($win -match '-NoProfile -Command') 'windows expiry task named by spec'
     Assert-True ($win -match 'Remove-NetFirewallRule -Name') 'windows expiry task named by spec'
     Assert-True ($win -match 'Unregister-ScheduledTask') 'windows expiry task named by spec'
-    Assert-True ($win -match '2026-10-29 15:30') 'windows expiry task named by spec'
+    Assert-True ($win -match $at.ToUniversalTime().ToString('yyyy-MM-dd HH:mm')) 'windows expiry task named by spec'
+    Assert-True ($win.IndexOf('Register-ScheduledTask') -lt $win.IndexOf('New-NetFirewallRule')) 'windows: the closing task is in place before the port opens'
 
     $rdp = Get-SshLanTempOpenScript 'Windows' 3389 $at $true
     Assert-True ($rdp -match 'fDenyTSConnections') 'rdp saves and restores old values'
@@ -240,12 +241,14 @@ try {
     Assert-Throws { Get-SshLanTempOpenScript 'Linux' 3389 $at $true } 'rdp saves and restores old values'
 
     $lin = Get-SshLanTempOpenScript 'Linux' 22 $at $false
-    Assert-True ($lin -match "ufw allow from 100.64.0.0/10 to any port 22 proto tcp comment 'sshlan-temp-22-202610291530'") 'linux temp uses systemd-run at expiry'
-    Assert-True ($lin -match "systemd-run --unit=sshlan-temp-22-202610291530 --on-calendar='2026-10-29 15:30'") 'linux temp uses systemd-run at expiry'
-    Assert-True ($lin -match '/usr/sbin/ufw delete allow from 100.64.0.0/10 to any port 22 proto tcp') 'linux temp uses systemd-run at expiry'
-    Assert-True ($lin -match 'exit 77') 'linux temp uses systemd-run at expiry'
+    Assert-True ($lin -match "ufw allow from 100.64.0.0/10 to any port 22 proto tcp comment 'sshlan-temp-22-202610291530'") 'linux temp opens for the tailnet only, by the rules of the other scripts'
+    Assert-True ($lin -match "OnCalendar=$($at.ToUniversalTime().ToString('yyyy-MM-dd HH:mm')) UTC") 'linux temp: a timer at expiry, in UTC'
+    Assert-True ($lin -match 'Persistent=true') 'linux temp: the timer survives a restart'
+    Assert-True ($lin.IndexOf('enable --now sshlan-temp-22') -lt $lin.IndexOf("comment 'sshlan-temp-22")) 'linux temp: the timer is in place before the port opens'
+    Assert-True ($lin -match '/usr/sbin/ufw delete allow from 100.64.0.0/10 to any port 22 proto tcp') 'linux temp: the timer takes the rule away'
+    Assert-True ($lin -match 'exit 77') 'linux temp opens for the tailnet only, by the rules of the other scripts'
     $prelude = @((Get-SshLanLinuxFactsScript) -split "`n")[0].TrimEnd("`r")
-    Assert-True ($lin.StartsWith($prelude)) 'linux temp uses systemd-run at expiry'
+    Assert-True ($lin.StartsWith($prelude)) 'linux temp opens for the tailnet only, by the rules of the other scripts'
 
     $off = @{ mac = '02-00-00-00-00-0C'; ip = '192.0.2.30'; Name = 'box'; Note = 'เครื่องนี้'; Facts = @{ firewallOn = $false } }
     $offFlag = @{ Ran = $false }

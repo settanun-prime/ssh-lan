@@ -226,6 +226,9 @@ $ed.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty
 $pump = New-Object Windows.Threading.DispatcherFrame
 $et = New-Object Windows.Threading.DispatcherTimer; $et.Interval = [TimeSpan]::FromSeconds(3)
 $et.Add_Tick({ $et.Stop(); $fr = [Heart]::FramesOff(); $R['frame_empty_p50_ms'] = [Math]::Round($fr[0], 1); $R['frame_empty_p95_ms'] = [Math]::Round($fr[1], 1); $pc = [Heart]::Pictures(); $R['picture_empty_p50_ms'] = [Math]::Round($pc[0], 1); $R['picture_empty_p95_ms'] = [Math]::Round($pc[1], 1); $pump.Continue = $false })
-$et.Start(); [Heart]::FramesOn(); [Windows.Threading.Dispatcher]::PushFrame($pump); $ew.Close()
+$et.Start(); [Heart]::FramesOn(); [Windows.Threading.Dispatcher]::PushFrame($pump)
+# WPF keeps a clock that runs for ever alive after its window has closed: left running, this dot kept the app under test drawing
+# 60 pictures a second that nobody saw, and every wait measured below had that in it
+$ed.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $null); $ew.Close()
 $script:Drive.Start()
 . (Join-Path $AppRoot 'scripts\app.ps1')

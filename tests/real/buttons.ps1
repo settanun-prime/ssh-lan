@@ -31,8 +31,11 @@ $script:Shot = {
 }
 
 # --- what a step can do and look at ---
+function Under($El, $Top) { while ($El) { if ([object]::ReferenceEquals($El, $Top)) { return $true }; $El = [Windows.Media.VisualTreeHelper]::GetParent($El) }; $false }
 function Btn($El) {
     if (-not $El) { throw 'the button is not there' }
+    # work shows its result page by itself: go back to the map the way a person does, by its tab
+    if (-not $El.IsVisible -and (Find 'LogScroll').IsVisible -and (Under $El (Find 'MapHost'))) { Show-MainTab 'map'; $window.UpdateLayout() }
     if (-not $El.IsVisible) { throw 'the button cannot be seen' }
     if (-not $El.IsEnabled) { throw "the button is greyed out: $($El.ToolTip)" }
     [Press]::Button($El)
@@ -46,7 +49,8 @@ function Toast { if ((Find 'Toast').Visibility -eq 'Visible') { (Find 'ToastText
 function Said([string]$Rx) { $t = "$(LogText)`n$(Toast)"; if ($t -notmatch $Rx) { throw "expected '$Rx', the app said: $(($t -split "`n" | Select-Object -Last 5) -join ' / ')" } }
 function Want([bool]$Ok, [string]$Else) { if (-not $Ok) { throw $Else } }
 function Quiet { -not $script:Busy -and -not $script:MapPs -and -not $script:MapBusy -and -not $script:InviteJob -and -not $script:MapDrawQ -and -not (Test-AuditBusy) -and -not ($script:MapSideQ -and $script:MapSideQ.Count) -and -not $script:UiLater.Count }
-function Rule([string]$Name) { @(Get-NetFirewallRule -Name $Name -ErrorAction SilentlyContinue | Where-Object { "$($_.Enabled)" -eq 'True' }) }
+# (a single rule has no Count of its own in this PowerShell: always hand back a list)
+function Rule([string]$Name) { ,@(Get-NetFirewallRule -Name $Name -ErrorAction SilentlyContinue | Where-Object { "$($_.Enabled)" -eq 'True' }) }
 function RuleFrom([string]$Name) { "$((Get-NetFirewallRule -Name $Name -ErrorAction SilentlyContinue | Get-NetFirewallAddressFilter).RemoteAddress)" }
 # what this PC started since the step began, newest first
 function Started([string]$Exe) { @(Get-CimInstance Win32_Process -Filter "Name='$Exe'" | Where-Object { $_.CreationDate -ge $script:StepAt } | Sort-Object CreationDate -Descending) }
@@ -54,7 +58,7 @@ function EndAll([string]$Exe) { Started $Exe | ForEach-Object { try { Stop-Proce
 function Decode([string]$Line) { if ($Line -match '-EncodedCommand\s+"?([A-Za-z0-9+/=]+)') { [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1])) } else { $Line } }
 function Ask([string]$Target, [string]$Cmd = 'hostname') { ((Invoke-SshLanNative $ssh @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', $Target, $Cmd) 20000 -WithError) -join ' ').Trim() }
 function OnPc([string]$Pc, [string]$Ps, [string]$User = 'peer') { (docker exec -u $User $Pc powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand (ConvertTo-SshLanEncodedCommand ('$ProgressPreference="SilentlyContinue"; ' + $Ps)) 2>&1 | Out-String).Trim() }
-function Control([string]$Text) { @(Kids (Find-Map 'SideControl') | Where-Object { $_ -is [Windows.Controls.Button] -and "$($_.Content)" -eq $Text }) }
+function Control([string]$Text) { ,@(Kids (Find-Map 'SideControl') | Where-Object { $_ -is [Windows.Controls.Button] -and "$($_.Content)" -eq $Text }) }
 function Kids($El) { for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($El); $i++) { $c = [Windows.Media.VisualTreeHelper]::GetChild($El, $i); $c; Kids $c } }
 function Pick([string]$Ip) { $n = @($script:MapModel.Nodes | Where-Object { $_.Ip -eq $Ip })[0]; if (-not $n) { throw "$Ip is not on the map" }; Select-MapNode $n.Key; Show-SideTab 'acts' }
 function AuditRow([int]$Port) { @((Find-Audit 'FindingGrid').ItemsSource | Where-Object { $_.PortText -eq "$Port" -and $_.Device.Note -eq 'เครื่องนี้' })[0] }
@@ -132,12 +136,12 @@ Step 'แผงเครื่อง' 'BtnSideSsh' 'เปิด SSH' { Pick $on
     $s = @(Started 'ssh.exe' | Where-Object { $_.CommandLine -match 'pc-one' }); $c = @(Get-NetTCPConnection -RemoteAddress $one -RemotePort 22 -State Established -ErrorAction SilentlyContinue); EndAll 'ssh.exe'; Started 'powershell.exe' | Where-Object { (Decode $_.CommandLine) -match 'pc-one' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
     Want ($s.Count -and $c.Count) "windows $($s.Count), connections $($c.Count)"; 'หน้าต่าง SSH เปิดและต่อเข้าเครื่องนั้นอยู่' } { (Quiet) -and ((Get-Date) - $script:StepAt).TotalSeconds -gt 9 }
 Step 'แผงเครื่อง' 'BtnSideDiagnose' 'ตรวจการเชื่อมต่อหลังจับคู่' { Btn (Find-Map 'BtnSideDiagnose') } { Said 'เชื่อถึงกันแล้ว' }
-Step 'แผงเครื่อง' 'BtnRun,CmdBox' 'รัน hostname' { Show-MainTab 'map'; (Find-Map 'CmdBox').Text = 'hostname'; Btn (Find-Map 'BtnRun') } { Said 'PC-ONE'; Said 'รันบน pc-one เสร็จ' }
+Step 'แผงเครื่อง' 'BtnRun,CmdBox' 'รัน hostname' { Show-MainTab 'map'; (Find-Map 'CmdBox').Text = 'hostname'; Btn (Find-Map 'BtnRun') } { Said 'PC-ONE'; Said 'รันบน (pc-one|peer@10\.77\.0\.11) เสร็จ' }
 Step 'แผงเครื่อง' 'CmdBox' 'กด Enter ในช่องคำสั่ง' { Show-MainTab 'map'; (Find-Map 'CmdBox').Text = 'whoami'; Key (Find-Map 'CmdBox') 'Return' } { Said 'pc-one.peer' }
 Step 'แผงเครื่อง' 'BtnRun' 'คำสั่งที่ไม่มีอยู่' { Show-MainTab 'map'; (Find-Map 'CmdBox').Text = 'no-such-command'; Btn (Find-Map 'BtnRun') } { Said 'จบด้วยรหัส \d+' }
 Step 'หน้าหลัก' 'BtnStop' 'หยุดคำสั่งที่ไม่ยอมจบ' { Show-MainTab 'map'; (Find-Map 'CmdBox').Text = 'ping -t 127.0.0.1'; $script:StopAt = $null; Btn (Find-Map 'BtnRun') } { Said 'หยุดแล้ว'; Want ($script:StopMs -lt 5000) "took $($script:StopMs) ms"; "หยุดใน $([int]$script:StopMs) ms" } {
     if (-not $script:StopAt -and ((Get-Date) - $script:StepAt).TotalSeconds -gt 6) { $script:StopAt = Get-Date; Btn (Find 'BtnStop') }; if ($script:StopAt -and (Quiet)) { if (-not $script:StopMs) { $script:StopMs = ((Get-Date) - $script:StopAt).TotalMilliseconds }; $true } }
-Step 'หน้าหลัก' '-' 'กดซ้ำตอนงานยังไม่เสร็จ' { Show-MainTab 'map'; (Find-Map 'CmdBox').Text = 'ping -n 4 127.0.0.1'; Btn (Find-Map 'BtnRun'); [void]$window.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [Action]{ Invoke-Logged { Add-Log 'second' } }) } { Said 'กำลังทำงานก่อนหน้าอยู่'; Want ((LogText) -notmatch 'second') 'the second one ran too' }
+Step 'หน้าหลัก' '-' 'กดซ้ำตอนงานยังไม่เสร็จ' { Show-MainTab 'map'; (Find-Map 'CmdBox').Text = 'ping -n 4 127.0.0.1'; Btn (Find-Map 'BtnRun'); [void]$window.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [Action]{ Invoke-Logged { Add-Log 'another job' } }) } { Said 'กำลังทำงานก่อนหน้าอยู่'; Want ((LogText) -notmatch 'another job') 'the second one ran too' }
 
 # --- connect: an invite link, opened on a machine that has nothing yet ---
 Step 'เชื่อมเครื่องอื่น' 'BtnConnect,ConTabInvite' 'เปิดหน้าต่าง' { if ($script:ConnectWin) { $script:ConnectWin.Close() }; Btn (Find 'BtnConnect') } { Want ((Find-Connect 'BtnInvite').IsVisible) 'not the invite page' }
@@ -240,7 +244,7 @@ $script:Drive.Add_Tick({
     }
     if ($script:Phase -ne 'wait') { if (((Get-Date) - $script:StepAt).TotalSeconds -gt $c.Max) { Note $c.Screen $c.Button $c.Did 'FAILED' "never came back: $([Answer]::TakeSeen() -join ' | ')"; $script:Cur = $null }; return }
     $late = ((Get-Date) - $script:StepAt).TotalSeconds -gt $c.Max
-    $over = $false; if (-not $script:Error1) { try { $over = [bool](& $c.Until) } catch { $script:Error1 = "waiting: $($_.Exception.Message)" } }
+    $over = $false; if (-not $script:Error1) { try { $over = -not [Answer]::Open() -and [bool](& $c.Until) } catch { $script:Error1 = "waiting: $($_.Exception.Message)" } }
     if (-not $over -and -not $late -and -not $script:Error1) { $script:DoneSince = $null; return }
     if ($over) { if (-not $script:DoneSince) { $script:DoneSince = Get-Date }; if (((Get-Date) - $script:DoneSince).TotalMilliseconds -lt 500) { return } }
     $why = $script:Error1; $detail = ''
