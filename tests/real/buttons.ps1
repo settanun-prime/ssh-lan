@@ -63,7 +63,7 @@ $script:PcAsk = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'Strict
 # what the map says about the connection with a machine
 function LinkOf([string]$Ip) { @($script:MapModel.Nodes | Where-Object { $_.Ip -eq $Ip })[0] }
 # from another machine into this PC the way a person there does it: the name, nothing else
-function Back([string]$Pc) { OnPc $Pc "ssh -n -o BatchMode=yes -o ConnectTimeout=8 $($env:COMPUTERNAME.ToLower()) hostname 2>&1 | ForEach-Object { `"`$_`" }" }
+function Back([string]$Pc) { OnPc $Pc "ssh -n -o BatchMode=yes -o ConnectTimeout=8 $($env:COMPUTERNAME.ToLower()) hostname" }
 function OnPcCall([string]$Ps) { 'powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ' + (ConvertTo-SshLanEncodedCommand ('$ProgressPreference="SilentlyContinue"; [Console]::OutputEncoding=[Text.Encoding]::UTF8; ' + $Ps)) }
 function OnPc([string]$Pc, [string]$Ps, [int]$Ms = 60000) { (@(Invoke-SshLanNative $ssh ($script:PcAsk + @("peer@$($script:PcIp[$Pc])", (OnPcCall $Ps))) $Ms -WithError) -join "`n").Trim() }
 function Control([string]$Text) { ,@(Kids (Find-Map 'SideControl') | Where-Object { $_ -is [Windows.Controls.Button] -and "$($_.Content)" -eq $Text }) }
@@ -172,7 +172,7 @@ Step 'ต่อกันไม่ได้' 'BtnSideDiagnose' 'ไฟร์ว�
     $script:Fw1 = @{}; foreach ($p in Get-NetFirewallProfile) { $script:Fw1[$p.Name] = "$($p.Enabled)" }; Set-NetFirewallProfile -All -Enabled True; Set-NetFirewallRule -Name sshd-lan -RemoteAddress $script:Cidr
     Show-MainTab 'map'; Btn (Find-Map 'BtnSideDiagnose') } { Said 'ไฟร์วอลล์ของเครื่องนี้ไม่ให้เครื่องนั้นเข้า'; Want ((RuleFrom 'sshd-lan') -notmatch [regex]::Escape($one)) 'it was changed anyway'; Want ((LinkOf $one).SshState -eq 'half') "the map says: $((LinkOf $one).SshText)"; 'บอกว่าขากลับติดที่ไฟร์วอลล์ และไม่แก้ถ้าไม่ได้รับอนุญาต' } -Yes $false -Max 120
 Step 'ต่อกันไม่ได้' 'BtnSideDiagnose' 'กดซ่อมแล้วตอบ ใช่ ต่อกลับมาได้' { Show-MainTab 'map'; Btn (Find-Map 'BtnSideDiagnose') } { Want ((RuleFrom 'sshd-lan') -match [regex]::Escape($one)) "the firewall lets in: $(RuleFrom 'sshd-lan')"; $b = Back 'PC-ONE'; Want ($b -match $env:COMPUTERNAME) "from PC-ONE: $b"; Want ((LinkOf $one).SshState -eq 'both') "the map says: $((LinkOf $one).SshText)"; 'เพิ่มเฉพาะที่อยู่นั้น แล้วเครื่องนั้นเข้ามาได้จริง โดยไฟร์วอลล์เปิดอยู่' } -Max 120
-Step 'ต่อกันไม่ได้' 'BtnPrimary' 'เปิดรับ SSH ซ้ำ เครื่องที่จับคู่ไว้ยังเข้าได้' { Btn (Find 'BtnPrimary') } { $b = Back 'PC-ONE'; Want ($b -match $env:COMPUTERNAME) "from PC-ONE: $b / the firewall lets in: $(RuleFrom 'sshd-lan')"; foreach ($p in $script:Fw1.Keys) { Set-NetFirewallProfile -Name $p -Enabled $script:Fw1[$p] } }
+Step 'ต่อกันไม่ได้' 'BtnPrimary' 'เปิดรับ SSH ซ้ำ เครื่องที่จับคู่ไว้ยังเข้าได้' { Btn (Find 'BtnPrimary') } { $b = Back 'PC-ONE'; foreach ($p in $script:Fw1.Keys) { Set-NetFirewallProfile -Name $p -Enabled $script:Fw1[$p] }; Want ($b -match $env:COMPUTERNAME) "from PC-ONE: $b / the firewall lets in: $(RuleFrom 'sshd-lan')" }
 Step 'ต่อกันไม่ได้' 'BtnSideDiagnose' 'เครื่องนี้ปิดรับ SSH อยู่' { Stop-Service sshd -Force; Show-MainTab 'map'; Pick $one; Btn (Find-Map 'BtnSideDiagnose') } { Start-Service sshd; Said 'เครื่องนี้ปิดรับ SSH อยู่'; Said 'เปิดรับ SSH' } -Max 120
 Step 'ต่อกันไม่ได้' 'BtnSideDiagnose' 'ที่อยู่นี้เคยเป็นของเครื่องอื่น' {
     $k = Join-Path $env:USERPROFILE '.ssh\known_hosts'; [IO.File]::WriteAllText($k, "$one ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`n"); Show-MainTab 'map'; Btn (Find-Map 'BtnSideDiagnose') } { Said 'ตรงกับตอนจับคู่'; Want ((Ask 'pc-one') -eq 'PC-ONE') "ssh pc-one: $(Ask 'pc-one')"; 'ที่อยู่นี้เคยเป็นของเครื่องอื่น แต่เครื่องที่จับคู่ไว้ตรงตัว จึงแก้ให้เองโดยไม่ถาม' } -Max 120
@@ -194,7 +194,7 @@ Step 'หน้าหลัก' '-' 'กดซ้ำตอนงานยัง�
 Step 'เชื่อมเครื่องอื่น' 'BtnConnect,ConTabInvite' 'เปิดหน้าต่าง' { if ($script:ConnectWin) { $script:ConnectWin.Close() }; Btn (Find 'BtnConnect') } { Want ((Find-Connect 'BtnInvite').IsVisible) 'not the invite page' }
 Step 'เชื่อมเครื่องอื่น' 'BtnInvite,InviteKeyOnly' 'สร้างลิงก์เชิญ' { (Find-Connect 'InviteKeyOnly').IsChecked = $true; Btn (Find-Connect 'BtnInvite') } { Want ((Find-Connect 'InvitePanel').IsVisible -and $script:Invite) 'no link'; Want ((Rule 'sshlan-invite').Count -eq 1) 'no firewall rule'; $script:Link = (Find-Connect 'InviteUrl').Text }
 Step 'เชื่อมเครื่องอื่น' 'BtnCopyInvite' 'คัดลอกลิงก์' { Btn (Find-Connect 'BtnCopyInvite') } { Want ([Windows.Clipboard]::GetText() -eq $script:Link) 'not the link' }
-Step 'เชื่อมเครื่องอื่น' 'BtnCopyCmd' 'คัดลอกคำสั่งสำหรับ Win + R แล้วลองรัน' { Btn (Find-Connect 'BtnCopyCmd') } {
+Step 'เชื่อมเครื่องอื่น' 'BtnCopyCmd,InviteCmd' 'คัดลอกคำสั่งสำหรับ Win + R แล้วลองรัน' { Btn (Find-Connect 'BtnCopyCmd') } {
     $c = [Windows.Clipboard]::GetText(); Want ($c -match '^cmd /c curl ' -and $c.Length -lt 255) "not a command for Win + R ($($c.Length) letters)"
     $r = OnPc 'PC-ONE' "`$env:SSHLAN_DRYRUN = '1'; `$p = Start-Process cmd.exe -ArgumentList '$($c.Substring(4).Replace(([Uri]$script:Link).Host, '10.77.0.1'))' -NoNewWindow -Wait -PassThru; `"code `$(`$p.ExitCode)`"" 120000
     Want ($r -match 'code 0' -and $r -match (Find-Connect 'InviteCode').Text) "it said: $r"; 'โหลดและเริ่มชุดติดตั้งได้จริง รหัสตรงกับหน้าจอนี้ (ลองแบบไม่ติดตั้ง)' } -Max 150

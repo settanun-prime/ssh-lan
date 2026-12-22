@@ -22,5 +22,6 @@ if($h){$j="$d\known_hosts";if(Test-Path $j){ssh-keygen -R $a *>$null};Add-Conten
 elseif((HN $b) -ne $a -and -not($f -and $b.Value -match (&$e $f))){"SSHLAN name=$n ip=$a rc=-3 from=$w";exit}
 $q=New-Object Net.Sockets.TcpClient;$z='';try{if(-not $q.ConnectAsync((HN $b),22).Wait(6000)){$z='TimedOut'}}catch{$z="$($_.Exception.GetBaseException().SocketErrorCode)"};$q.Close()
 if($z){"SSHLAN name=$n ip=$a rc=255 from=$w",$z;exit}
-$o=@(ssh -n -o BatchMode=yes -o ConnectTimeout=6 $n exit 2>&1|%{"$_"})
-"SSHLAN name=$n ip=$a rc=$LASTEXITCODE from=$w";$o
+$r=255;$j="$env:TEMP\ssh-lan-$PID";$y=Start-Process ssh -ArgumentList '-n','-o','BatchMode=yes','-o','ConnectTimeout=6',$n,'exit' -NoNewWindow -PassThru -RedirectStandardOutput "$j.1" -RedirectStandardError "$j.2";$null=$y.Handle
+if($y.WaitForExit(15000)){$r=$y.ExitCode}else{$y.Kill();$z='TimedOut'}
+"SSHLAN name=$n ip=$a rc=$r from=$w",$z;Get-Content "$j.2";Remove-Item "$j.?"
