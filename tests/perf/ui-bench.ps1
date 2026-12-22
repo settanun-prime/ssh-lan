@@ -122,10 +122,16 @@ if ($Trace) {
         [Windows.Shell.WindowChrome]::SetWindowChrome($XC, [Windows.Shell.WindowChrome]::GetWindowChrome($window).Clone()); $XC.WindowStyle = $window.WindowStyle
         $XK.Background = [Windows.Media.Brushes]::Black
         foreach ($w in $XW, $XC, $XK) { $w.Show(); $w.Hide() } } { $true }
-    foreach ($round in 1..4) {
+    $script:Bg = $null
+    foreach ($round in 1..2) {
         & $add "x_a$round" { $window.WindowState = 'Normal'; $window.Show(); [Heart]::FramesOn() } $five
-        & $add "x_b$round" { & $say 'app'; $window.WindowState = 'Minimized'; $XW.Show(); [Heart]::FramesOn() } $five
-        & $add "x_c$round" { & $say '  dot, plain window'; $XW.Hide(); $window.WindowState = 'Normal' } { $true }
+        & $add "x_b$round" { & $say 'A app'; if ($script:MapPulse) { $MapPulse.BeginAnimation([Windows.Media.Brush]::OpacityProperty, $null) } else { Write-Host '  no pulse brush' }; [Heart]::FramesOn() } $five
+        & $add "x_c$round" { & $say 'B no pulse'; Show-MainTab 'log'; [Heart]::FramesOn() } $five
+        & $add "x_d$round" { & $say 'C no map'; $script:Bg = $window.Content.Children | Where-Object { $_.Name -eq 'MainCard' } | ForEach-Object { $_.Child.Children[0] }; $Bg.Visibility = 'Collapsed'; [Heart]::FramesOn() } $five
+        & $add "x_e$round" { & $say 'D no background'; $script:Bar = Find 'BusyBar'; $script:BarW = $Bar.Width; $script:Kids = @($Bar.Child.Background); $Bar.Child.Background = [Windows.Media.Brushes]::Gray; [Heart]::FramesOn() } $five
+        & $add "x_f$round" { & $say 'E plain bar'; $Bar.Child.Background = $Kids[0]; $Bg.Visibility = 'Visible'; $Bg.CacheMode = $null; [Heart]::FramesOn() } $five
+        & $add "x_g$round" { & $say 'F background not kept'; $Bg.CacheMode = New-Object Windows.Media.BitmapCache; $window.WindowState = 'Minimized'; $XW.Show(); [Heart]::FramesOn() } $five
+        & $add "x_h$round" { & $say 'G dot'; $XW.Hide(); $window.WindowState = 'Normal'; Show-MainTab 'map'; if ($script:MapPulse) { Start-MapAnim $script:MapPulse ([Windows.Media.Brush]::OpacityProperty) 1 0.25 1200 0 -Forever -Reverse -Linear } } { $true }
     }
     & $add 'x_last' { [Heart]::Paused = $false; $script:Drive.Interval = [TimeSpan]::FromMilliseconds(20) } { $true }
     & $add 'x_end' { $script:Finish.Invoke() } { $true }
