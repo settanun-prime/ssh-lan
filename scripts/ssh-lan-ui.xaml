@@ -301,7 +301,7 @@
     <TextBlock x:Name="StrRoleServer" Visibility="Collapsed" Text="เครื่องรับ SSH"/>
     <TextBlock x:Name="StrRoleClient" Visibility="Collapsed" Text="เครื่องที่ใช้เชื่อมต่อ"/>
     <TextBlock x:Name="StrHarden" Visibility="Collapsed" Text="เปิดรับ SSH"/>
-    <TextBlock x:Name="StrClient" Visibility="Collapsed" Text="ตั้งเครื่องนี้ให้เชื่อมต่อ"/>
+    <TextBlock x:Name="StrClient" Visibility="Collapsed" Text="ติดตั้งและเปิดรับ SSH"/>
     <TextBlock x:Name="StrNoSshd" Visibility="Collapsed" Text="ยังไม่ติดตั้ง"/>
     <TextBlock x:Name="StrReady" Visibility="Collapsed" Text="พร้อมใช้งาน"/>
     <TextBlock x:Name="StrNoSsh" Visibility="Collapsed" Text="ไม่พบโปรแกรม ssh"/>

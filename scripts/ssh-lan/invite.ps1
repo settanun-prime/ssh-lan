@@ -10,6 +10,10 @@ function New-SshLanInviteToken {
     return (($b | ForEach-Object { $_.ToString('x2') }) -join '')
 }
 
+# one line for Win + R on the new Windows machine. A browser holds back a .cmd file that came over http, or hides it behind a warning;
+# fetched this way it simply runs (and asks for administrator rights and the code itself)
+function Get-SshLanInviteCommand([string]$Url) { return "cmd /c curl -fsSo `"%TEMP%\sshlan-join.cmd`" ${Url}join.cmd && `"%TEMP%\sshlan-join.cmd`" || pause" }
+
 # both screens show it, so the person can see the joining PC talks to the real inviter and not an impostor on the LAN
 function Get-SshLanConfirmCode([string]$PubKeyLine) {
     $blob = [Convert]::FromBase64String(($PubKeyLine.Trim() -split '\s+')[1])
@@ -248,7 +252,9 @@ function Complete-SshLanJoin {
     $cfgPath = Join-Path $env:USERPROFILE '.ssh\config'
     if (Test-Path -LiteralPath $cfgPath) {
         $m = Find-SshLanHostBlock ([IO.File]::ReadAllText($cfgPath)) $alias
-        $was = if ($m) { [regex]::Match($m.Value, '(?m)^\s*HostName\s+(\S+)').Groups[1].Value }
+        # the person's own entry of that name is left alone: the new machine gets the next free one
+        if ($m -and -not (Test-SshLanOwnHostBlock $m.Value)) { $alias = Get-SshLanFreeAlias $alias $ip ''; $m = Find-SshLanHostBlock ([IO.File]::ReadAllText($cfgPath)) $alias }
+        $was = if ($m) { [regex]::Match($m.Value, '(?im)^\s*HostName\s+(\S+)').Groups[1].Value }
         # the same machine at a new address (its pinned host key says so) may join again under its own name
         $pin = if ($m) { (ConvertFrom-SshLanHostMeta $m.Value).HostKey }
         if ($was -and $was -ne $ip -and -not ($pin -and (Get-SshLanRemoteHostKey $ip 22) -eq $pin)) { throw "ชื่อ $alias ใช้กับ $was อยู่แล้ว ไม่เปลี่ยนให้เครื่อง $ip — เปลี่ยนชื่อเครื่องนั้นหรือลบ Host $alias ใน ~/.ssh/config ก่อน" }
@@ -271,6 +277,7 @@ function Complete-SshLanJoin {
 
     $key = Get-SshLanOwnKey
     $ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+    $TestKeyGiven = [bool]$TestKey
     if (-not $TestKey) {
         $TestKey = {
             param($Target)
@@ -287,7 +294,7 @@ function Complete-SshLanJoin {
     if (-not $Authorize) {
         $Authorize = {
             param($PubKey)
-            if (Add-SshLanPeerHere $PubKey $ip) { Write-Host " [✓] $alias เข้าเครื่องนี้ได้แล้ว" }
+            [void](Enable-SshLanBack $alias $ip ([string]$h.os) $PubKey)
         }.GetNewClosure()
     }
     if (-not $Harden) {
@@ -304,11 +311,14 @@ function Complete-SshLanJoin {
     }
 
     $target = "$($h.user)@$ip"
+    # the person has just agreed to this very machine: another one that had this address before is forgotten
+    if (-not $TestKeyGiven) { [void](Confirm-SshLanHostKey $ip $target -Sure) }
     if (-not (& $TestKey $target)) {
         Write-Host " [!] กุญแจของเครื่องนี้ยังเข้า $target ไม่ได้ จึงยังไม่ปิดรหัสผ่านบนเครื่องนั้น — กด 'ตรวจว่าทำไมเข้าไม่ได้'"
         return [pscustomobject]@{ Alias = $alias; Ip = $ip; Hardened = $false }
     }
-    Add-SshLanHostEntry $alias $ip $h.user $key
+    # with the machine's identity, so the name can follow it when the router gives it another address
+    Add-SshLanHostEntry $alias $ip $h.user $key '' (Get-SshLanRemoteHostKey $ip 22) $h.hostname
     Write-Host " [✓] เครื่องนี้เข้า $alias ($ip) ด้วยกุญแจได้แล้ว"
     & $Authorize ([string]$h.pubkey)
     # password login stays unless the person asked for key-only

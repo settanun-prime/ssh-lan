@@ -229,11 +229,13 @@ public static class SshLanDraw {
         grid.Children.Add(dot);
         if (!small) {
             grid.Children.Add(Dot(7, online ? "#4ADE80" : "#4B5568", HorizontalAlignment.Left, VerticalAlignment.Top, new Thickness(7, 7, 0, 0)));
-            if (Yes(n, "Paired")) {
-                var k = Text("\uE8D7", 10, "#4ADE80", false, true);
+            if (Yes(n, "Paired") && Str(n, "SshState") != "") {
+                // the key is green only when a login got in: a name in ssh config alone is gray, one that was tried and did not is red
+                string got = Str(n, "SshState");
+                var k = Text("\uE8D7", 10, got == "both" || got == "out" ? "#4ADE80" : got == "half" ? "#F5C451" : got == "fail" ? "#F87171" : "#8F9BB3", false, true);
                 k.HorizontalAlignment = HorizontalAlignment.Left; k.VerticalAlignment = tile ? VerticalAlignment.Top : VerticalAlignment.Bottom;
                 k.Margin = tile ? new Thickness(18, 4, 0, 0) : new Thickness(7, 0, 0, 6);
-                k.ToolTip = "จับคู่ SSH แล้ว (" + Str(n, "Alias") + ")";
+                k.ToolTip = "SSH " + Str(n, "SshText") + " (" + Str(n, "Alias") + ")";
                 grid.Children.Add(k);
             }
             string ts = ""; foreach (var ip in Items(n, "TsIps")) { if (ip != null) { ts = ip.ToString(); break; } }

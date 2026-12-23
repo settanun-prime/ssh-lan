@@ -34,7 +34,13 @@
           </WrapPanel>
           <Border x:Name="InvitePanel" Visibility="Collapsed" Margin="0,10,0,0" Padding="16,14" CornerRadius="10" BorderBrush="#F5C451" BorderThickness="1" Background="#151C2C">
             <StackPanel>
-              <TextBlock Text="1  เปิดลิงก์นี้ที่เครื่อง Windows แล้วเปิดไฟล์ join.cmd ที่โหลดมา" Style="{StaticResource StatLabel}" Margin="0,0,0,6"/>
+              <TextBlock Text="1  ที่เครื่อง Windows นั้น กด Win + R วางคำสั่งนี้ แล้วกด Enter" Style="{StaticResource StatLabel}" Margin="0,0,0,6"/>
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBox x:Name="InviteCmd" IsReadOnly="True" FontFamily="Consolas" FontSize="12"/>
+                <Button x:Name="BtnCopyCmd" Grid.Column="1" Content="คัดลอกคำสั่ง" Margin="8,0,0,0"/>
+              </Grid>
+              <TextBlock Text="หรือเปิดลิงก์นี้ในเบราว์เซอร์แล้วเปิดไฟล์ join.cmd (ถ้าเบราว์เซอร์เตือน ให้เลือกเก็บไฟล์ไว้)" TextWrapping="Wrap" Style="{StaticResource StatLabel}" Margin="0,10,0,6"/>
               <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <TextBox x:Name="InviteUrl" IsReadOnly="True" FontFamily="Consolas" FontSize="12"/>

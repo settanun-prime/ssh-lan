@@ -73,6 +73,8 @@ function Start-ConnectPair {
         if ($ask -eq 'Yes') { Start-ElevatedApp; return }
         $both = $false
     }
+    # said before the password is asked for, not after: without a server here only one way can work
+    if ($both -and -not (Test-UiServer) -and (Show-AppMessage "เครื่องนี้ยังไม่มีตัวรับ SSH เครื่องนั้นจึงจะเข้ามาหาเครื่องนี้ไม่ได้`n`nใช่ = จับคู่ทางเดียวไปก่อน (เครื่องนี้เข้าไปหาเครื่องนั้น)`nไม่ = ยังไม่จับคู่ กลับไปกด `"ติดตั้งและเปิดรับ SSH`" ก่อน แล้วจับคู่ครั้งเดียวได้ทั้งสองทาง" 'YesNo' 'Question') -ne 'Yes') { return }
     Invoke-Logged ([scriptblock]::Create(@"
         Add-Log "กำลังจับคู่กับ `$user@`$lastIp ..."
         `$ip = `$lastIp
@@ -93,6 +95,11 @@ function Start-ConnectPair {
         param($j)
         if ($script:ConnectWin -and $j.Out.Why) { Set-PairNote "$($j.Out.Why)`n`nทางอื่น: กด `"เครื่องใหม่`" เพื่อส่งลิงก์ให้เครื่องนั้นติดตั้ง SSH เอง หรือ `"ไม่ใช้รหัสผ่าน`" ถ้าเครื่องนั้นมีโปรแกรมนี้อยู่แล้ว" }
         elseif ($script:ConnectWin -and $j.Error) { Set-PairNote $j.Error }
+        elseif ($script:ConnectWin) {
+            $l = @((Read-SshLanLinks).Values | Where-Object { $_.Ip -eq $j.With.lastIp } | Sort-Object { $_.At } -Descending)[0]
+            $s = Get-SshLanLinkState $l
+            Set-ConnectStatus $(switch ($s.State) { 'both' { 'ต่อกันได้จริงทั้งสองทางแล้ว' } 'out' { 'เครื่องนี้เข้าเครื่องนั้นได้จริงแล้ว' } 'half' { "เครื่องนี้เข้าเครื่องนั้นได้แล้ว แต่ขากลับยังไม่ได้: $($s.Why)" } default { 'เสร็จแล้ว ดูรายละเอียดในหน้าผลลัพธ์ของหน้าต่างหลัก' } }) $(if ($s.State -in 'both', 'out') { '#4ADE80' } else { '#F5C451' })
+        }
         # also after an error: the way there may work while the way back does not
         if (-not $j.Out.Why) { Start-MapRefresh @(); if ($script:ConnectWin -and -not $j.Error) { Show-PairChoices } }
     } -CanStop
@@ -129,6 +136,7 @@ function Start-Invite {
         if (-not $inv) { (Find-Connect 'BtnInvite').IsEnabled = $true; Show-Problem $(if ($j.Error) { $j.Error } else { 'เปิดลิงก์เชิญไม่สำเร็จ' }); return }
         $script:Invite = $inv
         (Find-Connect 'InviteUrl').Text = "$($inv.Url)join.cmd"
+        (Find-Connect 'InviteCmd').Text = Get-SshLanInviteCommand $inv.Url
         (Find-Connect 'InviteSh').Text = "curl -fsS $($inv.Url)join.sh | sh"
         (Find-Connect 'InviteCode').Text = $inv.ConfirmCode
         (Find-Connect 'InvitePanel').Visibility = 'Visible'
@@ -208,6 +216,7 @@ function Initialize-ConnectButtons {
     (Find-Connect 'BtnInvite').Add_Click({ Start-Invite })
     (Find-Connect 'BtnStopInvite').Add_Click({ Stop-Invite; Add-Log 'หยุดเชิญแล้ว ปิดลิงก์และไฟร์วอลล์แล้ว' })
     (Find-Connect 'BtnCopyInvite').Add_Click({ Copy-Text (Find-Connect 'InviteUrl').Text 'คัดลอกลิงก์เชิญแล้ว วางส่งให้เครื่องนั้นได้เลย' })
+    (Find-Connect 'BtnCopyCmd').Add_Click({ Copy-Text (Find-Connect 'InviteCmd').Text 'คัดลอกคำสั่งแล้ว ที่เครื่องนั้นกด Win + R แล้ววาง' })
     (Find-Connect 'BtnCopySh').Add_Click({ Copy-Text (Find-Connect 'InviteSh').Text 'คัดลอกคำสั่งแล้ว วางใน Terminal ของเครื่องนั้น' })
     (Find-Connect 'BtnInvitePkg').Add_Click({ New-InvitePackage })
     (Find-Connect 'BtnPair').Add_Click({ Start-ConnectPair })

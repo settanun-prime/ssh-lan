@@ -31,7 +31,7 @@ function Add-MapChild($El, [double]$X, [double]$Y, [int]$Z = 0) { [SshLanDraw]::
 # a cable from the bus down to a device (style = wired / wifi / unknown / internet; ssh = paired and online: green, with a moving dot);
 # Tailscale edges are drawn along their whole route
 function Add-MapEdge($E, [int]$Begin, [bool]$Intro) {
-    # cable gray (no fake traffic dots). green SSH = pair/login evidence; dots run on those lines only.
+    # cable gray (no fake traffic dots). an SSH line has the colour of what the last real login said; dots run on those lines only.
     $color = '#8F9BB3'
     $dash = $null; $opacity = 1
     switch ($E.Style) {
@@ -39,8 +39,8 @@ function Add-MapEdge($E, [int]$Begin, [bool]$Intro) {
         'unknown' { $dash = '1,4'; $opacity = 0.55 }
         'tailscale' { $color = '#A78BFA'; $dash = '3,3'; $opacity = 0.85 }
         'internet' { $color = '#6B7487' }
-        # SSH: dashed = set up / logged in before; solid = session open now
-        'ssh' { $color = '#4ADE80'; if (-not $E.Live) { $dash = '5,3'; $opacity = 0.8 } }
+        # SSH: green = a login got in, red = it was tried and did not, gray = only a name, not tried yet. Solid = session open now
+        'ssh' { $color = $(switch ("$($E.Proof)") { 'ok' { '#4ADE80' } 'fail' { '#F87171' } default { '#8F9BB3' } }); if (-not $E.Live) { $dash = '5,3'; $opacity = 0.8 } }
     }
     if ($E.Ssh) { $color = '#4ADE80'; $dash = $null; $opacity = 1 }
     $l = [SshLanDraw]::Edge((Get-MapCanvas), $E, $color, $dash, $opacity, $Begin, ($Intro -and (Test-MapMotion)))
@@ -156,10 +156,11 @@ function Stop-MapHover {
 # which way SSH goes between this PC and the machine, and the proof for each way
 function Get-MapSshWay($N) {
     $ways = @()
-    if ($N.SshOut) { $ways += "เครื่องนี้ → เครื่องนั้น (จับคู่ไว้ใน ~/.ssh/config)" }
-    if ($N.SshIn) { $ways += "เครื่องนั้น → เครื่องนี้ ($(if ($N.SshInAt) { 'ล็อกอินเข้ามาล่าสุด ' + (Format-MapAge $N.SshInAt) } else { 'ต่อเข้ามาอยู่ตอนนี้' }))" }
+    if ($N.SshState -in 'both', 'out', 'half') { $ways += 'เครื่องนี้ → เครื่องนั้น (ลองเข้าจริงแล้ว)' }
+    if ($N.SshBack -eq 'ok') { $ways += 'เครื่องนั้น → เครื่องนี้ (ลองเข้าจริงแล้ว)' }
+    elseif ($N.SshIn) { $ways += "เครื่องนั้น → เครื่องนี้ ($(if ($N.SshInAt) { 'ล็อกอินเข้ามาล่าสุด ' + (Format-MapAge $N.SshInAt) } else { 'ต่อเข้ามาอยู่ตอนนี้' }))" }
     if (-not $ways) { return '' }
-    $head = if ($N.SshOut -and $N.SshIn) { 'SSH สองทาง' } else { 'SSH ทางเดียว' }
+    $head = if ($ways.Count -gt 1) { 'SSH สองทาง' } else { 'SSH ทางเดียว' }
     return "${head}$(if ($N.SshLive) { ' · มี session เปิดอยู่' }): " + ($ways -join ' · ')
 }
 
@@ -178,9 +179,10 @@ function Show-MapCard($El) {
     & $line "ระบบ: $(if ($n.Os) { "$($n.Os) ($($n.OsFrom))" } else { 'ไม่ทราบ' })"
     & $line "ต่อแบบ: $(@{ wired = 'สายแลน'; wifi = 'Wi-Fi'; tailscale = 'Tailscale'; unknown = 'ไม่ทราบ' }[$n.Link])"
     & $line "พอร์ตที่เปิด: $(if ($n.Services) { $n.Services } elseif (@($n.Ports).Count) { @($n.Ports) -join ', ' } else { 'ไม่พบ' })"
-    & $line "SSH: $(if ($n.Paired) { "จับคู่แล้ว ($($n.Alias))" } else { 'ยังไม่จับคู่' }) · $(if ($n.Online) { 'ออนไลน์' } else { 'ออฟไลน์' })"
+    & $line "SSH: $(if ($n.Paired) { "$(if ($n.IsSelf) { 'เครื่องนี้' } else { $n.SshText }) ($($n.Alias))" } else { 'ยังไม่จับคู่' }) · $(if ($n.Online) { 'ออนไลน์' } else { 'ออฟไลน์' })"
     $way = Get-MapSshWay $n
     if ($way) { & $line $way 12 '#4ADE80' }
+    if ($n.SshWhy) { & $line $n.SshWhy 12 $(if ($n.SshState -eq 'fail') { $script:MapColor['red'] } else { $script:MapColor['amber'] }) }
     & $line (Get-MapNodeFlowText $n) 12 '#8FB8FF'
     $au = if ($n.Audited) { "audit: แดง $($n.Red) เหลือง $($n.Amber)" + $(if ($n.AuditError) { " · $($n.AuditError)" }) } else { 'audit: ยังไม่ได้ตรวจ' }
     & $line $au 12 $script:MapColor[[string]$n.Color]
@@ -933,12 +935,19 @@ function Show-MapSidePorts($n) {
     Add-SideSection 'พอร์ตที่เปิด' $portRows
 }
 
+# the colour of a machine's connection: only a login that got in is green
+function Get-MapSshColor($n) { switch ("$($n.SshState)") { { $_ -in 'both', 'out' } { return '#4ADE80' } 'half' { return '#F5C451' } 'fail' { return '#F87171' } default { return '#4B5568' } } }
+
 function Show-MapSideLinks($n) {
     Add-SideSection 'การเชื่อมต่อ' @(
         @{ K = 'ที่อยู่'; V = $(if ($n.Alias) { "$($n.Alias) → $($n.Ip)" } else { $n.Ip }); Mono = $true }
         $(if ($n.MovedFrom) { @{ K = 'ย้ายที่อยู่'; V = "จาก $($n.MovedFrom) · แก้ ssh config ให้แล้ว" + $(if ($n.MovedAt) { " (เมื่อ $(Format-MapAge $n.MovedAt))" } else { '' }); Dot = '#4ADE80' } })
         $(if ($n.HostKey) { @{ K = 'กุญแจเครื่อง'; V = $n.HostKey; Mono = $true } })
-        @{ K = 'SSH'; V = $(if ($n.Paired) { 'จับคู่กุญแจแล้ว' } else { 'ยังไม่จับคู่' }); Dot = $(if ($n.Paired) { '#4ADE80' } else { '#4B5568' }) }
+        @{ K = 'SSH'; V = $(if ($n.IsSelf) { 'เครื่องนี้เอง' } elseif ($n.Paired) { $n.SshText + $(if ($n.SshAt) { " · ลองจริงเมื่อ $(Format-MapAge ([datetime]$n.SshAt))" } elseif (-not $n.Online) { ' (เครื่องนั้นปิดอยู่)' }) } else { 'ยังไม่จับคู่' }); Dot = (Get-MapSshColor $n) }
+        $(if ($n.SshWhy) { @{ K = 'ติดตรงไหน'; V = $n.SshWhy } })
+        $(if ($n.SshFix) { @{ K = 'วิธีแก้'; V = $n.SshFix } })
+        $(if ($n.SshState -in 'both', 'out', 'half') { @{ K = 'ขาไป'; V = "ที่เครื่องนี้พิมพ์ ssh $($n.Alias)"; Copy = "ssh $($n.Alias)" } })
+        $(if ($n.SshState -eq 'out' -and $n.SshBack -eq 'none') { @{ K = 'ขากลับ'; V = 'ยังไม่ได้ตั้งให้เครื่องนั้นเข้ามา (กด "ตรวจและซ่อม" ถ้าต้องการ)' } })
         $(if ($n.Alias) { @{ K = 'ชื่อใน ssh'; V = $n.Alias; Copy = $n.Alias; Mono = $true } })
         $(if ($n.User) { @{ K = 'ผู้ใช้'; V = $n.User } }))
 }
@@ -984,7 +993,16 @@ function Select-MapNode([string]$Key) {
     Add-SideChip $script:SshLanKinds[$n.Kind]
     if ($n.Online) { Add-SideChip 'ออนไลน์' '#4ADE80' '#14301F' } else { Add-SideChip 'ออฟไลน์' '#A8B3C7' '#1C2539' }
     if ($n.IsSelf) { Add-SideChip 'เครื่องนี้' '#F5C451' '#2E2614' }
-    if ($n.Paired) { Add-SideChip 'จับคู่ SSH แล้ว' '#4ADE80' '#14301F' }
+    if ($n.Paired -and -not $n.IsSelf) {
+        # switched off: what worked last time is not true now
+        switch ($(if (-not $n.Online -and "$($n.SshState)" -in 'both', 'out', 'half') { 'was' } else { "$($n.SshState)" })) {
+            'was' { Add-SideChip 'SSH เคยต่อได้' '#A8B3C7' '#1C2539' }
+            { $_ -in 'both', 'out' } { Add-SideChip $(if ($_ -eq 'both') { 'SSH ต่อได้สองทาง' } else { 'SSH ต่อได้' }) '#4ADE80' '#14301F' }
+            'half' { Add-SideChip 'SSH ต่อได้ทางเดียว' '#F5C451' '#33280F' }
+            'fail' { Add-SideChip 'SSH ต่อไม่ได้' '#F87171' '#3A1A1E' }
+            default { Add-SideChip 'SSH ยังไม่ได้ทดสอบ' '#A8B3C7' '#1C2539' }
+        }
+    }
     if ($n.TsPeer) { Add-SideChip 'จับคู่ Tailscale' '#A78BFA' '#2A1F3D' }
     if (@($n.TsIps).Count) { Add-SideChip 'TS' '#A78BFA' '#2A1F3D' }
     if ($n.Clash) { Add-SideChip 'IP ชน' $script:MapColor['amber'] '#33280F' }
@@ -1080,7 +1098,10 @@ function Start-MapFirstScan {
 $script:MapWork = {
     $draw = {
         param($Rows, $Data)
-        $model = Get-SshLanTopologyModel $Rows $Data.Audit @($Data.Peers) (Get-SshLanDeviceKinds) $Data.Local $Data.Ssh (Get-SshLanTsLinks)
+        $model = Get-SshLanTopologyModel $Rows $Data.Audit @($Data.Peers) (Get-SshLanDeviceKinds) $Data.Local $Data.Ssh (Get-SshLanTsLinks) (Read-SshLanLinks)
+        # the table shows the same words as the map
+        $say = @{}; foreach ($n in $model.Nodes) { if ($n.SshText) { $say[[string]$n.Ip] = $n.SshText } }
+        foreach ($r in $Rows) { if ($r) { Add-Member -InputObject $r -NotePropertyName SshText -NotePropertyValue ([string]$say[[string]$r.Ip]) -Force } }
         $layout = $null
         try { if (@($model.Nodes).Count -or @($model.Tailscale).Count) { $layout = Get-SshLanTopologyLayout $model $view $groupBy $width } } catch { $layout = $null }
         @{ Devices = @($Rows); Peers = @($Data.Peers); Audit = $Data.Audit; Local = $Data.Local; Ssh = $Data.Ssh; Model = $model; Sig = (Get-SshLanMapSignature $model); Layout = $layout; LayoutKey = "$view|$groupBy|$width" }
@@ -1131,10 +1152,12 @@ function Start-MapRefresh([object[]]$Devices, [switch]$Keep) {
         Start-MapLoadMotion 'กำลังสแกน...'
     }
     $script:MapQuiet = [bool]$Keep
-    $script:MapStarted = Get-Date
-    $box = [hashtable]::Synchronized(@{ Facts = $null; Ready = New-Object Threading.ManualResetEvent $false })
+    $script:MapStarted = [datetime]::Now
+    # no pipeline and no script block here: the first one the app runs cost 0.1-0.3 s on a slow PC, in the middle of the start
+    $given = @(foreach ($d in $Devices) { if ($d) { $d } })
+    $box = [hashtable]::Synchronized(@{ Facts = $null; Ready = [Threading.ManualResetEvent]::new($false) })
     $script:MapPs = Start-UiWork -Quick:$Keep $script:MapWork @{
-        devices = @($Devices | Where-Object { $_ }); scanRange = $script:MapRange; tableOn = ($script:MapView -eq 'list'); view = (Get-MapPicture); groupBy = $script:MapGroupBy; width = (Get-MapLayoutWidth)
+        devices = $given; scanRange = $script:MapRange; tableOn = ($script:MapView -eq 'list'); view = (Get-MapPicture); groupBy = $script:MapGroupBy; width = (Get-MapLayoutWidth)
         first = -not $script:MapModel; data = $(if ($Keep) { $script:MapData } else { $null }); box = $box
     } {
         param($j)
@@ -1155,6 +1178,7 @@ function Start-MapRefresh([object[]]$Devices, [switch]$Keep) {
         if ($script:MapLocalLate -and $out) { $script:MapLocalLate = $false; $script:MapData.Local = $script:MapLocal; $script:MapAgain = $true }
         if ($script:MapNext) { $next = $script:MapNext; $script:MapNext = $null; $script:MapRange = $next.Range; Start-MapRefresh $(if (-not $next.Scan) { $script:MapDevices }) }
         elseif ($script:MapAgain) { Start-MapRefresh $script:MapDevices -Keep }
+        if ($out -and -not $script:MapQuiet) { Start-LinkCheck }
     } {
         param($Kind, $Data)
         if (-not $script:MapWin) { return }
@@ -1240,6 +1264,9 @@ function Set-MapModel($Ready, [switch]$Early) {
             elseif (((Get-Date) - $at).TotalHours -ge 6) { $warn = 'ผลเก่าแล้ว กดตรวจใหม่' }
         }
         $st.Inlines.Add((New-Object Windows.Documents.Run $msg))
+        # a paired machine that cannot be reached is said here, not left to be found by clicking on it
+        $broken = @(foreach ($n in $nodes) { if ($n.Paired -and $n.SshState -in 'fail', 'half') { $n.Label } })
+        if ($broken.Count) { $r = New-Object Windows.Documents.Run "SSH มีปัญหา: $($broken -join ', ') · "; $r.Foreground = New-MapBrush '#F87171'; $st.Inlines.InsertBefore($st.Inlines.LastInline, $r) }
         if ($warn) { $r = New-Object Windows.Documents.Run "$(if ($msg) { '  ·  ' })$warn"; $r.Foreground = New-MapBrush '#F5C451'; $st.Inlines.Add($r) }
     }
     if ($script:MapView -eq 'list') {
@@ -1377,7 +1404,7 @@ function Select-MapRow($Row) {
 function Set-MapRows([object[]]$Rows) {
     $grid = $script:MapGrid
     if (-not $grid) { return }
-    $sig = @(foreach ($r in $Rows) { "$($r.Ip)|$($r.Mac)|$($r.Online)|$($r.Name)|$($r.Os)|$($r.Services)|$($r.Alias)|$($r.Note)" }) -join "`n"
+    $sig = @(foreach ($r in $Rows) { "$($r.Ip)|$($r.Mac)|$($r.Online)|$($r.Name)|$($r.Os)|$($r.Services)|$($r.Alias)|$($r.SshText)|$($r.Note)" }) -join "`n"
     if ($sig -eq $script:MapRowsSig -and $grid.ItemsSource) { return }
     $script:MapRowsSig = $sig
     $view = if ($grid.Template) { $grid.Template.FindName('DG_ScrollViewer', $grid) }

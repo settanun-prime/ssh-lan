@@ -172,33 +172,48 @@ function Start-KeyExchange {
     if ($ownBlob -and ($r.Line -split '\s+')[1] -eq $ownBlob) { Set-ConnectStatus 'นี่คือกุญแจของเครื่องนี้เอง ต้องวางกุญแจของเครื่องอื่นที่ได้รับมา' '#F87171'; return }
     # checked here, used in the worker (Resolve-SshLanKeyTarget lives in this file)
     try { $t = Resolve-SshLanKeyTarget (Find-Connect 'TargetBox').Text $r.Comment $r.Meta.HostName } catch { Set-ConnectStatus $_.Exception.Message '#F87171'; [void](Find-Connect 'TargetBox').Focus(); return }
-    if (-not (Test-UiServer)) { Set-ConnectStatus 'เครื่องนี้ยังไม่มี OpenSSH Server จึงยังให้เครื่องอื่นเข้ามาไม่ได้ ติดตั้งที่ การตั้งค่า > ระบบ > ฟีเจอร์เสริม > OpenSSH Server แล้วกดอีกครั้ง' '#F5C451'; return }
+    if (-not (Test-UiServer)) { Set-ConnectStatus 'เครื่องนี้ยังไม่มีตัวรับ SSH จึงยังให้เครื่องอื่นเข้ามาไม่ได้ กด "ติดตั้งและเปิดรับ SSH" ที่หน้าต่างหลักก่อน แล้วกดเพิ่มอีกครั้ง' '#F5C451'; return }
     if (-not (Test-AdminOrOffer 'เพิ่มกุญแจของเครื่องอื่น')) { return }
     $pick = [pscustomobject]@{ Line = $r.Line; Comment = $r.Comment; Ip = $r.Meta.Ip; Ts = $r.Meta.Ts; HostName = $r.Meta.HostName }
     Invoke-Logged {
         Add-Log "กำลังเพิ่มกุญแจของ $(if ($pick.Comment) { $pick.Comment } else { 'เครื่องอื่น' }) ..."
         # in: the other PC -> this PC (its key, and its IP let through the firewall when it sent one)
         Invoke-SshLanAddPeer -Line $pick.Line -Ip $pick.Ip -ExtraIp @($pick.Ts | Where-Object { $_ })
-        Add-Log ' [✓] ขาเข้า (เครื่องนั้น → เครื่องนี้): พร้อม เครื่องนั้นเข้าเครื่องนี้ได้ด้วยกุญแจของเขาเอง'
+        Add-Log ' [✓] เพิ่มกุญแจของเครื่องนั้นแล้ว'
         $fw = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
         if ($fw) {
             $from = @(($fw | Get-NetFirewallAddressFilter).RemoteAddress | ForEach-Object { "$_" -replace '/255\.255\.255\.0$', '/24' -replace '/255\.255\.255\.255$', '/32' })
             Add-Log "  ไฟร์วอลล์อนุญาตให้เข้าจาก: $($from -join ', ')"
             if (-not $pick.Ip) { Add-Log "  (กุญแจนี้ไม่มี IP แนบมา ถ้าเครื่องนั้นไม่อยู่ในรายการ ให้เลือกวงบ้านแล้วกด 'เปิดรับ SSH' อีกครั้ง)" }
         }
+        foreach ($x in @(Get-SshLanInboundWhy (Get-SshLanInboundFacts $pick.Ip))) { Add-Log " [!] $x" }
         # out: this PC -> the other PC, with this PC's own key, then prove it
         if ($t) {
             # the same identity note a pairing writes: the name belongs to that machine, so a later DHCP move
             # can be proven instead of guessed (the key is read now; empty when the machine is not answering yet)
             $hostKey = if ($pick.Ip) { Get-SshLanRemoteHostKey $pick.Ip 22 } else { '' }
+            # a name that is taken, by another machine or by something of the person's own, is left alone
+            $t.Alias = Get-SshLanFreeAlias $t.Alias $t.HostName $hostKey
+            # another machine at an address that is known: asked before the old identity is written over
+            $was = @((Get-SshLanPairedHosts).Values | Where-Object { $_.HostName -eq $t.HostName -and $_.HostKey })[0]
+            if (-not (Confirm-SshLanHostKey $t.HostName "$($t.User)@$($t.HostName)" -Pin "$($was.HostKey)")) { throw "เพิ่มกุญแจขาเข้าแล้ว แต่ยังไม่ได้ตั้งขาออก เพราะ $($t.HostName) ไม่ใช่เครื่องเดิมที่จำไว้ ตรวจที่เครื่องนั้นก่อน" }
             Add-SshLanHostEntry $t.Alias $t.HostName $t.User (Get-SshLanOwnKey) '' $hostKey $pick.HostName
-            Add-Log " [✓] ตั้งชื่อเรียกให้แล้ว: ที่เครื่องนี้พิมพ์  ssh $($t.Alias)"
+            Add-Log "  ตั้งชื่อเรียกของเครื่องนั้นแล้ว: $($t.Alias)"
             if ($hostKey) { Add-Log "     จำเครื่องนี้ด้วยกุญแจ $hostKey (ย้าย IP แล้วตามให้เอง)" }
             Add-Log "ตรวจขาออก (เครื่องนี้ → $($t.Alias)):"
             Test-SshLanReach $t.HostName $t.User $t.Alias
+            $go = Test-SshLanLogin $t.Alias
+            Save-SshLanLink $t.Alias @{ Ip = $t.HostName; Out = $(if ($go.Ok) { 'ok' } else { $go.Fault }); In = ''; Said = $go.Said }
+            if ($go.Ok) {
+                # their side has this PC's key as well: now the way back can be tried for real, from there
+                $os = Get-SshLanPeerOs $t.HostName
+                $Out.State = $(if (Enable-SshLanBack $t.Alias $t.HostName $os $pick.Line) { 'both' } else { 'out' })
+            } else { $Out.State = 'waiting' }
             # a second way in, over Tailscale, when the other PC sent its Tailscale address
             if ($pick.Ts) {
-                Add-SshLanHostEntry "$($t.Alias)-ts" $pick.Ts $t.User (Get-SshLanOwnKey)
+                $conf = Join-Path $env:USERPROFILE '.ssh\config'; $own = Find-SshLanHostBlock ([IO.File]::ReadAllText($conf)) "$($t.Alias)-ts"
+                if ($own -and -not (Test-SshLanOwnHostBlock $own.Value)) { Add-Log "  มีชื่อ $($t.Alias)-ts ที่คุณตั้งไว้เองใน ssh config จึงไม่เขียนทับ" }
+                else { Add-SshLanHostEntry "$($t.Alias)-ts" $pick.Ts $t.User (Get-SshLanOwnKey) }
                 Add-Log " [✓] ทางสำรองผ่าน Tailscale (ไม่ผ่านเราเตอร์): ssh $($t.Alias)-ts"
                 if (-not $global:SshLanReachOk) {
                     # the route can only be tried when Tailscale here is connected
@@ -206,14 +221,21 @@ function Start-KeyExchange {
                     else { Add-Log '  Tailscale บนเครื่องนี้ยังไม่เชื่อมต่อ จึงยังไม่ได้ทดสอบทางสำรอง (เปิด Tailscale แล้วใช้ ssh ชื่อ-ts ได้)' }
                 }
             }
-            if (-not $global:SshLanReachOk) { Add-Log '  ให้เข้าเครื่องนั้นได้ด้วย: ที่เครื่องนั้นกด "เชื่อมเครื่องอื่น" > "ไม่ใช้รหัสผ่าน" แล้ววางกุญแจของเครื่องนี้ พอเพิ่มเสร็จแล้วกดตรวจการเชื่อมต่อได้เลย' }
+            if ($Out.State -eq 'waiting') { Add-Log '[!] ยังต่อกันไม่ครบ เหลืออีกฝั่ง: ที่เครื่องนั้นกด "เชื่อมเครื่องอื่น" > "ไม่ใช้รหัสผ่าน" วางกุญแจของเครื่องนี้ แล้วกดเพิ่ม โปรแกรมที่เครื่องนั้นจะลองให้ทั้งสองทาง' }
         } else {
             Add-Log 'ขาออก (เครื่องนี้ → เครื่องนั้น): ยังไม่ได้ตั้ง ใส่ ผู้ใช้@IP ของเครื่องนั้นในหน้าแลกกุญแจ หรือให้เครื่องนั้นส่งกุญแจที่มี IP แนบมาด้วย'
         }
     } @{ pick = $pick; t = $t } {
         param($j)
         if ($j.Error) { return }
-        if ($script:ConnectWin) { (Find-Connect 'PasteBox').Text = ''; (Find-Connect 'TargetBox').Text = ''; Set-ConnectStatus 'เพิ่มกุญแจแล้ว รายละเอียดอยู่ในหน้าผลลัพธ์ของหน้าต่างหลัก' '#4ADE80' }
+        if ($script:ConnectWin) { (Find-Connect 'PasteBox').Text = ''; (Find-Connect 'TargetBox').Text = ''; 
+            switch ($j.Out.State) {
+                'both' { Set-ConnectStatus 'ต่อกันได้จริงทั้งสองทางแล้ว' '#4ADE80' }
+                'out' { Set-ConnectStatus 'เครื่องนี้เข้าเครื่องนั้นได้แล้ว แต่ขากลับยังไม่ได้ ดูเหตุผลในหน้าผลลัพธ์ของหน้าต่างหลัก' '#F5C451' }
+                'waiting' { Set-ConnectStatus 'เพิ่มกุญแจแล้ว เหลืออีกฝั่ง: ส่งกุญแจของเครื่องนี้ (ข้อ 1) ไปวางที่เครื่องนั้น แล้วกดเพิ่มที่นั่น' '#F5C451' }
+                default { Set-ConnectStatus 'เพิ่มกุญแจแล้ว ดูรายละเอียดในหน้าผลลัพธ์ของหน้าต่างหลัก' '#4ADE80' }
+            }
+        }
         Start-MapRefresh @()
     }
 }

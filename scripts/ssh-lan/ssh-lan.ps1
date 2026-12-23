@@ -71,6 +71,16 @@ function Test-SshLanAdminUser([string]$User) {
     return $false
 }
 
+# whose desktop this is: an administrator's window can belong to another account than the person sitting here. '' = not known
+function Get-SshLanDesktopUser {
+    try {
+        $s = [Diagnostics.Process]::GetCurrentProcess().SessionId
+        $p = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$s" -ErrorAction Stop)[0]
+        if ($p) { return [string](Invoke-CimMethod -InputObject $p -MethodName GetOwner -ErrorAction Stop).User }
+    } catch { }
+    return ''
+}
+
 function Get-SshLanProfileDir([string]$User) {
     if ($User -eq $env:USERNAME) { return $env:USERPROFILE }
     try {
@@ -106,7 +116,8 @@ function Add-SshLanKeyLine {
     param([string]$Path, [string]$Key)
     $dir = Split-Path -Parent $Path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    if ((Test-Path -LiteralPath $Path) -and (Select-String -LiteralPath $Path -SimpleMatch $Key -Quiet)) { return $false }
+    # a line that was switched off with # lets nobody in: only a live one counts as "there already"
+    if ((Test-Path -LiteralPath $Path) -and @(Select-String -LiteralPath $Path -SimpleMatch $Key | Where-Object { $_.Line -notmatch '^\s*#' }).Count) { return $false }
     # a file someone edited by hand may end without a line break: two keys on one line let nobody in
     $was = if (Test-Path -LiteralPath $Path) { [IO.File]::ReadAllText($Path) } else { '' }
     if ($was -and -not $was.EndsWith("`n")) { $Key = "`r`n$Key" }
@@ -284,10 +295,45 @@ function Invoke-SshLanAddClient {
     Show-SshLanFingerprint -Pub $pub
 }
 
+# opening again with another choice: what was let in one by one, and Tailscale, stays when a whole range is chosen. Another range, or
+# everything when one single machine is chosen, does not: that is what choosing means, and it is said
+function Get-SshLanAllowOnReopen([string[]]$Was, [string]$Chosen) {
+    $kept = @(); $left = @()
+    $range = $Chosen -match '/(?!32$)\d+$'
+    foreach ($a in @($Was | Where-Object { $_ })) {
+        $one = $a -replace '/(32|255\.255\.255\.255)$', ''
+        $single = $one -match '^\d{1,3}(\.\d{1,3}){3}$'
+        if ($single -and (Test-SshLanIpInCidr $one $Chosen)) { continue }
+        if (-not $single -and (ConvertTo-SshLanCidrText $a) -eq $Chosen) { continue }
+        if ($a -eq 'LocalSubnet' -and $Chosen -eq (Get-SshLanLocalCidr)) { continue }
+        if ($range -and $single) { $kept += "$one/32" }
+        elseif ($range -and $a -match '^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.') { $kept += $a }
+        else { $left += $(if ($a -eq 'LocalSubnet') { 'ทุกวงที่เครื่องนี้ต่ออยู่' } else { $a }) }
+    }
+    return @{ Kept = $kept; Left = $left }
+}
+
+# Windows hands a range back with a long mask: 192.0.2.0/255.255.255.0 is 192.0.2.0/24
+function ConvertTo-SshLanCidrText([string]$Range) {
+    if ($Range -notmatch '^(\d{1,3}(?:\.\d{1,3}){3})/(\d{1,3}(?:\.\d{1,3}){3})$') { return $Range }
+    $net = $Matches[1]; $bits = 0
+    foreach ($o in $Matches[2] -split '\.') { $bits += ([Convert]::ToString([int]$o, 2) -replace '0', '').Length }
+    return "$net/$bits"
+}
+
+# an address, a range or the word for this PC's own networks, in a form the firewall takes
+function Test-SshLanRangeText([string]$Range) {
+    if ($Range -eq 'LocalSubnet') { return $true }
+    $p = (ConvertTo-SshLanCidrText $Range) -split '/'; $ip = $null
+    return [bool]($p.Count -le 2 -and $p[0] -match '^\d{1,3}(\.\d{1,3}){3}$' -and [Net.IPAddress]::TryParse($p[0], [ref]$ip) -and ($p.Count -eq 1 -or ($p[1] -match '^\d{1,2}$' -and [int]$p[1] -le 32)))
+}
+
 # the firewall list after letting $Ip in; $null when it is already covered (nothing to change)
 function Get-SshLanAllowAfterAdd([string[]]$Existing, [string]$Ip) {
     $cur = @($Existing | Where-Object { $_ } | ForEach-Object { "$_" })
     if ($cur -contains 'Any') { return $null }
+    # the word a joined machine's rule has: every network this PC is on
+    if ($cur -contains 'LocalSubnet' -and (Test-SshLanIpInCidr $Ip (Get-SshLanLocalCidr))) { return $null }
     foreach ($c in $cur) { if (Test-SshLanIpInCidr $Ip $c) { return $null } }
     return @($cur + "$Ip/32")
 }
@@ -323,9 +369,34 @@ function Invoke-SshLanAddPeer {
     }
 }
 
+# the SSH server that belongs to Windows, fetched by Windows itself. Nothing to do when it is there
+function Install-SshLanServer {
+    if (Get-Service sshd -ErrorAction SilentlyContinue) { return }
+    Assert-SshLanAdmin
+    Write-Host 'กำลังติดตั้ง OpenSSH Server จาก Windows (ดาวน์โหลดจาก Windows Update ใช้เวลาไม่กี่นาที)...'
+    $said = ''
+    try { $r = Add-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0' -ErrorAction Stop } catch { $said = "$($_.Exception.Message) $('0x{0:X8}' -f $_.Exception.HResult)" }
+    if (Get-Service sshd -ErrorAction SilentlyContinue) {
+        # Windows opens port 22 to every address when it installs the server: not before the person has chosen who may come in
+        Disable-SshLanOpenSshRules
+        Write-Host ' [✓] ติดตั้ง OpenSSH Server แล้ว'
+        return
+    }
+    throw (Get-SshLanInstallWhy $said ([bool]($r -and $r.RestartNeeded)))
+}
+
+function Get-SshLanInstallWhy([string]$Said, [bool]$Restart) {
+    if ($Restart) { return 'ติดตั้ง OpenSSH Server แล้ว แต่ Windows ต้องรีสตาร์ทก่อนจึงจะใช้ได้ รีสตาร์ทแล้วกด "เปิดรับ SSH" อีกครั้ง' }
+    if ($Said -match '(?i)0x800f0954|0x8024500c|0x80240438') { return 'ติดตั้งไม่ได้: Windows ของเครื่องนี้รับอัปเดตจากเซิร์ฟเวอร์ของบริษัท ซึ่งไม่มี OpenSSH Server ให้ ให้ผู้ดูแลระบบติดตั้ง หรือใช้ตัวติดตั้งจากหน้า Win32-OpenSSH บน GitHub' }
+    if ($Said -match '(?i)0x8024402c|0x80072ee7|0x80072efd|0x80072ee2|0x80240437|0x8024401c') { return 'ติดตั้งไม่ได้: ต่อ Windows Update ไม่ติด ตรวจอินเทอร์เน็ตของเครื่องนี้ แล้วกดอีกครั้ง' }
+    return "ติดตั้ง OpenSSH Server ไม่สำเร็จ $Said — ลองที่ การตั้งค่า > ระบบ > ฟีเจอร์เสริม > ดูฟีเจอร์ > OpenSSH Server แล้วกดอีกครั้ง".Replace('  ', ' ')
+}
+
 function Invoke-SshLanHarden {
     param([string]$SubnetIn, [string]$Path = '', [string]$Line = '')
     if (-not $SubnetIn) { throw 'ยังไม่ได้เลือกวง IP ที่อนุญาต เช่น 192.0.2.0/24' }
+    # checked before anything is taken away: a range Windows refuses would leave no rule at all, and every paired machine outside
+    if (-not (Test-SshLanRangeText $SubnetIn)) { throw "วง IP ไม่ถูกต้อง: $SubnetIn" }
     Assert-SshLanAdmin
     Assert-SshLanFirewallService
     if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { throw $script:SshLanNoServer }
@@ -345,8 +416,19 @@ function Invoke-SshLanHarden {
     [void](Add-SshLanKeyLine -Path $info.Path -Key $pub)
     if ($info.IsAdminUser) { Set-SshLanKeyAcl -Path $info.Path }
     Disable-SshLanOpenSshRules
+    # machines let in one by one (a pairing, a Tailscale address) stay let in when a whole range is opened: opening again must not lock
+    # them out. Choosing one single machine does mean only that one, and then it is said who is left out
+    $kept = @(); $left = @()
+    try {
+        $old = Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue
+        $was = @(if ($old -and "$($old.Enabled)" -eq 'True') { ($old | Get-NetFirewallAddressFilter).RemoteAddress | ForEach-Object { "$_" } })
+        $sort = Get-SshLanAllowOnReopen $was $SubnetIn
+        $kept = @($sort.Kept); $left = @($sort.Left)
+    } catch { }
     Get-NetFirewallRule -Name sshd-lan -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    New-NetFirewallRule -Name sshd-lan -DisplayName 'OpenSSH LAN' -Protocol TCP -LocalPort 22 -Action Allow -RemoteAddress $SubnetIn -Profile Any | Out-Null
+    New-NetFirewallRule -Name sshd-lan -DisplayName 'OpenSSH LAN' -Protocol TCP -LocalPort 22 -Action Allow -RemoteAddress (@($SubnetIn) + $kept) -Profile Any | Out-Null
+    if ($kept.Count) { Write-Host "  ที่อนุญาตไว้นอกวงนี้ยังเข้าได้เหมือนเดิม: $($kept -join ', ')" }
+    if ($left.Count) { Write-Host " [!] ที่เคยอนุญาตไว้แต่ไม่อยู่ในตัวเลือกนี้ จะเข้าไม่ได้แล้ว: $($left -join ', ')" }
     # a server that has never run has no identity keys yet, and refuses every settings file until it has: it makes them at its first start
     $first = $false
     if (-not @(Get-ChildItem -Path "$env:ProgramData\ssh\ssh_host_*_key" -ErrorAction SilentlyContinue).Count) {
@@ -508,7 +590,7 @@ function Get-SshLanIpChoices {
     $seen = @{}
     function Add-Choice([string]$Cidr, [string]$Note) {
         if (-not $Cidr) { return }
-        $norm = $Cidr -replace '/255\.255\.255\.0$', '/24' -replace '/255\.255\.255\.255$', '/32' -replace '/255\.255\.0\.0$', '/16'
+        $norm = ConvertTo-SshLanCidrText $Cidr   # the firewall hands a range back with its mask written out
         # the firewall hands a single host back without a mask: same entry as the "/32" one from ARP
         if ($norm -match '^\d{1,3}(\.\d{1,3}){3}$') { $norm += '/32' }
         if ($norm -match '\.255(/32)?$') { return }
@@ -965,6 +1047,11 @@ function Find-SshLanHostBlock([string]$Text, [string]$Alias) {
     if ($m.Success) { return $m }
 }
 
+# was this Host block written by this app (its key, or its note)? One without either is the person's own: never changed
+function Test-SshLanOwnHostBlock([string]$Block) {
+    return [bool]($Block -match "(?im)^\s*IdentityFile\s+\S*$([regex]::Escape($script:SshLanCfg.identityFile))[ \t]*\r?$" -or $Block -match '(?im)^\s*#\s*ssh-lan\b')
+}
+
 # the name `ssh <alias>` for a paired machine in ~/.ssh/config. Written again when it is there already: only the lines this app
 # writes are changed, what the person added to that block (ProxyJump, ForwardAgent...) and every other block stay as they are
 function Add-SshLanHostEntry([string]$Alias, [string]$HostName, [string]$User, [string]$Key, [string]$Mac = '', [string]$HostKey = '', [string]$Name = '') {
@@ -986,9 +1073,17 @@ function Add-SshLanHostEntry([string]$Alias, [string]$HostName, [string]$User, [
         $new = $text.Substring(0, $was.Index) + $block + "`r`n" + $(if ($after) { "`r`n" } else { '' }) + $after
     } else {
         $block = (@("Host $Alias") + $ours) -join "`r`n"
-        $new = $text.TrimEnd() + $(if ($text.Trim()) { "`r`n`r`n" } else { '' }) + $block + "`r`n"
+        $new = Add-SshLanHostBlock $text $block
     }
     [IO.File]::WriteAllText($cfg, $new)
+}
+
+# ssh takes the first value it reads: a new name goes in front of the first line that is about every machine (Host *, Match), or that
+# line's user and key would win. Without one it goes at the end
+function Add-SshLanHostBlock([string]$Text, [string]$Block) {
+    $all = [regex]::Match($Text, '(?im)^[ \t]*(Host[ \t][^\r\n]*[*?]|Match[ \t])')
+    if (-not $all.Success) { return $Text.TrimEnd() + $(if ($Text.Trim()) { "`r`n`r`n" } else { '' }) + $Block + "`r`n" }
+    return $Text.Substring(0, $all.Index) + $Block + "`r`n`r`n" + $Text.Substring($all.Index)
 }
 
 # two machines can carry the same name (every new PC is a DESKTOP-something, every Raspberry a raspberrypi). The name of one that is
@@ -1000,11 +1095,15 @@ function Get-SshLanFreeAlias([string]$Alias, [string]$Ip, [string]$HostKey) {
     $try = $Alias
     for ($i = 0; $i -lt 20; $i++) {
         $m = Find-SshLanHostBlock $text $try
-        if (-not $m) { return $try }
-        $was = [regex]::Match($m.Value, '(?m)^\s*HostName\s+(\S+)').Groups[1].Value
+        # (a name can also stand further along on someone's Host line: "Host nas vm")
+        if (-not $m -and $text -notmatch "(?im)^[ \t]*Host[ \t]+\S+[ \t]+(?:\S+[ \t]+)*$([regex]::Escape($try))(?=\s|$)") { return $try }
+        if (-not $m) { $try = "$Alias-$($i + 2)"; continue }
+        $was = [regex]::Match($m.Value, '(?im)^\s*HostName\s+(\S+)').Groups[1].Value
+        # a name the person made for something of their own is taken, whatever address it has
+        $mine = Test-SshLanOwnHostBlock $m.Value
         $pin = (ConvertFrom-SshLanHostMeta $m.Value).HostKey
         $keys = @($(if ($pin) { $pin } elseif ($was) { Get-SshLanKnownHostKeys $was }) | Where-Object { $_ })
-        if (-not $was -or $was -eq $Ip -or ($HostKey -and $keys -contains $HostKey)) { return $try }
+        if ($mine -and (-not $was -or $was -eq $Ip -or ($HostKey -and $keys -contains $HostKey))) { return $try }
         $try = "$Alias-" + $(if ($Ip -match '\.(\d+)$' -and -not $i) { $Matches[1] } else { [string]($i + 2) })
     }
     return $try
@@ -1044,7 +1143,8 @@ function Invoke-SshLanPair {
     # the version string is what says Windows (OpenSSH_for_Windows), and it can arrive on either stream
     $banner = (@(Invoke-SshLanNative (Join-Path $sys32 'ssh-keyscan.exe') @('-T', '3', $Target) 12000 -WithError) -join "`n")
     $isWindows = $banner -match '(?i)for_windows'
-    Write-Host ('เครื่องปลายทาง: ' + $(if ($isWindows) { 'Windows' } else { 'Linux / macOS' }))
+    $os = if ($isWindows) { 'Windows' } else { 'Linux / macOS' }
+    Write-Host "เครื่องปลายทาง: $os"
 
     if ($isWindows) {
         $remote = 'powershell -NoProfile -EncodedCommand ' + (ConvertTo-SshLanEncodedCommand @"
@@ -1058,41 +1158,44 @@ if(`$adm){icacls `$f /setowner '*S-1-5-32-544'|Out-Null; icacls `$f /inheritance
         $remote = "umask 077; mkdir -p ~/.ssh; chmod 700 ~/.ssh; touch ~/.ssh/authorized_keys; tail -c1 ~/.ssh/authorized_keys | grep -q . && echo >> ~/.ssh/authorized_keys; { grep -qxF '$pub' ~/.ssh/authorized_keys || echo '$pub' >> ~/.ssh/authorized_keys; } && chmod 600 ~/.ssh/authorized_keys"
     }
 
+    # the address may have belonged to another machine, or this one was set up again: ssh would refuse it and look like a wrong password
+    if (-not (Confirm-SshLanHostKey $Target "$User@$Target")) { throw "ยังไม่ได้จับคู่ เพราะ $Target ไม่ใช่เครื่องเดิมที่จำไว้ ตรวจที่เครื่องนั้นก่อน" }
+    $common = @('-o', 'IdentitiesOnly=yes', '-i', $key)
+    # this PC's key may be there already (given by hand, or paired before): then no password is needed, and none may be taken any more
+    $code = 0
+    $first = Test-SshLanLogin "$User@$Target" ($common + @('-o', 'StrictHostKeyChecking=accept-new'))
+    if ($first.Ok) { Write-Host 'เครื่องนั้นรับกุญแจของเครื่องนี้อยู่แล้ว ไม่ต้องใส่รหัสผ่าน' }
+    elseif (-not (Test-SshLanPasswordOffered "$User@$Target")) { throw "เครื่อง $Target ปิดการเข้าด้วยรหัสผ่านไว้ (โปรแกรมนี้ปิดให้ตอนกด 'เปิดรับ SSH') จึงจับคู่ด้วยรหัสผ่านไม่ได้ ใช้ 'ไม่ใช้รหัสผ่าน' (ส่งกุญแจให้กัน) หรือ 'เครื่องใหม่' (ลิงก์เชิญ) แทน ต่อกันได้เหมือนกัน" }
+    else {
     Write-Host 'ใส่รหัสผ่านของเครื่องปลายทางในหน้าต่างที่เปิดขึ้น (โปรแกรมนี้ไม่เห็นรหัสผ่าน)'
     $code = Invoke-SshLanSshWindow @('-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=10', "$User@$Target", $remote)
     if ($code -ne 0) { throw "ใส่กุญแจที่เครื่องปลายทางไม่สำเร็จ (ssh ออกด้วยรหัส $code) — ตรวจชื่อผู้ใช้/รหัสผ่าน และดูว่าเครื่องนั้นยังเปิดให้ล็อกอินด้วยรหัสผ่านอยู่ (ถ้าเครื่องนั้นปิดรหัสผ่านไว้ ให้เลือก 'เครื่องใหม่' หรือ 'ไม่ใช้รหัสผ่าน' แทน)" }
+    }
 
     # prove it: the key alone must open the door now
     $common = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'IdentitiesOnly=yes', '-i', $key, "$User@$Target")
     $name = @(Invoke-SshLanNative $ssh ($common + 'hostname') 12000)
     if ($global:SshLanNativeExit -ne 0) { throw 'ใส่กุญแจแล้ว แต่ยังเข้าด้วยกุญแจไม่ได้ — เครื่องปลายทางอาจไม่ยอมรับ public key' }
-    $asked = [bool]$Alias
+    # a name given for it stands, unless the person wrote that name themselves for something of their own
+    $conf = Join-Path $env:USERPROFILE '.ssh\config'
+    $there = if ($Alias -and (Test-Path -LiteralPath $conf)) { Find-SshLanHostBlock ([IO.File]::ReadAllText($conf)) $Alias }
+    $asked = $Alias -and (-not $there -or (Test-SshLanOwnHostBlock $there.Value))
     if (-not $Alias) { $Alias = (("$($name | Select-Object -First 1)").Trim().ToLower() -replace '[^a-z0-9-]', '-').Trim('-') }
     # pin the machine's identity with the name, so a DHCP move can be detected and repaired without asking
     $hostKey = Get-SshLanRemoteHostKey $Target 22
     if (-not $asked) { $Alias = Get-SshLanFreeAlias $(if ($Alias) { $Alias } else { $Target }) $Target $hostKey }
     Add-SshLanHostEntry $Alias $Target $User $key $Mac $hostKey $Name
-    Write-Host " [✓] จับคู่สำเร็จ: เครื่องนี้เข้า $Target ได้แล้ว ลอง  ssh $Alias"
+    # and once more by that name, the way a person will type it: a line of someone's own in ssh config can still stand in the way
+    $try = Test-SshLanLogin $Alias
+    Save-SshLanLink $Alias @{ Ip = $Target; Out = $(if ($try.Ok) { 'ok' } else { $try.Fault }); In = ''; Said = $try.Said }
+    if (-not $try.Ok) { throw "กุญแจเข้า $Target ได้แล้ว แต่ ssh $Alias ยังเข้าไม่ได้: $((Get-SshLanLinkWhy 'out' $try.Fault).Why) $($try.Said)" }
+    Write-Host " [✓] ขาไป (เครื่องนี้ → เครื่องนั้น): ลองเข้าจริงแล้ว ใช้ได้ พิมพ์  ssh $Alias"
     if ($hostKey) { Write-Host "     จำเครื่องนี้ด้วยกุญแจ $hostKey (ย้าย IP แล้วตามให้เอง)" }
 
     if (-not $Both) { return }
 
-    # the other way round: take the target's PUBLIC key (made there if it has none) and allow it here
-    $leaf = Split-Path -Leaf $key
-    if ($isWindows) {
-        $fetch = 'powershell -NoProfile -EncodedCommand ' + (ConvertTo-SshLanEncodedCommand @"
-`$ProgressPreference='SilentlyContinue'; `$k=Join-Path `$env:USERPROFILE '.ssh\$leaf'
-if(-not(Test-Path "`$k.pub")){New-Item -Force -ItemType Directory (Split-Path `$k)|Out-Null; Start-Process ssh-keygen -ArgumentList '-q','-t','ed25519','-N','""','-f',('"'+`$k+'"') -NoNewWindow -Wait}
-Get-Content "`$k.pub" -TotalCount 1
-"@)
-    } else {
-        # chmod: a home folder that hands its own access list down (a NAS, a shared machine) leaves a new key readable, and ssh then refuses it
-        $fetch = "mkdir -p ~/.ssh; test -f ~/.ssh/$leaf.pub || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/$leaf; chmod 600 ~/.ssh/$leaf; head -n1 ~/.ssh/$leaf.pub"
-    }
-    # the target may have to make its first key here, which takes a moment
-    $theirs = ConvertTo-SshLanKeyLine "$(@(Invoke-SshLanNative $ssh ($common + $fetch) 20000) | Select-Object -First 1)"
-    if (-not (Test-SshLanPublicKeyLine $theirs)) { throw 'ดึง public key ของเครื่องปลายทางไม่สำเร็จ' }
-    if (Add-SshLanPeerHere $theirs $Target) { Write-Host " [✓] เครื่องนั้นเข้าเครื่องนี้ได้แล้ว: ที่เครื่องนั้นพิมพ์  ssh $(Get-SshLanLoginName)@$(Get-SshLanPrimaryLanIp)" }
+    # the other way round: that machine's PUBLIC key goes in here, it gets a name for this PC, and then it really comes in
+    [void](Enable-SshLanBack $Alias $Target $os)
 }
 
 # --- LAN scanner: every device on the router's network, what it answers on, and how to reach it ---
@@ -1408,9 +1511,9 @@ function Set-SshLanHostAddress([string]$Alias, [string]$Ip, [string]$Mac = '', [
     $m = Find-SshLanHostBlock $text $Alias
     if (-not $m) { return $false }
     $block = $m.Value
-    if ($block -notmatch '(?m)^\s*HostName\s+\S+') { return $false }
+    if ($block -notmatch '(?im)^\s*HostName\s+\S+') { return $false }
     Backup-SshLanFile $Path
-    $new = [regex]::Replace($block, '(?m)^(\s*HostName\s+)\S+', "`${1}$Ip", 1)
+    $new = ([regex]'(?im)^(\s*HostName\s+)\S+').Replace($block, "`${1}$Ip", 1)
     $meta = Format-SshLanHostMeta $Mac $HostKey $Name
     if ($meta) {
         if ($new -match '(?m)^\s*#\s*ssh-lan\b.*$') {
@@ -1586,6 +1689,11 @@ function Find-SshLanAliasMove {
     $pin = if ($KnownKey) { $KnownKey } else { { param($h, $p) @(Get-SshLanKnownHostKeys $h $p)[0] } }
     foreach ($p in @($Paired.Values)) {
         if (-not $p -or -not $p.Alias -or $p.HostName -eq $Ip) { continue }
+        # a laptop has one MAC for its cable and another for Wi-Fi: its own identity says it is the same one, once the old address is quiet
+        # (two cards copied from one image carry the same identity: then the machine's own name must not say otherwise)
+        $plain = { param($s) ("$s" -replace '\.(local|lan|home)$', '' -replace '[^A-Za-z0-9._-]', '-').Trim('-') }
+        $other = $Name -and $p.MetaName -and (& $plain $Name) -ne (& $plain $p.MetaName)
+        if ($Mac -and $p.Mac -and $p.Mac -ne $Mac -and -not $other -and $p.HostKey -and (& $probe $Ip $p.Port) -eq $p.HostKey -and -not (& $alive $p.HostName $p.Port)) { return [pscustomobject]@{ Pair = $p; Why = 'การ์ดเครือข่ายอื่นของเครื่องเดิม (host key ตรง)'; Verified = $true } }
         # a name already following another machine is never stolen
         $bound = @($Known | Where-Object { $_ -and $_.PairAlias -eq $p.Alias -and $_.Mac -and $Mac -and $_.Mac -ne $Mac })[0]
         if ($bound) { continue }
@@ -1634,15 +1742,18 @@ function Get-SshLanPairedHosts {
     $conf = Join-Path $env:USERPROFILE '.ssh\config'
     if (-not (Test-Path -LiteralPath $conf)) { return $map }
     foreach ($b in [regex]::Matches([IO.File]::ReadAllText($conf), '(?ms)^[ \t]*(?i:Host)[ \t]+(\S+)[^\n]*\n(.*?)(?=^[ \t]*(?i:Host|Match)\s|\z)')) {
-        $h = [regex]::Match($b.Groups[2].Value, '(?m)^\s*HostName\s+(\S+)')
-        $u = [regex]::Match($b.Groups[2].Value, '(?m)^\s*User\s+"?([^"\r\n]+?)"?\s*$')
-        $pt = [regex]::Match($b.Groups[2].Value, '(?m)^\s*Port\s+(\d+)')
-        if ($h.Success -and -not $map.ContainsKey($h.Groups[1].Value)) {
+        $h = [regex]::Match($b.Groups[2].Value, '(?im)^\s*HostName\s+(\S+)')
+        $u = [regex]::Match($b.Groups[2].Value, '(?im)^\s*User\s+"?([^"\r\n]+?)"?\s*$')
+        $pt = [regex]::Match($b.Groups[2].Value, '(?im)^\s*Port\s+(\d+)')
+        # written by this app (its own key), not a name the person made for something else. Of two names for one address this one counts
+        $ours = Test-SshLanOwnHostBlock $b.Groups[2].Value
+        if ($h.Success -and (-not $map.ContainsKey($h.Groups[1].Value) -or ($ours -and -not $map[$h.Groups[1].Value].Ours))) {
             $meta = ConvertFrom-SshLanHostMeta $b.Groups[2].Value
             $map[$h.Groups[1].Value] = [pscustomobject]@{
                 Alias = $b.Groups[1].Value; User = $u.Groups[1].Value; HostName = $h.Groups[1].Value
                 Port = $(if ($pt.Success) { [int]$pt.Groups[1].Value } else { 22 })
                 Mac = $meta.Mac; HostKey = $meta.HostKey; MetaName = $meta.Name
+                Ours = $ours
             }
         }
     }
@@ -1997,7 +2108,11 @@ function Find-SshLanLanDevices([string]$Range, [scriptblock]$Progress = $null) {
             $now = & $moveProbe $ip $pair.Port
             if ($expected.Count -and $now -and -not ($expected -contains $now)) {
                 $proof.Add("ไม่เชื่อมชื่อ $($pair.Alias) กับ ${ip}: host key ไม่ตรงกับตอนจับคู่")
-                $pair = $null; $movedFrom = ''
+                # the same network card with another identity: that machine was set up again. It keeps its name on the map, shown as
+                # not connecting, so the person can say "yes, the same one" there. Any other machine never gets the name
+                if ($mac -and $pair.Mac -eq $mac -and $pair.HostName -eq $ip) { $hostKey = $expected[0]; Save-SshLanLink $pair.Alias @{ Ip = $ip; Out = 'hostkey'; In = '' } }
+                else { $pair = $null }
+                $movedFrom = ''
             } else {
                 $hostKey = if ($now) { $now } elseif ($expected.Count) { $expected[0] } else { '' }
                 $adopt = [bool]($movedFrom -or -not $pair.Mac -or ($mac -and $pair.Mac -and $pair.Mac -ne $mac))
@@ -2175,11 +2290,11 @@ function Test-SshLanReach([string]$Ip, [string]$User, [string]$Alias, [int]$Port
     $dest = if ($Alias) { $Alias } else { "$User@$Ip" }
     $keyArgs = if ($Alias) { @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6') } elseif (Test-Path -LiteralPath $key) { $probe + @('-o', 'IdentitiesOnly=yes', '-i', $key) } else { $null }
     if ($keyArgs) {
-        $null = & $ssh @keyArgs $dest exit 2>&1
-        if ($LASTEXITCODE -eq 0) { Write-Host " [✓] 4. กุญแจของเครื่องนี้เข้า $dest ได้ — เชื่อถึงกันแล้ว"; $global:SshLanReachOk = $true; return }
+        [void](Invoke-SshLanNative $ssh ($keyArgs + @($dest, 'exit')) 15000)
+        if ($global:SshLanNativeExit -eq 0) { Write-Host " [✓] 4. กุญแจของเครื่องนี้เข้า $dest ได้ — เชื่อถึงกันแล้ว"; $global:SshLanReachOk = $true; return }
     }
     # ask the server which login methods it offers without trying any
-    $methods = (& $ssh @probe -o PreferredAuthentications=none "$User@$Ip" exit 2>&1 | Out-String)
+    $methods = @(Invoke-SshLanNative $ssh ($probe + @('-o', 'PreferredAuthentications=none', "$User@$Ip", 'exit')) 15000 -WithError) -join "`n"
     $offer = [regex]::Match($methods, 'Permission denied \(([^)]*)\)').Groups[1].Value
     Write-Host " [!] 4. กุญแจของเครื่องนี้ยังเข้า $User@$Ip ไม่ได้ (เครื่องนั้นรับ: $(if ($offer) { $offer } else { 'ไม่ทราบ' }))"
     if ($offer -match 'password') {
@@ -2293,6 +2408,7 @@ function Start-SshLanTui {
 . (Join-Path $PSScriptRoot 'audit.ps1')
 . (Join-Path $PSScriptRoot 'topology.ps1')
 . (Join-Path $PSScriptRoot 'path.ps1')
+. (Join-Path $PSScriptRoot 'link.ps1')
 . (Join-Path $PSScriptRoot 'map-svg.ps1')
 . (Join-Path $PSScriptRoot 'traffic.ps1')
 . (Join-Path $PSScriptRoot 'control.ps1')

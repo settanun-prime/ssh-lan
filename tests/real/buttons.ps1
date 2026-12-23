@@ -48,7 +48,7 @@ function LogText { @((Find 'LogList').Children | ForEach-Object { -join @($_.Inl
 function Toast { if ((Find 'Toast').Visibility -eq 'Visible') { (Find 'ToastText').Text } else { '' } }
 function Said([string]$Rx) { $t = "$(LogText)`n$(Toast)"; if ($t -notmatch $Rx) { throw "expected '$Rx', the app said: $(($t -split "`n" | Select-Object -Last 5) -join ' / ')" } }
 function Want([bool]$Ok, [string]$Else) { if (-not $Ok) { throw $Else } }
-function Quiet { -not $script:Busy -and -not $script:MapPs -and -not $script:MapBusy -and -not $script:InviteJob -and -not $script:MapDrawQ -and -not (Test-AuditBusy) -and -not ($script:MapSideQ -and $script:MapSideQ.Count) -and -not $script:UiLater.Count }
+function Quiet { -not $script:Busy -and -not $script:MapPs -and -not $script:MapBusy -and -not $script:InviteJob -and -not $script:MapDrawQ -and -not (Test-AuditBusy) -and -not ($script:MapSideQ -and $script:MapSideQ.Count) -and -not $script:UiLater.Count -and -not $script:LinkJob }
 # (a single rule has no Count of its own in this PowerShell: always hand back a list)
 function Rule([string]$Name) { ,@(Get-NetFirewallRule -Name $Name -ErrorAction SilentlyContinue | Where-Object { "$($_.Enabled)" -eq 'True' }) }
 function RuleFrom([string]$Name) { "$((Get-NetFirewallRule -Name $Name -ErrorAction SilentlyContinue | Get-NetFirewallAddressFilter).RemoteAddress)" }
@@ -60,6 +60,10 @@ function Ask([string]$Target, [string]$Cmd = 'hostname') { ((Invoke-SshLanNative
 # looks inside another machine, as the user the app logs in with there
 $script:PcIp = @{ 'PC-ONE' = $one; 'PC-TWO' = $two; 'PC-THREE' = $three }
 $script:PcAsk = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'LogLevel=ERROR', '-o', 'IdentitiesOnly=yes', '-i', (Join-Path $env:RUNNER_TEMP 'sshlan-test-key'))
+# what the map says about the connection with a machine
+function LinkOf([string]$Ip) { @($script:MapModel.Nodes | Where-Object { $_.Ip -eq $Ip })[0] }
+# from another machine into this PC the way a person there does it: the name, nothing else
+function Back([string]$Pc) { OnPc $Pc "ssh -n -o BatchMode=yes -o ConnectTimeout=8 $($env:COMPUTERNAME.ToLower()) hostname" }
 function OnPcCall([string]$Ps) { 'powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ' + (ConvertTo-SshLanEncodedCommand ('$ProgressPreference="SilentlyContinue"; [Console]::OutputEncoding=[Text.Encoding]::UTF8; ' + $Ps)) }
 function OnPc([string]$Pc, [string]$Ps, [int]$Ms = 60000) { (@(Invoke-SshLanNative $ssh ($script:PcAsk + @("peer@$($script:PcIp[$Pc])", (OnPcCall $Ps))) $Ms -WithError) -join "`n").Trim() }
 function Control([string]$Text) { ,@(Kids (Find-Map 'SideControl') | Where-Object { $_ -is [Windows.Controls.Button] -and "$($_.Content)" -eq $Text }) }
@@ -99,7 +103,7 @@ Step 'หน้าหลัก' 'TabMap' 'กลับมาที่แผน�
 Step 'หน้าหลัก' 'BtnPrimary,SubnetBox' 'เปิดรับ SSH เฉพาะวงที่เลือก' { (Find 'SubnetBox').SelectedIndex = 0; $script:Cidr = ("$((Find 'SubnetBox').SelectedItem)" -split ' ')[0]; Btn (Find 'BtnPrimary') } {
     Want ((Get-Service sshd).Status -eq 'Running') 'sshd does not run'; Want ((Rule 'sshd-lan').Count -eq 1) 'no firewall rule'
     Want ((RuleFrom 'sshd-lan') -match [regex]::Escape(($script:Cidr -split '/')[0])) 'the rule is not for the chosen network'; 'sshd ทำงาน กฎไฟร์วอลล์มีข้อเดียว เฉพาะวงที่เลือก' }
-Step 'หน้าหลัก' 'BtnTest' 'ทดสอบว่าเครื่องนี้พร้อม' { Btn (Find 'BtnTest') } { Said 'ล็อกอินจริงด้วยกุญแจได้'; Said 'เซิร์ฟเวอร์พร้อมให้เครื่องอื่น' ; 'ล็อกอินเข้าตัวเองด้วยกุญแจได้จริง' }
+Step 'หน้าหลัก' 'BtnTest' 'ทดสอบว่าเครื่องนี้พร้อม' { Btn (Find 'BtnTest') } { Said 'ล็อกอินด้วยกุญแจได้จริง'; Said 'ยังไม่มีเครื่องที่จับคู่ไว้'; 'ล็อกอินเข้าตัวเองด้วยกุญแจได้จริง และบอกว่ายังไม่มีเครื่องที่จับคู่' }
 Step 'หน้าหลัก' 'BtnDiscover' 'กดแล้วตอบ ไม่' { Btn (Find 'BtnDiscover') } { Want (-not (LogText)) 'something was done anyway'; 'ไม่เปลี่ยนอะไร' } -Yes $false
 Step 'หน้าหลัก' 'BtnDiscover' 'ให้เครื่องอื่นมองเห็น' { Btn (Find 'BtnDiscover') } { Want ("$((Get-NetConnectionProfile -InterfaceIndex (Get-NetIPAddress -IPAddress (Get-SshLanPrimaryLanIp)).InterfaceIndex).NetworkCategory)" -eq 'Private') 'the network is not Private'; Want ((Get-Service FDResPub).Status -eq 'Running') 'FDResPub does not run'; 'เครือข่ายเป็น Private บริการค้นหาทำงาน' }
 
@@ -123,7 +127,7 @@ Step 'แผงเครื่อง' '-' 'คลิกแถวในตาร�
 Step 'แผงเครื่อง' 'SideTabActs' 'ไปหน้าสั่งงาน' { Btn (Find-Map 'SideTabActs') } { Want ((Find-Map 'BtnSideSsh').IsVisible) 'no actions' }
 Step 'แผงเครื่อง' 'SideTabInfo' 'กลับหน้าข้อมูล' { Btn (Find-Map 'SideTabInfo') } { Want ((Find-Map 'SideBody').IsVisible) 'no facts' }
 Step 'แผงเครื่อง' '-' 'ปุ่มคัดลอก IP' { $b = @(Kids (Find-Map 'SideBody') | Where-Object { $_ -is [Windows.Controls.Button] -and "$($_.Tag)" -eq $one })[0]; Btn $b } { Want ([Windows.Clipboard]::GetText() -eq $one) 'the clipboard holds something else' }
-Step 'แผงเครื่อง' 'BtnSideDiagnose,SideUser' 'ตรวจการเชื่อมต่อก่อนจับคู่' { Pick $one; (Find-Map 'SideUser').Text = 'peer'; Btn (Find-Map 'BtnSideDiagnose') } { Said '2\. พอร์ต 22: เปิด'; Said "กด 'จับคู่'"; 'บอกว่าเข้าไม่ได้เพราะยังไม่จับคู่ และให้กดจับคู่' }
+Step 'แผงเครื่อง' 'BtnSideDiagnose,SideUser' 'ตรวจการเชื่อมต่อก่อนจับคู่' { Pick $one; (Find-Map 'SideUser').Text = 'peer'; Btn (Find-Map 'BtnSideDiagnose') } { Said '2\. พอร์ต 22: เปิด'; Said "กด 'จับคู่'"; Want (-not (LinkOf $one).SshState) 'it already shows a connection'; 'บอกว่าเข้าไม่ได้เพราะยังไม่จับคู่ และให้กดจับคู่' }
 Step 'แผงเครื่อง' 'SideUser' 'ใส่ชื่อผู้ใช้ผิดแบบ' { Show-MainTab 'map'; (Find-Map 'SideUser').Text = 'a b;c'; Btn (Find-Map 'BtnSideSsh') } { Said 'ใส่ชื่อผู้ใช้'; Want (-not (Started 'ssh.exe').Count) 'ssh was started'; (Find-Map 'SideUser').Text = 'peer' }
 Step 'แผงเครื่อง' 'BtnWeb' 'เปิดหน้าเว็บของเครื่องนั้น' { Btn (Find-Map 'BtnWeb') } { Said 'เปิดหน้าเว็บของ 10\.77\.0\.11 แล้ว'; $w = OnPc 'PC-ONE' 'Get-Content C:\pc\web.log -Tail 3'; EndAll 'msedge.exe'; if ($w -match 'Mozilla') { 'เบราว์เซอร์เปิดหน้าของเครื่องนั้นจริง' } else { 'สั่งเปิดเบราว์เซอร์แล้ว' } } { (Quiet) -and ((Get-Date) - $script:StepAt).TotalSeconds -gt 12 }
 Step 'แผงเครื่อง' 'BtnRdp' 'เครื่องนั้นไม่ได้เปิด Remote Desktop' { Btn (Find-Map 'BtnRdp') } { Said 'ไม่ตอบที่พอร์ต 3389'; Want (-not (Started 'mstsc.exe').Count) 'mstsc was opened anyway'; 'บอกเหตุผล ไม่เปิดหน้าต่างเปล่า' }
@@ -144,14 +148,45 @@ Step 'เชื่อมเครื่องอื่น' 'BtnSidePair,ConTabPa
 Step 'เชื่อมเครื่องอื่น' 'PairBox' 'พิมพ์ผิดแบบแล้วกด Enter' { (Find-Connect 'PairBox').Text = 'peer 10'; Key (Find-Connect 'PairBox') 'Return' } { Want ((Find-Connect 'PairNote').IsVisible) 'nothing said'; Want (-not (LogText)) 'something was started' }
 Step 'เชื่อมเครื่องอื่น' 'PairList' 'กดชื่อเครื่องที่พบ' { $b = @(Kids (Find-Connect 'PairList') | Where-Object { $_ -is [Windows.Controls.Button] -and $_.Tag -eq $one })[0]; Btn $b } { Want ((Find-Connect 'PairBox').Text -match "@$([regex]::Escape($one))$") 'the box did not change' }
 Step 'เชื่อมเครื่องอื่น' 'BtnPair' 'รหัสผ่านผิด' { $script:Pw = $env:SSHLAN_TEST_PW; $env:SSHLAN_TEST_PW = 'wrong'; & $typed; (Find-Connect 'PairBox').Text = "peer@$one"; Btn (Find-Connect 'BtnPair') } { $env:SSHLAN_TEST_PW = $script:Pw; Said 'ไม่สำเร็จ'; Want ((Find-Connect 'PairNote').IsVisible) 'the reason is not in the window' ; 'บอกเหตุผลในหน้าต่างเดิม' }
-Step 'เชื่อมเครื่องอื่น' 'BtnPair,PairBoth' 'จับคู่สองทางด้วยรหัสผ่านครั้งเดียว' { & $typed; (Find-Connect 'PairBoth').IsChecked = $true; Btn (Find-Connect 'BtnPair') } {
+Step 'เชื่อมเครื่องอื่น' 'BtnPair,PairBoth' 'จับคู่สองทางด้วยรหัสผ่านครั้งเดียว' {
+    # over there this PC's address still carries the identity of an earlier machine, as after a reinstall
+    OnPc 'PC-ONE' "`$null = mkdir -Force `$env:USERPROFILE\.ssh; Add-Content `$env:USERPROFILE\.ssh\known_hosts '10.77.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'" | Out-Null
+    & $typed; (Find-Connect 'PairBoth').IsChecked = $true; Btn (Find-Connect 'BtnPair') } {
     & $untyped; Want ((Ask 'pc-one') -eq 'PC-ONE') "ssh pc-one: $(Ask 'pc-one')"
-    $me = Get-SshLanPrimaryLanIp; $back = OnPc 'PC-ONE' "& ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new -i `$env:USERPROFILE\.ssh\$($script:SshLanCfg.identityFile) $env:USERNAME@$me hostname"
-    Said 'เครื่องนั้นเข้าเครื่องนี้ได้แล้ว'; Want ($back -match [regex]::Escape($env:COMPUTERNAME)) "from PC-ONE back into this PC: $back"; 'ssh pc-one เข้าได้ด้วยกุญแจ และเครื่องนั้นเข้ากลับมาได้' }
+    # exactly what the window tells the person to type over there, nothing added to help it
+    Said 'ขากลับ.*ใช้ได้'; $type = [regex]::Match((LogText), 'ที่เครื่องนั้นพิมพ์\s+ssh (\S+)').Groups[1].Value; Want ($type -eq $env:COMPUTERNAME.ToLower()) "it tells them to type ssh $type"
+    $back = Back 'PC-ONE'; Want ((LinkOf $one).SshState -eq 'both') "the map says: $((LinkOf $one).SshText) $((LinkOf $one).SshWhy)"
+    Want ($back -match [regex]::Escape($env:COMPUTERNAME)) "from PC-ONE back into this PC: $back"; 'ssh pc-one เข้าได้ด้วยกุญแจ และเครื่องนั้นเข้ากลับมาได้' }
 Step 'แผงเครื่อง' 'BtnSideSsh' 'เปิด SSH' { Pick $one; Btn (Find-Map 'BtnSideSsh') } {
-    $s = @(Started 'ssh.exe' | Where-Object { $_.CommandLine -match 'pc-one' }); $c = @(Get-NetTCPConnection -RemoteAddress $one -RemotePort 22 -State Established -ErrorAction SilentlyContinue); EndAll 'ssh.exe'; Started 'powershell.exe' | Where-Object { (Decode $_.CommandLine) -match 'pc-one' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-    Want ($s.Count -and $c.Count) "windows $($s.Count), connections $($c.Count)"; 'หน้าต่าง SSH เปิดและต่อเข้าเครื่องนั้นอยู่' } { (Quiet) -and ((Get-Date) - $script:StepAt).TotalSeconds -gt 9 }
-Step 'แผงเครื่อง' 'BtnSideDiagnose' 'ตรวจการเชื่อมต่อหลังจับคู่' { Btn (Find-Map 'BtnSideDiagnose') } { Said 'เชื่อถึงกันแล้ว' }
+    $s = @(Started 'ssh.exe' | Where-Object { $_.CommandLine -match 'pc-one' }); $c = @(Get-NetTCPConnection -RemoteAddress $one -RemotePort 22 -State Established -ErrorAction SilentlyContinue); $script:Shells = @(Started 'powershell.exe' | ForEach-Object { "$((Decode $_.CommandLine))".Split("`n")[0] }) -join ' ; '; EndAll 'ssh.exe'; Started 'powershell.exe' | Where-Object { (Decode $_.CommandLine) -match 'pc-one' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+    Want ($s.Count -and $c.Count) "windows $($s.Count), connections $($c.Count), looked after $([int]$script:SshLook) s, shells: $($script:Shells)"; 'หน้าต่าง SSH เปิดและต่อเข้าเครื่องนั้นอยู่' } {
+    # a new PowerShell window takes a while on a busy machine: looked at until it is in, a minute at most
+    $script:SshLook = ((Get-Date) - $script:StepAt).TotalSeconds; (Quiet) -and $script:SshLook -gt 9 -and ($script:SshLook -gt 60 -or @(Get-NetTCPConnection -RemoteAddress $one -RemotePort 22 -State Established -ErrorAction SilentlyContinue).Count) }
+Step 'แผงเครื่อง' 'BtnSideDiagnose' 'ตรวจและซ่อม: ต่อกันได้อยู่แล้ว' { Btn (Find-Map 'BtnSideDiagnose') } { Said 'เข้าได้จริงด้วยกุญแจ'; Said 'ขากลับ.*ใช้ได้' }
+
+# --- the ways two machines stop reaching each other: the app must say so, say why, and put right what it can ---
+$script:Keys = 'C:\ProgramData\ssh\administrators_authorized_keys'
+Step 'ต่อกันไม่ได้' 'BtnMapScan' 'เครื่องนั้นลบกุญแจของเครื่องนี้' {
+    OnPc 'PC-ONE' "Copy-Item $($script:Keys) C:\pc\keys.bak; `$own = '$((Get-SshLanOwnKeyLine).Split(' ')[1])'; `$l = @(Get-Content $($script:Keys) | Where-Object { `$_ -notmatch [regex]::Escape(`$own) }); [IO.File]::WriteAllLines('$($script:Keys)', [string[]]`$l)" | Out-Null
+    # as if the last answer were hours old, so the scan asks again
+    Remove-Item (Get-SshLanLinksPath) -ErrorAction SilentlyContinue; Show-MainTab 'map'; Btn (Find-Map 'BtnMapScan') } {
+    $n = LinkOf $one; Want ($n.SshState -eq 'fail' -and $n.SshWhy -match 'ไม่รับกุญแจ') "the map says: $($n.SshText) $($n.SshWhy)"; Want ((Find-Map 'MapStatus').Text -match 'SSH มีปัญหา' -or @((Find-Map 'MapStatus').Inlines | Where-Object { $_.Text -match 'SSH มีปัญหา' }).Count) 'the line above the map says nothing'
+    Pick $one; Want (@(Kids (Find-Map 'SideChips') | Where-Object { $_ -is [Windows.Controls.TextBlock] -and $_.Text -eq 'SSH ต่อไม่ได้' }).Count -eq 1) 'the panel does not say so'; 'แผนผังขึ้นว่าต่อไม่ได้ พร้อมเหตุผล ไม่ขึ้นว่าต่อแล้ว' } -Max 120
+Step 'ต่อกันไม่ได้' 'BtnSideDiagnose' 'บอกว่าติดที่กุญแจ และต้องทำอะไร' { Btn (Find-Map 'BtnSideDiagnose') } { Said 'ไม่รับกุญแจ'; Said 'จับคู่'; OnPc 'PC-ONE' "[IO.File]::WriteAllBytes('$($script:Keys)', [IO.File]::ReadAllBytes('C:\pc\keys.bak'))" | Out-Null; Want ((Ask 'pc-one') -eq 'PC-ONE') 'the key was not put back' }
+Step 'ต่อกันไม่ได้' 'BtnSideDiagnose' 'ไฟร์วอลล์ของเครื่องนี้ไม่รู้จักที่อยู่ของเครื่องนั้น ตอบ ไม่' {
+    $script:Fw1 = @{}; foreach ($p in Get-NetFirewallProfile) { $script:Fw1[$p.Name] = "$($p.Enabled)" }; Set-NetFirewallProfile -All -Enabled True; Set-NetFirewallRule -Name sshd-lan -RemoteAddress $script:Cidr
+    Show-MainTab 'map'; Btn (Find-Map 'BtnSideDiagnose') } { Said 'ไฟร์วอลล์ของเครื่องนี้ไม่ให้เครื่องนั้นเข้า'; Want ((RuleFrom 'sshd-lan') -notmatch [regex]::Escape($one)) 'it was changed anyway'; Want ((LinkOf $one).SshState -eq 'half') "the map says: $((LinkOf $one).SshText)"; 'บอกว่าขากลับติดที่ไฟร์วอลล์ และไม่แก้ถ้าไม่ได้รับอนุญาต' } -Yes $false -Max 120
+Step 'ต่อกันไม่ได้' 'BtnSideDiagnose' 'กดซ่อมแล้วตอบ ใช่ ต่อกลับมาได้' { Show-MainTab 'map'; Btn (Find-Map 'BtnSideDiagnose') } { Want ((RuleFrom 'sshd-lan') -match [regex]::Escape($one)) "the firewall lets in: $(RuleFrom 'sshd-lan')"; $b = Back 'PC-ONE'; Want ($b -match $env:COMPUTERNAME) "from PC-ONE: $b"; Want ((LinkOf $one).SshState -eq 'both') "the map says: $((LinkOf $one).SshText)"; 'เพิ่มเฉพาะที่อยู่นั้น แล้วเครื่องนั้นเข้ามาได้จริง โดยไฟร์วอลล์เปิดอยู่' } -Max 120
+Step 'ต่อกันไม่ได้' 'BtnPrimary' 'เปิดรับ SSH ซ้ำ เครื่องที่จับคู่ไว้ยังเข้าได้' { Btn (Find 'BtnPrimary') } { $b = Back 'PC-ONE'; foreach ($p in $script:Fw1.Keys) { Set-NetFirewallProfile -Name $p -Enabled $script:Fw1[$p] }; Want ($b -match $env:COMPUTERNAME) "from PC-ONE: $b / the firewall lets in: $(RuleFrom 'sshd-lan')" }
+Step 'ต่อกันไม่ได้' 'BtnSideDiagnose' 'เครื่องนี้ปิดรับ SSH อยู่' { Stop-Service sshd -Force; Show-MainTab 'map'; Pick $one; Btn (Find-Map 'BtnSideDiagnose') } { Start-Service sshd; Said 'เครื่องนี้ปิดรับ SSH อยู่'; Said 'เปิดรับ SSH' } -Max 120
+Step 'ต่อกันไม่ได้' 'BtnSideDiagnose' 'ที่อยู่นี้เคยเป็นของเครื่องอื่น' {
+    $k = Join-Path $env:USERPROFILE '.ssh\known_hosts'; [IO.File]::WriteAllText($k, "$one ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`n"); Show-MainTab 'map'; Btn (Find-Map 'BtnSideDiagnose') } { Said 'ตรงกับตอนจับคู่'; Want ((Ask 'pc-one') -eq 'PC-ONE') "ssh pc-one: $(Ask 'pc-one')"; 'ที่อยู่นี้เคยเป็นของเครื่องอื่น แต่เครื่องที่จับคู่ไว้ตรงตัว จึงแก้ให้เองโดยไม่ถาม' } -Max 120
+Step 'ต่อกันไม่ได้' 'BtnSideDiagnose' 'เครื่องนั้นลงใหม่ ตัวตนไม่ตรงกับตอนจับคู่ ถามก่อน' {
+    $k = Join-Path $env:USERPROFILE '.ssh\known_hosts'; [IO.File]::WriteAllText($k, "$one ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`n")
+    $c = Join-Path $env:USERPROFILE '.ssh\config'; [IO.File]::WriteAllText($c, ([IO.File]::ReadAllText($c) -replace 'hostkey=\S+', "hostkey=SHA256:$('A' * 43)")); Show-MainTab 'map'; Btn (Find-Map 'BtnSideDiagnose') } { Said 'ไม่ใช่ตัวเดิมที่จำไว้'; Said 'จำรหัสใหม่'; Want ((Ask 'pc-one') -eq 'PC-ONE') "ssh pc-one: $(Ask 'pc-one')"; Want ((LinkOf $one).SshState -eq 'both') "the map says: $((LinkOf $one).SshText)" } -Max 120
+Step 'หน้าหลัก' 'BtnTest' 'ทดสอบทุกเครื่องที่จับคู่' { Btn (Find 'BtnTest') } { Said 'pc-one'; Said 'ขาไป: ลองเข้าจริงแล้ว ใช้ได้'; Said 'ขากลับ: ลองเข้าจริงแล้ว ใช้ได้'; Said 'เข้าได้จริงครบ' } -Max 120
+Step 'แผงเครื่อง' '-' 'กลับมาที่เครื่องแรก' { Show-MainTab 'map'; Pick $one } { Want (Find-Map 'CmdBox').IsVisible 'not the actions' }
+
 Step 'แผงเครื่อง' 'BtnRun,CmdBox' 'รัน hostname' { Show-MainTab 'map'; (Find-Map 'CmdBox').Text = 'hostname'; Btn (Find-Map 'BtnRun') } { Said 'PC-ONE'; Said 'รันบน (pc-one|peer@10\.77\.0\.11) เสร็จ' }
 Step 'แผงเครื่อง' 'CmdBox' 'กด Enter ในช่องคำสั่ง' { Show-MainTab 'map'; (Find-Map 'CmdBox').Text = 'whoami'; Key (Find-Map 'CmdBox') 'Return' } { Said 'pc-one.peer' }
 Step 'แผงเครื่อง' 'BtnRun' 'คำสั่งที่มีเครื่องหมายคำพูด' { Show-MainTab 'map'; (Find-Map 'CmdBox').Text = 'dir /b "C:\Program Files\Common Files"'; Btn (Find-Map 'BtnRun') } { Said 'เสร็จ'; Want ((LogText) -notmatch 'File Not Found') 'the quotes were lost' }
@@ -164,6 +199,10 @@ Step 'หน้าหลัก' '-' 'กดซ้ำตอนงานยัง�
 Step 'เชื่อมเครื่องอื่น' 'BtnConnect,ConTabInvite' 'เปิดหน้าต่าง' { if ($script:ConnectWin) { $script:ConnectWin.Close() }; Btn (Find 'BtnConnect') } { Want ((Find-Connect 'BtnInvite').IsVisible) 'not the invite page' }
 Step 'เชื่อมเครื่องอื่น' 'BtnInvite,InviteKeyOnly' 'สร้างลิงก์เชิญ' { (Find-Connect 'InviteKeyOnly').IsChecked = $true; Btn (Find-Connect 'BtnInvite') } { Want ((Find-Connect 'InvitePanel').IsVisible -and $script:Invite) 'no link'; Want ((Rule 'sshlan-invite').Count -eq 1) 'no firewall rule'; $script:Link = (Find-Connect 'InviteUrl').Text }
 Step 'เชื่อมเครื่องอื่น' 'BtnCopyInvite' 'คัดลอกลิงก์' { Btn (Find-Connect 'BtnCopyInvite') } { Want ([Windows.Clipboard]::GetText() -eq $script:Link) 'not the link' }
+Step 'เชื่อมเครื่องอื่น' 'BtnCopyCmd,InviteCmd' 'คัดลอกคำสั่งสำหรับ Win + R แล้วลองรัน' { Btn (Find-Connect 'BtnCopyCmd') } {
+    $c = [Windows.Clipboard]::GetText(); Want ($c -match '^cmd /c curl ' -and $c.Length -lt 255) "not a command for Win + R ($($c.Length) letters)"
+    $r = OnPc 'PC-ONE' "`$env:SSHLAN_DRYRUN = '1'; `$p = Start-Process cmd.exe -ArgumentList '$($c.Substring(4).Replace(([Uri]$script:Link).Host, '10.77.0.1'))' -NoNewWindow -Wait -PassThru; `"code `$(`$p.ExitCode)`"" 120000
+    Want ($r -match 'code 0' -and $r -match (Find-Connect 'InviteCode').Text) "it said: $r"; 'โหลดและเริ่มชุดติดตั้งได้จริง รหัสตรงกับหน้าจอนี้ (ลองแบบไม่ติดตั้ง)' } -Max 150
 Step 'เชื่อมเครื่องอื่น' 'BtnCopySh' 'คัดลอกคำสั่งสำหรับ Linux/macOS' { Btn (Find-Connect 'BtnCopySh') } { Want ([Windows.Clipboard]::GetText() -match '^curl -fsS http://\S+join\.sh \| sh$') 'not the command' }
 Step 'เชื่อมเครื่องอื่น' 'BtnInvite' 'เครื่องใหม่เปิดลิงก์แล้วติดตั้งเอง' {
     # downloaded a second time, so with a space and brackets in its name
@@ -174,7 +213,7 @@ Step 'เชื่อมเครื่องอื่น' 'BtnInvite' 'เค�
 } {
     $said = Get-Content (Join-Path $tmp 'join2.txt') -Raw -Encoding UTF8; Want ((Ask 'pc-two') -eq 'PC-TWO') "ssh pc-two: $(Ask 'pc-two') / join said: $said"
     $offer = (Invoke-SshLanNative $ssh @('-o', 'BatchMode=yes', '-o', 'PreferredAuthentications=none', '-o', 'StrictHostKeyChecking=accept-new', "peer@$two", 'exit') 15000 -WithError) -join ' '
-    Want ($offer -match 'Permission denied \(publickey') "it still offers: $offer"; 'เครื่องใหม่ตั้งตัวเองจนเสร็จ เข้าได้ด้วยกุญแจ และปิดรหัสผ่านแล้ว' } { $script:Join.HasExited -and (Quiet) -and (LogText) -match 'PC-TWO|pc-two' -and (LogText) -match '(ปิดล็อกอินด้วยรหัสผ่าน|ยังปิดรหัสผ่าน|ยังเข้า|ไม่อนุญาต|\[!\])' } 240
+    Want ($offer -match 'Permission denied \(publickey') "it still offers: $offer"; $b = Back 'PC-TWO'; Want ($b -match $env:COMPUTERNAME) "from PC-TWO: $b"; 'เครื่องใหม่ตั้งตัวเองจนเสร็จ ต่อกันได้สองทาง และปิดรหัสผ่านแล้ว' } { $script:Join.HasExited -and (Quiet) -and (LogText) -match 'PC-TWO|pc-two' -and (LogText) -match '(ปิดล็อกอินด้วยรหัสผ่าน|ยังปิดรหัสผ่าน|ยังเข้า|ไม่อนุญาต|\[!\])' } 240
 Step 'เชื่อมเครื่องอื่น' 'BtnStopInvite' 'หยุดเชิญ' { Btn (Find-Connect 'BtnStopInvite') } { Want (-not (Rule 'sshlan-invite').Count) 'the firewall rule is still there'; $dead = $false; try { Invoke-WebRequest $script:Link -UseBasicParsing -TimeoutSec 5 | Out-Null } catch { $dead = $true }; Want $dead 'the link still answers'; 'ลิงก์ตาย กฎไฟร์วอลล์หายไป' } { -not $script:InviteClosing -and (Quiet) }
 Step 'เชื่อมเครื่องอื่น' 'InviteTs' 'ติ๊กให้ติดตั้ง Tailscale ด้วย' { (Find-Connect 'InviteTs').IsChecked = $true; Btn (Find-Connect 'BtnInvite') } { $t = (Invoke-WebRequest (Find-Connect 'InviteUrl').Text -UseBasicParsing -TimeoutSec 5).Content; if ($t -is [byte[]]) { $t = [Text.Encoding]::ASCII.GetString($t) }; Want ($t -match 'EXTRA=-Tailscale') 'the joining script does not ask for it'; (Find-Connect 'InviteTs').IsChecked = $false; Stop-Invite; 'ชุดติดตั้งสั่งลง Tailscale (ไม่ได้ลงจริงในการทดสอบ)' }
 
@@ -195,8 +234,8 @@ Step 'เชื่อมเครื่องอื่น' 'BtnPasteClip,PasteBo
     $k = OnPc 'PC-THREE' "Get-Content `"`$env:USERPROFILE\.ssh\$($script:SshLanCfg.identityFile).pub`" -TotalCount 1"; $script:Bundle = "$k`n# sshlan user=peer host=PC-THREE ip=$three"; [Windows.Clipboard]::SetText($script:Bundle); Btn (Find-Connect 'BtnPasteClip') } { Want ((Find-Connect 'TargetBox').Text -eq "peer@$three") 'the target was not filled in'; Want ((Find-Connect 'KeyInfo').Text -match 'รหัสตรวจ') 'no check code' }
 Step 'เชื่อมเครื่องอื่น' 'BtnBrowse' 'เลือกไฟล์ .pub' { (Find-Connect 'PasteBox').Text = ''; [IO.File]::WriteAllText((Join-Path $tmp 'their.pub'), $script:Bundle); Btn (Find-Connect 'BtnBrowse') } { Want ((Find-Connect 'PasteBox').Text -match '^ssh-ed25519 ') 'the box is empty' } -Text (Join-Path $tmp 'their.pub')
 Step 'เชื่อมเครื่องอื่น' 'BtnAdd' 'เพิ่มกุญแจ แล้วเครื่องนั้นเข้ามาจริง' { Btn (Find-Connect 'BtnAdd') } {
-    Want ((RuleFrom 'sshd-lan') -match [regex]::Escape($three)) "the firewall lets in: $(RuleFrom 'sshd-lan')"; $me = Get-SshLanPrimaryLanIp
-    $r = OnPc 'PC-THREE' "& ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new -i `$env:USERPROFILE\.ssh\$($script:SshLanCfg.identityFile) $env:USERNAME@$me hostname"
+    Want ((RuleFrom 'sshd-lan') -match [regex]::Escape($three)) "the firewall lets in: $(RuleFrom 'sshd-lan')"
+    $r = Back 'PC-THREE'; Said 'ขากลับ.*ใช้ได้'
     Want ($r -match [regex]::Escape($env:COMPUTERNAME)) "from the third machine: $r"; 'เครื่องที่สามเข้าเครื่องนี้ได้ด้วยกุญแจของเขา' }
 Step 'เชื่อมเครื่องอื่น' 'BtnClose' 'ปิดหน้าต่าง' { Btn (Find-Connect 'BtnClose') } { Want (-not $script:ConnectWin) 'still open' }
 
@@ -259,7 +298,7 @@ Step 'หน้าหลัก' 'BtnDhcp' 'คืนเป็น IP อัตโ
 # --- turning SSH off, the window's own buttons ---
 Step 'หน้าหลัก' 'BtnRemove' 'กดแล้วตอบ ไม่' { Btn (Find 'BtnRemove') } { Want ((Get-Service sshd).Status -eq 'Running') 'it was stopped anyway' } -Yes $false
 Step 'หน้าหลัก' 'BtnRemove' 'ปิดการรับ SSH' { Btn (Find 'BtnRemove') } { Want ((Get-Service sshd).Status -eq 'Stopped') 'still running'; Want (-not (Rule 'sshd-lan').Count) 'the rule is still there' }
-Step 'หน้าหลัก' 'BtnTest' 'ทดสอบตอนปิดอยู่' { Btn (Find 'BtnTest') } { Said "กดปุ่ม 'เปิดรับ SSH'"; 'บอกว่าหยุดอยู่ และให้กดปุ่มไหน' }
+Step 'หน้าหลัก' 'BtnTest' 'ทดสอบตอนปิดอยู่' { Btn (Find 'BtnTest') } { Said 'เครื่องนี้ปิดรับ SSH อยู่ กด "เปิดรับ SSH"'; 'บอกว่าหยุดอยู่ และให้กดปุ่มไหน' } -Max 180
 Step 'หน้าหลัก' 'Maximize' 'ขยายเต็มจอ' { $script:W0 = $window.ActualWidth; Btn (Find 'Maximize') } { Want ("$($window.WindowState)" -eq 'Maximized') 'not full screen' } { ((Get-Date) - $script:StepAt).TotalSeconds -gt 1 }
 Step 'หน้าหลัก' 'Maximize' 'คืนขนาดเดิม' { Btn (Find 'Maximize') } { Want ([Math]::Abs($window.ActualWidth - $script:W0) -lt 2) 'another size' } { ((Get-Date) - $script:StepAt).TotalSeconds -gt 1 }
 Step 'หน้าหลัก' 'Minimize' 'ย่อหน้าต่าง' { Btn (Find 'Minimize') } { $s = "$($window.WindowState)"; $window.WindowState = 'Normal'; Want ($s -eq 'Minimized') $s } { ((Get-Date) - $script:StepAt).TotalSeconds -gt 1 }

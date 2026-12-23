@@ -176,6 +176,7 @@ function Get-SshLanSshTraffic([int]$Days = 30) {
     foreach ($a in @(foreach ($nic in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) { foreach ($u in $nic.GetIPProperties().UnicastAddresses) { if ("$($u.Address.AddressFamily)" -eq 'InterNetwork') { $u.Address.ToString() } } })) {
         if ($a -and $a -notmatch '^127\.') { $self[$a] = $true }
     }
+    if ($env:SSH_LAN_PROBING) { $self[$env:SSH_LAN_PROBING] = $true }   # this app's own test login (link.ps1)
     $peer = { param($ip) $ip -and -not $self.ContainsKey([string]$ip) -and [string]$ip -ne '::1' -and [string]$ip -notmatch '^127\.' }
     return @{
         In = (ConvertFrom-SshLanSshdLog $ev)
@@ -224,10 +225,11 @@ function Get-SshLanNodeTempList([string]$Mac, $Index) {
 # 0.7 s of frozen window each time). "Evidence" is left out on purpose: whether this scan saw a device by ping or by ARP
 # changes from scan to scan but never changes the picture. Empty when it cannot be made (then the map always redraws).
 function Get-SshLanMapSignature($Model) {
-    try { return ([string]($Model | ConvertTo-Json -Depth 8 -Compress)) -replace '"Evidence":"(?:[^"\\]|\\.)*",?', '' } catch { return '' }
+    try { return ([string]($Model | ConvertTo-Json -Depth 8 -Compress)) -replace '"(?:Evidence|SshAt)":"(?:[^"\\]|\\.)*",?', '' } catch { return '' }
 }
 
-function Get-SshLanTopologyModel([object[]]$Devices, $Audit, [object[]]$Peers, [hashtable]$Kinds, $Local, $Ssh, [hashtable]$TsLinks) {
+function Get-SshLanTopologyModel([object[]]$Devices, $Audit, [object[]]$Peers, [hashtable]$Kinds, $Local, $Ssh, [hashtable]$TsLinks, [hashtable]$Links) {
+    if (-not $Links) { $Links = @{} }
     if (-not $Kinds) { $Kinds = @{} }
     if (-not $TsLinks) { $TsLinks = @{} }
     $sshIn = if ($Ssh -and $Ssh.In) { $Ssh.In } else { @{} }
@@ -240,6 +242,7 @@ function Get-SshLanTopologyModel([object[]]$Devices, $Audit, [object[]]$Peers, [
     $used = @{}
     $tempBy = Get-SshLanTempOpenIndex
     Initialize-SshLanDial
+    $none = [pscustomobject]@{ State = ''; Text = ''; Why = ''; Fix = '' }
     $byKey = [ordered]@{}
     foreach ($d in @($Devices | Where-Object { $_ -and $_.Ip })) {
         $key = if ($d.Mac) { [string]$d.Mac } else { [string]$d.Ip }
@@ -266,6 +269,13 @@ function Get-SshLanTopologyModel([object[]]$Devices, $Audit, [object[]]$Peers, [
         elseif ($peer) { $os = $peer.os; $osFrom = 'Tailscale' }
         $first = ''
         foreach ($x in $names) { if ($x.from -ne '~/.ssh/config') { $first = [string]$x.name; break } }
+        # a name in ssh config is a plan, not a connection: what the last real login said decides what is shown (link.ps1)
+        $lk = if ($d.Alias -and -not $self) { $Links[[string]$d.Alias] }
+        if ($lk -and $lk.Ip -ne [string]$d.Ip) { $lk = $null }
+        $ls = if ($d.Alias -and -not $self) { Get-SshLanLinkState $lk } else { $none }
+        $logged = $sshIn.ContainsKey([string]$d.Ip)
+        # it was asked just now and did not get in: an old login in the record no longer counts
+        if ($lk -and $lk.In -and $lk.In -notin 'ok', 'none') { $logged = $false }
         $byKey[$key] = [pscustomobject]@{
             Key = $key; Ip = [string]$d.Ip; Mac = [string]$d.Mac; RandomMac = [SshLanKind]::RandomMac([string]$d.Mac)
             Name = $first; Label = ''
@@ -274,7 +284,8 @@ function Get-SshLanTopologyModel([object[]]$Devices, $Audit, [object[]]$Peers, [
             Ports = @(foreach ($x in $d.Ports) { if ($x) { $x } }); Services = [string]$d.Services; Evidence = [string]$d.Evidence; Note = [string]$d.Note; Clash = [string]$d.Clash
             Alias = [string]$d.Alias; User = [string]$d.User; Paired = [bool]$d.Alias
             HostKey = [string]$d.HostKey; MovedFrom = [string]$d.MovedFrom; MovedAt = [string]$d.MovedAt
-            SshOut = (-not $self -and [bool]$d.Alias); SshIn = (-not $self -and ($sshIn.ContainsKey([string]$d.Ip) -or @($Ssh.LiveIn) -contains [string]$d.Ip))
+            SshOut = (-not $self -and [bool]$d.Alias); SshIn = (-not $self -and ($logged -or ($lk -and $lk.In -eq 'ok') -or @($Ssh.LiveIn) -contains [string]$d.Ip))
+            SshState = $ls.State; SshText = $ls.Text; SshWhy = $ls.Why; SshFix = $ls.Fix; SshBack = $(if ($lk) { [string]$lk.In } else { '' }); SshAt = $(if ($lk -and $lk.Out) { $lk.At.ToString('o') } else { '' })
             SshInAt = $sshIn[[string]$d.Ip]; SshLive = (-not $self -and $live -contains [string]$d.Ip)
             Link = $(if ($kf -and $kf.Media -in 'wired', 'wifi') { [string]$kf.Media } else { 'unknown' })
             Chassis = $(if ($kf) { $kf.Chassis } else { $null })
@@ -295,7 +306,7 @@ function Get-SshLanTopologyModel([object[]]$Devices, $Audit, [object[]]$Peers, [
             Key = "ts:$($p.name)"; Ip = [string]@($p.ips)[0]; Mac = ''; RandomMac = $false; Name = $p.name; Label = $p.name
             Names = @(@{ name = $p.name; from = 'Tailscale' }); Kind = $k.kind; KindEvidence = $k.evidence; Os = $p.os; OsFrom = 'Tailscale'
             Online = $p.online; InLan = $false; IsRouter = $false; IsSelf = $false; Ports = @(); Services = ''; Evidence = 'อยู่ใน tailnet ไม่ได้อยู่ในวง LAN นี้'
-            Note = ''; Alias = ''; User = ''; Paired = $false; Link = 'tailscale'; Chassis = $null; Color = 'gray'; Audited = $false
+            Note = ''; Alias = ''; User = ''; Paired = $false; SshState = ''; SshText = ''; SshWhy = ''; SshFix = ''; SshBack = ''; SshAt = ''; Link = 'tailscale'; Chassis = $null; Color = 'gray'; Audited = $false
             HostKey = ''; MovedFrom = ''; MovedAt = ''
             Red = 0; Amber = 0; AuditError = ''; Findings = @(); TsIps = @($p.ips); TsOnline = $p.online; TsSeen = $p.lastSeen
             TsPeer = ''; Facts = $null; TempOpen = (Get-SshLanNodeTempList '' $null)
@@ -383,10 +394,12 @@ function Get-SshLanTopologyLayout($Model, [string]$View = '', [string]$GroupBy =
             if ($hop.ContainsKey($k)) { if ($Live) { $hop[$k] = $true }; return }
             $hop[$k] = $Live
         }
+        # what is proven about each hop: 'ok' = a login got in, 'fail' = it was tried and did not, '' = only a name in a config file
+        $proof = @{}
         if ($me) {
             foreach ($n in @($rest | Where-Object { $_.SshOut -or $_.SshIn })) {
-                if ($n.SshOut) { & $mark $me.Key $n.Key ([bool]$n.SshLive) }
-                if ($n.SshIn) { & $mark $n.Key $me.Key ([bool]$n.SshLive) }
+                if ($n.SshOut) { & $mark $me.Key $n.Key ([bool]$n.SshLive); $proof["$($me.Key)>$($n.Key)"] = $(if ($n.SshState -eq 'fail') { 'fail' } elseif ($n.SshState -in 'both', 'out', 'half') { 'ok' } else { '' }) }
+                if ($n.SshIn) { & $mark $n.Key $me.Key ([bool]$n.SshLive); $proof["$($n.Key)>$($me.Key)"] = 'ok' }
             }
         }
         foreach ($n in $rest) {
@@ -397,6 +410,7 @@ function Get-SshLanTopologyLayout($Model, [string]$View = '', [string]$GroupBy =
             foreach ($ip in @($n.SshPeersIn)) {
                 $t = $byIp[[string]$ip]; if (-not $t) { continue }
                 & $mark $t.Key $n.Key (@($n.SshPeersLive) -contains [string]$ip)
+                if (-not $proof["$($t.Key)>$($n.Key)"]) { $proof["$($t.Key)>$($n.Key)"] = 'ok' }
             }
         }
         $pairs = @{}
@@ -415,13 +429,15 @@ function Get-SshLanTopologyLayout($Model, [string]$View = '', [string]$GroupBy =
             elseif ($fwd) { $from = $a; $to = $b; $dir = 'out' }
             else { $from = $b; $to = $a; $dir = 'out' }
             $live = [bool]($hop["$a>$b"] -or $hop["$b>$a"])
+            # an open session is proof enough by itself
+            $sure = if ($live) { 'ok' } elseif ($proof["$a>$b"] -eq 'fail' -or $proof["$b>$a"] -eq 'fail') { 'fail' } elseif ($proof["$a>$b"] -eq 'ok' -or $proof["$b>$a"] -eq 'ok') { 'ok' } else { '' }
             $s = $at[$from]; $t = $at[$to]
             if (-not $s -or -not $t) { continue }
             $nf = $nodeBy[$from]; $nt = $nodeBy[$to]
             $peerIp = if ($me -and $from -eq $me.Key) { [string]$nt.Ip } elseif ($me -and $to -eq $me.Key) { [string]$nf.Ip } else { '' }
             $lane = [Math]::Max($s.Y, $t.Y) + $nh + 10 + 6 * ($i % 5)
             $sx = $s.X + 20 + 16 * ($i % 5); $tx = $t.X + $nw / 2
-            $edges.Add(@{ From = $from; To = $to; Style = 'ssh'; Ssh = $false; Live = $live; Dir = $dir
+            $edges.Add(@{ From = $from; To = $to; Style = 'ssh'; Ssh = $false; Live = $live; Proof = $sure; Dir = $dir
                           FlowKey = "ssh:$from>$to"; Online = [bool]($nf.Online -and $nt.Online); PeerIp = $peerIp
                           X1 = $sx; Y1 = $s.Y + $nh; X2 = $tx; Y2 = $t.Y + $nh
                           Points = @(@($sx, ($s.Y + $nh)), @($sx, $lane), @($tx, $lane), @($tx, ($t.Y + $nh))) })
